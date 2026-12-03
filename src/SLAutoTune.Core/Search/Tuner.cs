@@ -1,0 +1,1132 @@
+using System.Globalization;
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Model;
+using SLAutoTune.Core.Report;
+using SLAutoTune.Core.Stats;
+
+namespace SLAutoTune.Core.Search;
+
+/// <summary>
+/// Prior-first coordinate descent over the managed boot.config keys (spec section 7).
+/// Every comparison is interleaved with the current best as baseline (B A B A B), each candidate run is
+/// compared with the linear interpolation of the baselines around it, and the decision rule of section 6
+/// decides. Completed comparisons are cached by config hash, so a resumed session replays them instantly.
+/// </summary>
+public sealed class Tuner
+{
+    private readonly TuneOptions _o;
+    private readonly TuneState _s;
+    private readonly IRunExecutor _exec;
+    private readonly ITunerUi _ui;
+    private readonly ISessionStore _store;
+    private readonly string _continuity = Guid.NewGuid().ToString("N");
+    /// <summary>APIs the game already ran with in this process (a session resumed later starts cold again).</summary>
+    private readonly HashSet<GraphicsApi> _launched = new();
+    private int _blockIndex;
+    private int _blockTotal;
+    private int _futureRunsEstimate;
+
+    public Tuner(TuneOptions options, TuneState state, IRunExecutor executor, ITunerUi ui, ISessionStore store)
+    {
+        _o = options;
+        _s = state;
+        _exec = executor;
+        _ui = ui;
+        _store = store;
+        if (_o.Rounds < 2) throw new ArgumentException("At least 2 rounds are required.", nameof(options));
+    }
+
+    private SystemProfile P => _s.Profile;
+
+    private IReadOnlySet<string>? Keys => _o.SupportedKeys;
+
+    private bool SyncSupported => Keys == null || Keys.Contains(ManagedKeys.GfxJobsSync);
+
+    public async Task<TuneResult> RunAsync(CancellationToken ct)
+    {
+        _s.Kind = "tune";
+        _s.Mode = _o.Mode;
+        _s.ApiChoice = _o.Api;
+        _s.Rounds = _o.Rounds;
+        _s.Extras = _o.Extras.Text;
+        if (_s.CreatedUtc == default) _s.CreatedUtc = DateTime.UtcNow;
+
+        // ---- Prepare: rule-based starting config ------------------------------------------------
+        bool compareApis = _o.Api == ApiChoice.Auto && _o.Mode == TuneMode.Full;
+        GraphicsApi apiPrior;
+        string apiReason;
+        switch (_o.Api)
+        {
+            case ApiChoice.Vulkan: apiPrior = GraphicsApi.Vulkan; apiReason = "chosen for this tune"; break;
+            case ApiChoice.DX11: apiPrior = GraphicsApi.DX11; apiReason = "chosen for this tune"; break;
+            case ApiChoice.DX12: apiPrior = GraphicsApi.DX12; apiReason = "chosen for this tune"; break;
+            default:
+                apiPrior = CurrentApi;
+                apiReason = (_o.CurrentApi == null ? "the game's default, which the game uses now" : "the API the game uses now") +
+                            (compareApis ? ". The next step measures Vulkan, DirectX 12 and DirectX 11 against each other; a tie keeps this one" : "");
+                break;
+        }
+        var prior = PriorRules.For(apiPrior, P, Keys);
+        _s.Prior = prior.Config;
+        _s.PriorReasons = new List<string> { $"graphics API {apiPrior.DisplayName()}: {apiReason}." };
+        _s.PriorReasons.AddRange(prior.Reasons);
+        Save();
+
+        _ui.Phase("Prepare", $"Starting point, from rules measured on the reference PC: {ConfigText.Describe(prior.Config)} ({prior.Config.ShortName}).");
+        foreach (var r in _s.PriorReasons) _ui.Note(r);
+
+        TuneConfig best = prior.Config;
+
+        // ---- Graphics API (full tune) ----------------------------------------------------------
+        if (compareApis)
+            best = await ApiPhaseAsync(ct);
+        Checkpoint(best, "api");
+
+        // ---- job-worker-count -----------------------------------------------------------------
+        int radius = _o.Mode == TuneMode.Full ? 2 : 1;
+        _ui.Phase("Job workers", $"job-worker-count: {best.Workers} (current) vs {Words(WorkerCandidates(best.Workers, radius))}. " +
+                                 "If one is faster, the search keeps stepping in that direction.");
+        _futureRunsEstimate = EstimateAfter("workers", best);
+        best = await TuneWorkersAsync(best, radius, "workers", ct);
+        Checkpoint(best, "workers");
+
+        // ---- gfx-threading-mode (modern APIs) -------------------------------------------------
+        if (best.Api.IsModern())
+        {
+            var cands = new[] { 3, 6 }.Where(m => m != best.ThreadingMode).Select(m => best with { ThreadingMode = m }).ToList();
+            // Mode 2 (render thread) only exists without graphics jobs: with gfx-enable-gfx-jobs=1 Unity runs it as mode 3
+            // (seen in a 1.2 full tune), so the full tune tests it the way the engine can run it.
+            if (_o.Mode == TuneMode.Full && best.GfxJobs == 1)
+                cands.Add(best with { ThreadingMode = 2, GfxJobs = 0 });
+            _ui.Phase("Threading mode", $"gfx-threading-mode: {ModeWords(best)} (current) vs {Words(cands.Select(ModeWords))}. " +
+                                        "Clearly better 1% lows count as a win too.");
+            _futureRunsEstimate = EstimateAfter("mode", best);
+            var rec = await CompareAsync("mode", "gfx-threading-mode", best, cands, ct, tolerateCandidateFailures: true);
+            if (rec.Winner != null)
+            {
+                best = rec.Winner;
+                if (_o.Mode == TuneMode.Full)
+                {
+                    _ui.Section("Job workers re-check", $"the threading mode changed to {best.ThreadingMode}, so {best.Workers} job workers are checked against " +
+                                                        $"{Words(WorkerCandidates(best.Workers, 1))} again");
+                    best = await TuneWorkersAsync(best, 1, "workers-recheck", ct);
+                }
+            }
+        }
+        Checkpoint(best, "mode");
+
+        // ---- gfx-jobs-sync --------------------------------------------------------------------
+        if (SyncSupported && best.GfxJobs == 0 && (best.Api == GraphicsApi.DX11 || _o.Mode == TuneMode.Full))
+        {
+            _ui.Phase("Graphics-jobs sync", "skipped: graphics jobs are off (gfx-enable-gfx-jobs=0), so gfx-jobs-sync does nothing");
+        }
+        else if (SyncSupported)
+        {
+            TuneConfig? cand = null;
+            if (best.Api == GraphicsApi.DX11)
+                cand = best with { JobsSync = best.JobsSync == null ? ManagedKeys.LateUpdateSync : null };
+            else if (_o.Mode == TuneMode.Full && best.JobsSync == null)
+                cand = best with { JobsSync = ManagedKeys.LateUpdateSync };
+            if (cand != null)
+            {
+                _ui.Phase("Graphics-jobs sync", $"gfx-jobs-sync: {SyncName(best.JobsSync)} (current) vs {SyncName(cand.JobsSync)}");
+                _futureRunsEstimate = EstimateAfter("sync", best);
+                var rec = await CompareAsync("sync", "gfx-jobs-sync", best, new[] { cand }, ct, tolerateCandidateFailures: true);
+                if (rec.Winner != null) best = rec.Winner;
+            }
+        }
+        Checkpoint(best, "sync");
+
+        // ---- background-job-worker-count, job-system-wait-spin-time-ns ----------------------------
+        // Coarse steps in the quick tune; in the full tune single steps, two on each side (so it also covers the quick
+        // tune's values). A winner is followed further in its direction.
+        bool full = _o.Mode == TuneMode.Full;
+        int ladderRadius = full ? 2 : 1;
+        if (Supports(ManagedKeys.BackgroundJobWorkerCount))
+        {
+            var ladder = BackgroundLadder(_o.Mode, P);
+            _ui.Phase("Background workers", $"background-job-worker-count: {best.BackgroundWorkers} (current) vs " +
+                                            $"{Words(Neighbours(ladder, best.BackgroundWorkers, ladderRadius))}: threads for background work such as async loading. " +
+                                            (full ? "Single steps" : "Doubling steps") + "; if one is faster, the search keeps stepping in that direction.");
+            _futureRunsEstimate = EstimateAfter("bg", best);
+            best = await TuneLadderAsync(best, "bg", "background-job-worker-count", ladder, ladderRadius, c => c.BackgroundWorkers,
+                (c, v) => c with { BackgroundWorkers = (int)v }, v => v.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
+        }
+        else
+        {
+            _ui.Phase("Background workers", "skipped: this game's UnityPlayer.dll doesn't read background-job-worker-count");
+        }
+        Checkpoint(best, "bg");
+
+        if (Supports(ManagedKeys.JobSystemWaitSpinTimeNs))
+        {
+            var ladder = SpinLadder(_o.Mode);
+            _ui.Phase("Worker spin wait", $"job-system-wait-spin-time-ns: {ConfigText.SpinWords(best.SpinTimeNs)} (current) vs " +
+                                          $"{Words(Neighbours(ladder, best.SpinTimeNs, ladderRadius).Select(ConfigText.SpinWords))}: how long an idle job worker " +
+                                          "keeps spinning for new work before it sleeps. " + (full ? "Steps of x2" : "Steps of x4") +
+                                          "; if one is faster, the search keeps stepping in that direction.");
+            _futureRunsEstimate = EstimateAfter("spin", best);
+            best = await TuneLadderAsync(best, "spin", "job-system-wait-spin-time-ns", ladder, ladderRadius, c => c.SpinTimeNs,
+                (c, v) => c with { SpinTimeNs = v }, ConfigText.SpinWords, ct);
+        }
+        else
+        {
+            _ui.Phase("Worker spin wait", "skipped: this game's UnityPlayer.dll doesn't read job-system-wait-spin-time-ns");
+        }
+        Checkpoint(best, "spin");
+
+        // ---- fine-tuning: job batching, DX11 flip model ---------------------------------------
+        if (!_o.Extras.IsNone)
+        {
+            best = await ExtrasPhaseAsync(best, ct);
+            Checkpoint(best, "extras");
+        }
+
+        // ---- final check vs stock and vs the rule-based config ---------------------------------
+        return await ConfirmAsync(best, ct);
+    }
+
+    // ------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The APIs a graphics API comparison measures, <paramref name="first"/> first: it is the baseline, so a tie keeps
+    /// it (the full tune and the API test pass the API the game uses now).
+    /// </summary>
+    public static IReadOnlyList<GraphicsApi> ApiOrder(GraphicsApi first)
+        => new[] { first }.Concat(new[] { GraphicsApi.Vulkan, GraphicsApi.DX12, GraphicsApi.DX11 }.Where(a => a != first)).ToList();
+
+    /// <summary>The API the game uses now; not set means the game's default, DirectX 11.</summary>
+    private GraphicsApi CurrentApi => _o.CurrentApi ?? GraphicsApi.DX11;
+
+    /// <summary>"6 = split graphics jobs", "2 = render thread with graphics jobs off".</summary>
+    private static string ModeWords(TuneConfig c)
+        => $"{c.ThreadingMode} = {ConfigText.ModeName(c.ThreadingMode)}" + (c.GfxJobs == 0 ? " with graphics jobs off" : "");
+
+    /// <summary>Vulkan vs DX12 vs DX11, each with its rule-based settings for this PC.</summary>
+    private async Task<TuneConfig> ApiPhaseAsync(CancellationToken ct)
+    {
+        var configs = ApiOrder(CurrentApi).Select(a => PriorRules.For(a, P, Keys).Config).ToList();
+        var baseline = configs[0];
+        var cands = configs.Skip(1).ToList();
+        _ui.Phase("Graphics API", $"{string.Join(" vs ", configs.Select(c => c.Api.DisplayName()))}, each with the settings that suit it on this PC " +
+                                  $"({string.Join(", ", configs.Select(c => c.ShortName))}). The fastest is tuned further; a tie keeps {baseline.Api.DisplayName()}.");
+        _futureRunsEstimate = EstimateAfter("api", baseline);
+        var rec = await CompareAsync("api", "graphics API", baseline, cands, ct, tolerateCandidateFailures: true);
+        return rec.Winner ?? baseline;
+    }
+
+    /// <summary>Worker counts within <paramref name="radius"/> of <paramref name="start"/> that this CPU allows.</summary>
+    private List<int> WorkerCandidates(int start, int radius)
+    {
+        int min = PriorRules.MinWorkers, max = PriorRules.MaxWorkers(P);
+        return Enumerable.Range(start - radius, 2 * radius + 1).Where(w => w != start && w >= min && w <= max).ToList();
+    }
+
+    /// <summary>"3", "3 and 5", "2, 3, 5 and 6".</summary>
+    private static string Words<T>(IEnumerable<T> items)
+    {
+        var l = items.Select(x => Convert.ToString(x, System.Globalization.CultureInfo.InvariantCulture) ?? "").ToList();
+        return l.Count switch
+        {
+            0 => "nothing",
+            1 => l[0],
+            _ => string.Join(", ", l.Take(l.Count - 1)) + " and " + l[^1],
+        };
+    }
+
+    private static string SyncName(string? sync) => sync ?? "Unity's default";
+
+    private async Task<TuneConfig> TuneWorkersAsync(TuneConfig best, int radius, string phase, CancellationToken ct)
+    {
+        int min = PriorRules.MinWorkers;
+        int max = PriorRules.MaxWorkers(P);
+        int start = best.Workers;
+        var cands = WorkerCandidates(start, radius).Select(w => best with { Workers = w }).ToList();
+        if (cands.Count == 0)
+        {
+            _ui.Note($"nothing to test: the worker count can only be {min}...{max} on this CPU");
+            return best;
+        }
+        var rec = await CompareAsync(phase, $"job-worker-count around {start}", best, cands, ct, tolerateCandidateFailures: true);
+        var notWinning = rec.Candidates.Where(c => c.Decision.Verdict != Verdict.Win).Select(c => c.Config.Workers).ToHashSet();
+        if (rec.Winner == null) return best;
+
+        int dir = Math.Sign(rec.Winner.Workers - start);
+        best = rec.Winner;
+        while (true)
+        {
+            int next = best.Workers + dir;
+            if (next < min || next > max || notWinning.Contains(next)) break;
+            _futureRunsEstimate = EstimateAfter(phase, best);
+            var step = await CompareAsync(phase, $"job-worker-count {best.Workers} -> {next}", best, new[] { best with { Workers = next } }, ct,
+                tolerateCandidateFailures: true);
+            if (step.Winner == null) break;
+            best = step.Winner;
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// background-job-worker-count values the search steps through: doubling in the quick tune (1, 2, 4, 8), single
+    /// steps in the full tune (1, 2, 3, ...). At most half the CPU's sizing threads (2...8): background work rarely
+    /// needs more, and more threads only compete with the game's own.
+    /// </summary>
+    public static IReadOnlyList<long> BackgroundLadder(TuneMode mode, SystemProfile p)
+    {
+        int max = Math.Clamp(p.Cpu.SizingThreads / 2, 2, 8);
+        return mode == TuneMode.Full
+            ? Enumerable.Range(1, max).Select(v => (long)v).ToList()
+            : new long[] { 1, 2, 4, 8 }.Where(v => v <= max).ToList();
+    }
+
+    /// <summary>
+    /// job-system-wait-spin-time-ns values: steps of x4 in the quick tune (none, 125 us, 0.5 ms, 2 ms), of x2 in the
+    /// full tune (none, 62.5 us ... 4 ms). 0.5 ms is Unity's default and the starting point.
+    /// </summary>
+    public static IReadOnlyList<long> SpinLadder(TuneMode mode) => mode == TuneMode.Full
+        ? new long[] { 0, 62_500, 125_000, 250_000, 500_000, 1_000_000, 2_000_000, 4_000_000 }
+        : new long[] { 0, 125_000, 500_000, 2_000_000 };
+
+    /// <summary>The ladder position of <paramref name="value"/>, or of the nearest value on it.</summary>
+    private static int LadderIndex(IReadOnlyList<long> ladder, long value)
+    {
+        int best = 0;
+        for (int i = 1; i < ladder.Count; i++)
+            if (Math.Abs(ladder[i] - value) < Math.Abs(ladder[best] - value)) best = i;
+        return best;
+    }
+
+    /// <summary>
+    /// The <paramref name="radius"/> ladder values on each side of <paramref name="value"/> (on an ascending ladder):
+    /// its neighbours when it is on the ladder, else the values around it (a file set by hand).
+    /// </summary>
+    public static List<long> Neighbours(IReadOnlyList<long> ladder, long value, int radius = 1)
+    {
+        var below = ladder.Where(v => v < value).OrderByDescending(v => v).Take(radius);
+        var above = ladder.Where(v => v > value).OrderBy(v => v).Take(radius);
+        return below.Concat(above).OrderBy(v => v).ToList();
+    }
+
+    /// <summary>
+    /// Compares the current value with its neighbours on <paramref name="ladder"/>; if one wins, keeps stepping in that
+    /// direction while each step wins (the job-worker search, on a ladder of values).
+    /// </summary>
+    private async Task<TuneConfig> TuneLadderAsync(TuneConfig best, string phase, string key, IReadOnlyList<long> ladder, int radius,
+        Func<TuneConfig, long> get, Func<TuneConfig, long, TuneConfig> set, Func<long, string> words, CancellationToken ct)
+    {
+        long start = get(best);
+        var cands = Neighbours(ladder, start, radius).Select(v => set(best, v)).ToList();
+        if (cands.Count == 0)
+        {
+            _ui.Note("nothing to test on this PC");
+            return best;
+        }
+        var rec = await CompareAsync(phase, $"{key} around {words(start)}", best, cands, ct, tolerateCandidateFailures: true);
+        if (rec.Winner == null) return best;
+        var notWinning = rec.Candidates.Where(c => c.Decision.Verdict != Verdict.Win).Select(c => get(c.Config)).ToHashSet();
+        int dir = Math.Sign(get(rec.Winner) - start);
+        best = rec.Winner;
+        while (dir != 0)
+        {
+            int at = LadderIndex(ladder, get(best));
+            int ni = at + dir;
+            if (ni < 0 || ni >= ladder.Count || notWinning.Contains(ladder[ni]) || ladder[ni] == get(best)) break;
+            _futureRunsEstimate = EstimateAfter(phase, best);
+            var step = await CompareAsync(phase, $"{key} {words(get(best))} -> {words(ladder[ni])}", best, new[] { set(best, ladder[ni]) }, ct,
+                tolerateCandidateFailures: true);
+            if (step.Winner == null) break;
+            best = step.Winner;
+        }
+        return best;
+    }
+
+    private async Task<TuneResult> ConfirmAsync(TuneConfig best, CancellationToken ct)
+    {
+        var stock = TuneConfig.Stock(best.Api);
+        var priorForApi = PriorRules.For(best.Api, P, Keys).Config;
+        var cands = new List<TuneConfig> { stock };
+        if (priorForApi.Hash != best.Hash) cands.Add(priorForApi);
+        _ui.Phase("Final check", $"The tuned config ({best.ShortName}) vs " +
+                                 $"{string.Join(" and ", cands.Select(c => c.IsStock ? "Northwood's stock config" : "the rule-based starting config (" + c.ShortName + ")"))}, " +
+                                 "on fresh runs. If it doesn't clearly beat stock, the safer config is kept.");
+        _futureRunsEstimate = 0;
+        var rec = await CompareAsync("confirm", "tuned config vs Northwood's stock config" + (cands.Count > 1 ? " and the rule-based starting config" : ""),
+            best, cands, ct, decideWinner: false, invertDecision: true);
+
+        var stockRes = rec.Candidates.First(c => c.Config.Hash == stock.Hash);
+        var finalOverStock = stockRes.Decision;
+        double vsStock = finalOverStock.MeanAvgPct;
+        double vsPrior = 0;
+        if (priorForApi.Hash != best.Hash)
+        {
+            var priorRes = rec.Candidates.First(c => c.Config.Hash == priorForApi.Hash);
+            vsPrior = InvertMean(priorRes.Rounds);
+        }
+
+        TuneConfig final;
+        string reason;
+        string vsStockText = "vs Northwood's stock config, " + ConfigText.Explain(rec, stockRes);
+        if (finalOverStock.Verdict == Verdict.Win)
+        {
+            final = best;
+            reason = vsStockText;
+        }
+        else
+        {
+            double priorOverStock = priorForApi.Hash == best.Hash
+                ? vsStock
+                : ((1 + vsStock / 100.0) / (1 + vsPrior / 100.0) - 1) * 100.0;
+            if (priorOverStock >= 0)
+            {
+                final = priorForApi;
+                reason = $"{vsStockText}: not a clear win, so the rule-based starting config ({priorForApi.ShortName}) is kept " +
+                         $"(it measured {DecisionRule.Fmt(priorOverStock)} vs stock; a tie keeps it)";
+            }
+            else
+            {
+                final = stock;
+                reason = $"{vsStockText}: not a clear win, and the rule-based starting config measured {DecisionRule.Fmt(priorOverStock)} " +
+                         "vs stock, so Northwood's stock config is kept";
+            }
+        }
+
+        rec.Winner = final;
+        rec.Summary = final.Hash == best.Hash
+            ? $"the tuned config stays: {DecisionRule.Fmt(vsStock)} avg vs stock" + (priorForApi.Hash != best.Hash ? $", {DecisionRule.Fmt(vsPrior)} vs the rule-based config" : "")
+            : final.IsStock
+                ? "stock measured better than the rule-based config: Northwood's stock config is kept"
+                : $"the tuned config did not clearly beat stock: the rule-based starting config ({final.ShortName}) is kept";
+        _ui.Outcome(rec.Summary);
+        _s.Final = final;
+        _s.FinalReason = reason;
+        _s.FinalVsStockPct = final.Hash == best.Hash ? vsStock : null;
+        _s.FinalVsStockLow1Pct = final.Hash == best.Hash ? finalOverStock.MeanLow1Pct : null;
+        // Only when it was measured: a tuned config that is the rule-based one has nothing to compare with.
+        _s.FinalVsPriorPct = final.Hash == best.Hash && priorForApi.Hash != best.Hash ? vsPrior : null;
+        _s.Finished = true;
+        _s.CurrentPhase = "done";
+        Save();
+        return new TuneResult(final, reason, _s.FinalVsStockPct, _s.FinalVsPriorPct);
+    }
+
+    // ---- fine-tuning: job batching, DX11 flip model ---------------------------------------------------
+
+    private bool Supports(string key) => Keys == null || Keys.Contains(key);
+
+    /// <summary>
+    /// Runs the fine-tuning checks one at a time on top of <paramref name="best"/> (coordinate descent): a one-round
+    /// quick check each, a full comparison for the candidates that look promising, and at the end one combined check
+    /// of everything adopted against the config without them.
+    /// </summary>
+    private async Task<TuneConfig> ExtrasPhaseAsync(TuneConfig best, CancellationToken ct)
+    {
+        var sel = _o.Extras;
+        var plan = ExtraParameters.All.Where(sel.Includes).ToList();
+        var before = best;
+        _s.BeforeExtras ??= before;
+        _ui.Phase("Fine-tuning", $"{Cap(Words(plan.Select(p => p.Title)))}, each checked on top of the settings so far ({best.ShortName}): one quick " +
+                                $"round first; anything promising gets a full {_o.Rounds}-round comparison.");
+
+        // Results of parameters that are no longer in the catalog (a session resumed across versions) would be stale.
+        _s.ExtraResults.RemoveAll(r => !ExtraParameters.ById.ContainsKey(r.Id));
+
+        for (int i = 0; i < plan.Count; i++)
+        {
+            var p = plan[i];
+            var res = ResultFor(p);
+            string header = $"{Cap(p.Title)} ({i + 1}/{plan.Count})";
+            if (!p.AppliesTo(best.Api))
+            {
+                Skip(res, header, $"{string.Join("/", (p.Apis ?? Array.Empty<GraphicsApi>()).Select(x => x.DisplayName()))} only; this tune runs on {best.Api.DisplayName()}");
+                continue;
+            }
+            var ctx = new ExtraContext { Selection = sel, BaseValues = _o.BaseExtraValues };
+            var (cands, evidence, skip) = p.Build(best, ctx);
+            res.Evidence = evidence;
+            var unsupported = cands.Where(c => c.Option.Settings.Any(x => x.Value != null && !Supports(x.Key))).ToList();
+            if (unsupported.Count > 0) cands = cands.Except(unsupported).ToList();
+            if (cands.Count == 0)
+            {
+                Skip(res, header, unsupported.Count > 0 ? "this game's UnityPlayer.dll doesn't read the key" : skip ?? "nothing to test");
+                continue;
+            }
+
+            foreach (var c in cands)
+                res.Candidates.Add(new ExtraCandidateResult { Token = c.Option.Token, Settings = c.Option.Describe(), ConfigHash = c.Config.Hash });
+
+            _ui.Section(header, $"tests {string.Join("; ", cands.Select(c => ConfigText.Change(best, c.Config)))}" + (evidence != null ? $" ({evidence})" : ""));
+            _futureRunsEstimate = ExtrasRunsEstimate(best, plan, i + 1) + ConfirmRunsEstimate();
+            var screen = await CompareAsync("extras-screen", p.Title, best, cands.Select(c => c.Config).ToList(), ct,
+                decideWinner: false, rounds: 1, tolerateCandidateFailures: true);
+
+            var promising = new List<TuneConfig>();
+            foreach (var cr in screen.Candidates)
+            {
+                var row = res.Candidates.FirstOrDefault(x => x.ConfigHash == cr.Config.Hash);
+                if (row == null) continue;
+                row.FailReason = cr.FailReason;
+                var r1 = cr.Rounds.FirstOrDefault();
+                if (r1 != null)
+                {
+                    row.ScreenAvgPct = r1.DAvgPct;
+                    row.ScreenLow1Pct = r1.DLow1Pct;
+                    row.ScreenLow01Pct = r1.DLow01Pct;
+                }
+                row.Promising = cr.FailReason == null && r1 != null && IsPromising(r1);
+                if (row.Promising) promising.Add(cr.Config);
+            }
+
+            if (promising.Count == 0)
+            {
+                if (res.Candidates.All(x => x.FailReason != null))
+                {
+                    res.Outcome = ExtraOutcome.Failed;
+                    res.Note = "the game failed with this setting: " + res.Candidates.First().FailReason;
+                }
+                else if (res.Candidates.Where(x => x.FailReason == null).All(x => x.ScreenAvgPct <= -_o.Decision.MinGainPct))
+                {
+                    res.Outcome = ExtraOutcome.Slower;
+                    res.Note = "slower in the quick check";
+                }
+                else
+                {
+                    res.Outcome = ExtraOutcome.NoGain;
+                    res.Note = "no gain in the quick check";
+                }
+                Save();
+                continue;
+            }
+
+            _futureRunsEstimate = ExtrasRunsEstimate(best, plan, i + 1) + ConfirmRunsEstimate();
+            var conf = await CompareAsync("extras", p.Title, best, promising, ct, tolerateCandidateFailures: true);
+            foreach (var cr in conf.Candidates)
+            {
+                var row = res.Candidates.FirstOrDefault(x => x.ConfigHash == cr.Config.Hash);
+                if (row == null) continue;
+                row.ConfirmVerdict = cr.FailReason != null ? null : cr.Decision.Verdict;
+                row.ConfirmAvgPct = cr.Decision.MeanAvgPct;
+                row.ConfirmLow1Pct = cr.Decision.MeanLow1Pct;
+                row.FailReason ??= cr.FailReason;
+            }
+            if (conf.Winner != null)
+            {
+                var row = res.Candidates.First(x => x.ConfigHash == conf.Winner.Hash);
+                res.Outcome = ExtraOutcome.Adopted;
+                res.AdoptedToken = row.Token;
+                res.Note = $"{row.Token}: {DecisionRule.Fmt(row.ConfirmAvgPct ?? 0)} avg, {DecisionRule.Fmt(row.ConfirmLow1Pct ?? 0)} 1% low";
+                best = conf.Winner;
+            }
+            else if (conf.Candidates.Any(c => c.FailReason == null && c.Decision.Verdict == Verdict.Loss))
+            {
+                res.Outcome = ExtraOutcome.Loss;
+                res.Note = "lost the full comparison";
+            }
+            else
+            {
+                res.Outcome = ExtraOutcome.NotConfirmed;
+                res.Note = "promising in the quick check, not confirmed by the full comparison";
+            }
+            Save();
+        }
+
+        if (best.Hash == before.Hash)
+        {
+            _s.ExtrasSummary = "changes nothing: nothing beat the settings so far";
+            _ui.Outcome("fine-tuning " + _s.ExtrasSummary);
+            Save();
+            return best;
+        }
+
+        // Combined check: every adopted setting together vs none of them, on fresh runs. Guards against
+        // interactions between them and against a lucky streak across several checks.
+        _ui.Section("Fine-tuning: combined check", $"{ConfigText.Change(before, best)} together vs without ({before.ShortName}), on fresh runs");
+        _futureRunsEstimate = ConfirmRunsEstimate();
+        var hold = await CompareAsync("extras-check", "the adopted settings together vs without them", best, new[] { before }, ct,
+            decideWinner: false, invertDecision: true);
+        var d = hold.Candidates[0].Decision;
+        bool keep = d.Verdict == Verdict.Win || (d.Verdict != Verdict.Loss && d.MeanAvgPct >= -0.5 && d.MeanLow1Pct >= -_o.Decision.MaxLow1LossPct);
+        _s.ExtrasGainPct = d.MeanAvgPct;
+        _s.ExtrasGainLow1Pct = d.MeanLow1Pct;
+        if (keep)
+        {
+            hold.Winner = best;
+            _s.ExtrasSummary = $"keeps {ConfigText.Change(before, best)}: {DecisionRule.Fmt(d.MeanAvgPct)} avg, {DecisionRule.Fmt(d.MeanLow1Pct)} 1% lows together";
+        }
+        else
+        {
+            foreach (var r in _s.ExtraResults.Where(r => r.Outcome == ExtraOutcome.Adopted))
+            {
+                r.Outcome = ExtraOutcome.Reverted;
+                r.Note += "; dropped because the combined check did not hold up";
+            }
+            hold.Winner = before;
+            _s.ExtrasSummary = $"drops {ConfigText.Change(before, best)}: together they measured {DecisionRule.Fmt(d.MeanAvgPct)} avg, " +
+                               $"{DecisionRule.Fmt(d.MeanLow1Pct)} 1% lows";
+            best = before;
+        }
+        hold.Summary = _s.ExtrasSummary;
+        _ui.Outcome("fine-tuning " + _s.ExtrasSummary);
+        Save();
+        return best;
+    }
+
+    private bool IsPromising(RoundDelta r)
+        => r.DAvgPct >= _o.ScreenAvgPct || (r.DLow1Pct >= _o.ScreenLow1Pct && r.DAvgPct >= _o.Decision.LowsWinAvgFloorPct);
+
+    private ExtraResult ResultFor(ExtraParam p)
+    {
+        var res = _s.ExtraResults.FirstOrDefault(r => r.Id == p.Id);
+        if (res == null)
+        {
+            res = new ExtraResult { Id = p.Id };
+            _s.ExtraResults.Add(res);
+        }
+        res.Title = p.Title;
+        res.Keys = string.Join(", ", p.Keys);
+        res.Outcome = ExtraOutcome.Pending;
+        res.Note = "";
+        res.Evidence = null;
+        res.AdoptedToken = null;
+        res.Candidates.Clear();
+        return res;
+    }
+
+    private void Skip(ExtraResult res, string header, string why)
+    {
+        res.Outcome = ExtraOutcome.Skipped;
+        res.Note = why;
+        _ui.Section(header, "skipped: " + why);
+        Save();
+    }
+
+    /// <summary>Rough number of runs the fine-tuning checks from <paramref name="fromIndex"/> on will need.</summary>
+    private int ExtrasRunsEstimate(TuneConfig best, IReadOnlyList<ExtraParam> plan, int fromIndex)
+    {
+        var ctx = new ExtraContext { Selection = _o.Extras, BaseValues = _o.BaseExtraValues };
+        double runs = 0;
+        int counted = 0;
+        for (int i = fromIndex; i < plan.Count; i++)
+        {
+            var p = plan[i];
+            if (!p.AppliesTo(best.Api)) continue;
+            int n = p.Build(best, ctx).Candidates.Count;
+            if (n == 0) continue;
+            counted++;
+            runs += 1 + 2 * n;                                 // screen: leading baseline + (candidate, baseline) each
+            runs += 0.3 * (2 * _o.Rounds + 1);                 // about a third go on to a full comparison
+        }
+        if (counted > 0) runs += 0.5 * (2 * _o.Rounds + 1);    // combined check, when something was adopted
+        return (int)Math.Ceiling(runs);
+    }
+
+    private int ConfirmRunsEstimate() => 2 * _o.Rounds * 2 + 1;
+
+    private static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
+    // ------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Interleaved comparison: B, then for each round each candidate followed by B. Candidates whose two rounds
+    /// disagree inside the extra-round band get one more round. <paramref name="rounds"/> overrides the session's
+    /// rounds (1 = screening: the decision rule never decides on one round). With
+    /// <paramref name="tolerateCandidateFailures"/> a candidate the game fails with twice, or does not run as
+    /// requested, is dropped and the comparison goes on without it (a baseline that keeps failing still stops the tune).
+    /// </summary>
+    public async Task<ComparisonRecord> CompareAsync(string phase, string title, TuneConfig baseline,
+        IReadOnlyList<TuneConfig> candidates, CancellationToken ct, bool decideWinner = true, bool invertDecision = false,
+        int? rounds = null, bool tolerateCandidateFailures = false)
+    {
+        int nRounds = Math.Max(1, rounds ?? _o.Rounds);
+        var cands = candidates.Where(c => c.Hash != baseline.Hash).DistinctBy(c => c.Hash).ToList();
+        string id = $"{phase}|{baseline.Hash}|{string.Join(",", cands.Select(c => c.Hash))}|r{nRounds}";
+        var cached = _s.Comparisons.FirstOrDefault(c => c.Id == id);
+        if (cached != null)
+        {
+            _ui.Note($"{ConfigText.PhaseName(phase)}: already measured before the resume ({cached.Summary})");
+            return cached;
+        }
+
+        var rec = new ComparisonRecord { Id = id, Phase = phase, Title = title, Baseline = baseline };
+        if (cands.Count == 0)
+        {
+            rec.Summary = "nothing to compare";
+            return rec;
+        }
+
+        _s.CurrentPhase = phase;
+        _blockIndex = 0;
+        _blockTotal = 1 + nRounds * cands.Count * 2;
+        var failed = new Dictionary<string, string>();
+        var unusable = await EnsureReadyAsync(baseline, cands, ct);
+        if (unusable.TryGetValue(baseline.Api, out var baseWhy))
+            throw new TuneAbortedException($"the game could not run {baseline.ShortName} on {baseline.Api.DisplayName()}: {baseWhy}");
+        foreach (var c in cands.Where(c => unusable.ContainsKey(c.Api)))
+        {
+            if (!tolerateCandidateFailures)
+                throw new TuneAbortedException($"the game could not run {c.Api.DisplayName()}: {unusable[c.Api]}");
+            failed[c.Hash] = unusable[c.Api];
+            _blockTotal -= 2 * nRounds;
+            _ui.Warn($"{ConfigText.Change(baseline, c, brief: true)}: dropped, the game could not run {c.Api.DisplayName()} ({unusable[c.Api]}). The tune continues without it.");
+        }
+
+        if (cands.Any(c => !failed.ContainsKey(c.Hash)))
+        {
+            var last = _s.Runs.LastOrDefault(r => r.Counted);
+            bool lastIsImmediate = last != null && _s.Runs[^1] == last;
+            if (last != null && lastIsImmediate && last.Valid && last.ConfigHash == baseline.Hash && last.ContinuityToken == _continuity)
+            {
+                rec.RunIndexes.Add(last.Index);
+                _blockTotal--;
+                _ui.Note("the previous run already measured these settings, so it is reused as the first baseline run");
+            }
+            else
+            {
+                await RunCountedAsync(baseline, phase, id, "baseline", 0, rec, ct);
+            }
+        }
+
+        for (int round = 1; round <= nRounds; round++)
+        {
+            foreach (var c in cands)
+            {
+                if (failed.ContainsKey(c.Hash)) continue;
+                var run = await RunCountedAsync(c, phase, id, "candidate", round, rec, ct, tolerateCandidateFailures, nRounds);
+                if (run == null)
+                {
+                    failed[c.Hash] = _lastFailReason ?? "failed";
+                    _blockTotal = Math.Max(_blockIndex, _blockTotal - (2 * (nRounds - round) + 2));
+                    _ui.Warn(DroppedMessage(baseline, c));
+                    continue;
+                }
+                await RunCountedAsync(baseline, phase, id, "baseline", round, rec, ct, rounds: nRounds);
+            }
+        }
+
+        foreach (var c in cands)
+            rec.Candidates.Add(failed.TryGetValue(c.Hash, out var why)
+                ? Failed(rec, baseline, c, why, invertDecision)
+                : Evaluate(rec, baseline, c, invertDecision));
+
+        if (nRounds == 1)
+        {
+            // Screening round: the decision rule never decides on one round; say what happens next instead.
+            foreach (var c in rec.Candidates.Where(c => c.FailReason == null))
+            {
+                var r1 = c.Rounds.FirstOrDefault();
+                string reason = r1 == null ? "no valid round"
+                    : IsPromising(r1) ? "promising: goes on to a full comparison"
+                    : "no gain in the quick check";
+                c.Decision = c.Decision with { Reason = reason };
+            }
+        }
+
+        var extra = rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.NeedExtraRound).ToList();
+        if (extra.Count > 0)
+        {
+            _blockTotal += extra.Count * 2;
+            foreach (var c in extra)
+            {
+                _ui.Note(ConfigText.ExtraRoundNote(rec, c));
+                var run = await RunCountedAsync(c.Config, phase, id, "candidate", nRounds + 1, rec, ct, tolerateCandidateFailures, nRounds);
+                if (run == null)
+                {
+                    failed[c.Config.Hash] = _lastFailReason ?? "failed";
+                    _ui.Warn(DroppedMessage(baseline, c.Config));
+                    continue;
+                }
+                await RunCountedAsync(baseline, phase, id, "baseline", nRounds + 1, rec, ct, rounds: nRounds);
+            }
+            for (int i = 0; i < rec.Candidates.Count; i++)
+            {
+                var c = rec.Candidates[i];
+                if (failed.TryGetValue(c.Config.Hash, out var why2)) rec.Candidates[i] = Failed(rec, baseline, c.Config, why2, invertDecision);
+                else if (c.Decision.Verdict == Verdict.NeedExtraRound) rec.Candidates[i] = Evaluate(rec, baseline, c.Config, invertDecision);
+            }
+        }
+
+        if (decideWinner)
+        {
+            var winners = rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.Win).ToList();
+            var w = PickBest(winners);
+            rec.Winner = w?.Config;
+            rec.Summary = w != null
+                ? $"switches to {w.Config.ShortName} ({ConfigText.Change(baseline, w.Config)}): {ConfigText.Explain(rec, w)}"
+                : $"keeps {baseline.ShortName}: " + string.Join("; ", rec.Candidates.Select(c =>
+                    $"{ConfigText.Change(baseline, c.Config, brief: true)} {ConfigText.Verdict(rec, c).Word.ToLowerInvariant()}" +
+                    (c.FailReason == null ? $" ({DecisionRule.Fmt(c.Decision.MeanAvgPct)})" : "")));
+        }
+        else if (nRounds == 1)
+        {
+            rec.Summary = "quick check: " + string.Join("; ", rec.Candidates.Select(c => c.FailReason != null
+                ? $"{ConfigText.Change(baseline, c.Config, brief: true)} failed"
+                : $"{ConfigText.Change(baseline, c.Config, brief: true)} {DecisionRule.Fmt(c.Decision.MeanAvgPct)} avg, {DecisionRule.Fmt(c.Decision.MeanLow1Pct)} 1% low"));
+        }
+        rec.CompletedUtc = DateTime.UtcNow;
+        _s.Comparisons.Add(rec);
+        UpdateNoise();
+        Save();
+        _ui.ComparisonDone(rec);
+        AnnounceNoise();
+        return rec;
+    }
+
+    /// <summary>The session's noise estimate over every comparison so far (for the report).</summary>
+    private void UpdateNoise()
+    {
+        var n = CurrentNoise(null);
+        _s.NoiseAvgPct = n.AvgPct;
+        _s.NoiseLow1Pct = n.Low1Pct;
+        _s.NoiseSamples = n.Samples;
+        _s.NoiseScaled = _o.Decision.ConfirmMarginalWins;
+    }
+
+    private string _noiseAnnounced = "";
+
+    /// <summary>Says once (per level) when runs vary clearly more than on a quiet PC, and what that means for the tune.</summary>
+    private void AnnounceNoise()
+    {
+        if (_s.NoiseAvgPct is not double sigma || _s.NoiseSamples < 4) return;
+        var est = new NoiseEstimate(sigma, _s.NoiseLow1Pct ?? 0, _s.NoiseSamples);
+        if (est.Level == "low" || est.Level == _noiseAnnounced || (_noiseAnnounced == "high")) return;
+        _noiseAnnounced = est.Level;
+        string pct = sigma.ToString("0.0", CultureInfo.InvariantCulture);
+        _ui.Warn(est.Level == "high"
+            ? $"Runs of the same settings vary a lot on this PC (about {pct}% per run; a quiet PC: about 1%). Only clear differences can be measured, " +
+              "so close calls are kept as they are. Closing background programs (browser, launchers, overlays, downloads) makes the results more certain."
+            : $"Runs of the same settings vary more than usual on this PC (about {pct}% per run; a quiet PC: about 1%). Close calls get a confirming " +
+              "round or are kept as they are, so the tune may take a little longer. Closing background programs helps.");
+    }
+
+    private string DroppedMessage(TuneConfig baseline, TuneConfig c)
+        => $"{ConfigText.Change(baseline, c, brief: true)}: dropped, {_lastDropWhy}. The tune continues without it.";
+
+    private CandidateResult Failed(ComparisonRecord rec, TuneConfig baseline, TuneConfig cand, string reason, bool invertDecision)
+    {
+        var partial = Evaluate(rec, baseline, cand, invertDecision);
+        partial.FailReason = reason;
+        partial.Decision = new DecisionResult(Verdict.Tie, "failed: " + reason, partial.Decision.MeanAvgPct, partial.Decision.MeanLow1Pct, partial.Decision.MeanLow01Pct);
+        return partial;
+    }
+
+    private static CandidateResult? PickBest(List<CandidateResult> winners)
+    {
+        if (winners.Count == 0) return null;
+        // Highest mean avg gain; if within 0.5% of each other, the better 1% low, then the better 0.1% low (tie-breaker only).
+        var top = winners.Max(c => c.Decision.MeanAvgPct);
+        return winners.Where(c => c.Decision.MeanAvgPct >= top - 0.5)
+                      .OrderByDescending(c => c.Decision.MeanLow1Pct)
+                      .ThenByDescending(c => c.Decision.MeanLow01Pct)
+                      .First();
+    }
+
+    private CandidateResult Evaluate(ComparisonRecord rec, TuneConfig baseline, TuneConfig cand, bool invertDecision)
+    {
+        var runs = rec.RunIndexes.Select(i => _s.Runs[i - 1]).Where(r => r.Valid && r.Stats != null).ToList();
+        var basePts = runs.Where(r => r.ConfigHash == baseline.Hash)
+                          .Select(r => new BaselinePoint(r.TimeSec, r.Stats!.AvgFps, r.Stats.Low1Fps, r.Stats.Low01Fps))
+                          .ToList();
+        var deltas = basePts.Count == 0
+            ? new List<RoundDelta>()
+            : runs.Where(r => r.ConfigHash == cand.Hash)
+                  .Select(r => Interpolation.Delta(r.Index, r.TimeSec, r.Stats!.AvgFps, r.Stats.Low1Fps, r.Stats.Low01Fps, basePts))
+                  .ToList();
+        // The decision also weighs this PC's run-to-run noise, measured on every run of the session so far.
+        // (Recorded only when the thresholds use it: --strict-spec-rule decides with the fixed ones.)
+        var noise = CurrentNoise(rec);
+        bool scaled = _o.Decision.ConfirmMarginalWins;
+        rec.NoiseAvgPct = scaled ? noise.AvgPct : null;
+        rec.NoiseLow1Pct = scaled ? noise.Low1Pct : null;
+        var options = _o.Decision with { NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct };
+        double ma = SessionNoise.Margin95(deltas, basePts, noise.AvgPct), ml = SessionNoise.Margin95(deltas, basePts, noise.Low1Pct);
+        return new CandidateResult
+        {
+            Config = cand,
+            Rounds = deltas,
+            Decision = DecisionRule.Decide(invertDecision ? deltas.Select(Invert).ToList() : deltas, options),
+            DecisionIsInverted = invertDecision,
+            MarginAvgPct = double.IsFinite(ma) ? Math.Round(ma, 2) : null,
+            MarginLow1Pct = double.IsFinite(ml) ? Math.Round(ml, 2) : null,
+        };
+    }
+
+    /// <summary>The session's noise estimate from the finished comparisons and <paramref name="current"/>.</summary>
+    private NoiseEstimate CurrentNoise(ComparisonRecord? current)
+        => _o.FixedNoise ?? MeasureNoise(_s, current, _o.Decision.NoisePriorWeight);
+
+    /// <summary>
+    /// The run-to-run noise of session <paramref name="s"/>: every comparison's repeated runs of the same config
+    /// (see <see cref="SessionNoise"/>), plus <paramref name="current"/> while it is still being measured.
+    /// </summary>
+    public static NoiseEstimate MeasureNoise(TuneState s, ComparisonRecord? current = null, double priorWeight = SessionNoise.PriorWeight)
+    {
+        var obs = new List<SessionNoise.Observation>();
+        foreach (var rec in s.Comparisons.Where(c => !ReferenceEquals(c, current)).Append(current))
+            if (rec != null) obs.AddRange(NoiseObservations(s, rec));
+        return SessionNoise.Estimate(obs, priorWeight);
+    }
+
+    /// <summary>Repeated runs of the same config in one comparison (see <see cref="SessionNoise"/>).</summary>
+    private static IEnumerable<SessionNoise.Observation> NoiseObservations(TuneState s, ComparisonRecord rec)
+    {
+        var runs = rec.RunIndexes.Where(i => i >= 1 && i <= s.Runs.Count).Select(i => s.Runs[i - 1])
+                                 .Where(r => r.Valid && r.Stats != null).ToList();
+        var basePts = runs.Where(r => r.ConfigHash == rec.Baseline.Hash).OrderBy(r => r.TimeSec)
+                          .Select(r => new BaselinePoint(r.TimeSec, r.Stats!.AvgFps, r.Stats.Low1Fps, r.Stats.Low01Fps)).ToList();
+        if (basePts.Count == 0) return Enumerable.Empty<SessionNoise.Observation>();
+        var obs = SessionNoise.FromBaselines(basePts).ToList();
+        foreach (var g in runs.Where(r => r.ConfigHash != rec.Baseline.Hash).GroupBy(r => r.ConfigHash))
+        {
+            var deltas = g.Select(r => Interpolation.Delta(r.Index, r.TimeSec, r.Stats!.AvgFps, r.Stats.Low1Fps, r.Stats.Low01Fps, basePts)).ToList();
+            obs.AddRange(SessionNoise.FromCandidate(deltas, basePts));
+        }
+        return obs;
+    }
+
+    /// <summary>
+    /// Before the first measured run of each graphics API: the Vulkan shader warm-up (when the cache is not known to be
+    /// warm), then one unmeasured launch per API that has not run yet. The first run after a cold start is often
+    /// slower, and an API's first launch compiles its shaders; neither should count against it.
+    /// </summary>
+    /// <returns>APIs the game could not run (warm-up launch failed every attempt, or another API ran), with the reason.</returns>
+    private async Task<Dictionary<GraphicsApi, string>> EnsureReadyAsync(TuneConfig baseline, IReadOnlyList<TuneConfig> cands, CancellationToken ct)
+    {
+        var unusable = new Dictionary<GraphicsApi, string>();
+        var all = new[] { baseline }.Concat(cands).ToList();
+        var vulkan = all.FirstOrDefault(c => c.Api == GraphicsApi.Vulkan);
+        if (vulkan != null && !_o.SkipShaderWarmup && !_o.ShaderCacheWarm && !_s.ShaderWarmupDone)
+        {
+            _ui.Section("Vulkan shader warm-up", "one pass over every room, role, item and effect (~8 min), so shader compiles don't slow down the measured runs");
+            bool ok = await _exec.ShaderWarmupAsync(vulkan, ct);
+            if (ok)
+            {
+                _s.ShaderWarmupDone = true;
+                _launched.Add(GraphicsApi.Vulkan);
+                Save();
+            }
+            else
+            {
+                _ui.Warn("Shader warm-up did not finish; the first Vulkan runs may contain compile hitches.");
+            }
+        }
+
+        foreach (var cfg in all.GroupBy(c => c.Api).Select(g => g.First()))
+        {
+            if (_launched.Contains(cfg.Api)) continue;
+            string? why = null;
+            for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+            {
+                var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Throwaway, Phase = "warmup", Role = "throwaway", Attempt = attempt };
+                int done = _s.Runs.Count(r => r.Counted);
+                var progress = new RunProgress("warmup", 0, 0, cfg, "warmup", 0, 0, attempt, Eta())
+                {
+                    OverallDone = done,
+                    OverallTotal = done + Math.Max(1, _blockTotal - _blockIndex) + _futureRunsEstimate,
+                };
+                _ui.RunStarted(progress);
+                var o = await _exec.RunAsync(cfg, req, ct);
+                AddRecord(cfg, req, o, counted: false, "warmup");
+                _ui.RunFinished(progress, o, null);
+                if (o.Ok) { why = null; break; }
+                why = o.FailReason ?? "warm-up launch failed";
+                if (o.Fatal) throw new TuneAbortedException(why);
+                if (o.Rejected) break;   // another API or mode ran: launching again will not change that
+                if (attempt < MaxAttempts)
+                {
+                    _ui.Warn($"Warm-up launch failed ({why}); retrying ({attempt + 1} of {MaxAttempts}).");
+                    await CooldownAsync(ct);
+                }
+            }
+            if (why == null) _launched.Add(cfg.Api);
+            else unusable[cfg.Api] = why;
+        }
+        return unusable;
+    }
+
+    /// <summary>Attempts for a run the comparison cannot do without (baselines, warm-up launches, final check).</summary>
+    private const int MaxAttempts = 3;
+
+    private Task CooldownAsync(CancellationToken ct)
+        => _o.RetryCooldownSeconds > 0 ? Task.Delay(TimeSpan.FromSeconds(_o.RetryCooldownSeconds), ct) : Task.CompletedTask;
+
+    private string? _lastFailReason;
+    /// <summary>Why the last candidate was dropped, for the console ("the game failed twice with this setting (...)").</summary>
+    private string _lastDropWhy = "";
+
+    /// <summary>
+    /// One counted run. A failed run is retried after a short pause: a candidate the comparison may drop gets two
+    /// tries, everything else three. A candidate the game does not run as requested, or that pins the frame rate, is
+    /// dropped at once; a failure of the environment (capped frame rate with the baseline, files) stops the tune.
+    /// </summary>
+    private async Task<RunRecord?> RunCountedAsync(TuneConfig config, string phase, string comparisonId, string role, int round,
+        ComparisonRecord rec, CancellationToken ct, bool tolerateFailure = false, int? rounds = null)
+    {
+        string? lastReason = null;
+        bool droppable = tolerateFailure && role == "candidate";
+        int maxAttempts = droppable ? 2 : MaxAttempts;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Measure, Phase = phase, Role = role, Attempt = attempt };
+            int done = _s.Runs.Count(r => r.Counted);
+            var progress = new RunProgress(phase, _blockIndex + 1, _blockTotal, config, role, round, rounds ?? _o.Rounds, attempt, Eta())
+            {
+                OverallDone = done,
+                OverallTotal = done + Math.Max(1, _blockTotal - _blockIndex) + _futureRunsEstimate,
+                Baseline = rec.Baseline,
+            };
+            _ui.RunStarted(progress);
+            var outcome = await _exec.RunAsync(config, req, ct);
+            var record = AddRecord(config, req, outcome, counted: outcome.Ok, comparisonId);
+            double? provisional = null;
+            if (outcome.Ok && role == "candidate")
+            {
+                var prevBase = rec.RunIndexes.Select(i => _s.Runs[i - 1]).LastOrDefault(r => r.Valid && r.ConfigHash == rec.Baseline.Hash);
+                if (prevBase?.Stats != null && record.Stats != null)
+                    provisional = Interpolation.Pct(record.Stats.AvgFps, prevBase.Stats.AvgFps);
+            }
+            _ui.RunFinished(progress, outcome, provisional);
+            if (outcome.Ok)
+            {
+                rec.RunIndexes.Add(record.Index);
+                _blockIndex++;
+                return record;
+            }
+            lastReason = outcome.FailReason;
+            // A pinned frame rate with a candidate only (the baseline run before it was not pinned) comes from that
+            // setting: drop it. Every other fatal failure is the environment and stops the tune.
+            if (outcome.Fatal && !(droppable && outcome.Capped)) throw new TuneAbortedException(lastReason ?? "run failed");
+            if (outcome.Rejected || outcome.Capped)
+            {
+                if (droppable)
+                {
+                    _lastFailReason = outcome.Capped ? "the frame rate was pinned with this setting" : lastReason;
+                    _lastDropWhy = outcome.Capped
+                        ? "the frame rate was pinned with this setting but not without it"
+                        : $"the game did not run this setting as requested ({lastReason})";
+                    return null;
+                }
+                throw new TuneAbortedException(lastReason ?? "the game did not run the config as requested");
+            }
+            if (attempt < maxAttempts)
+            {
+                _ui.Warn($"Run failed ({lastReason}); not counted, retrying ({attempt + 1} of {maxAttempts}).");
+                await CooldownAsync(ct);
+            }
+        }
+        if (droppable)
+        {
+            _lastFailReason = lastReason;
+            _lastDropWhy = $"the game failed twice with this setting ({lastReason})";
+            return null;
+        }
+        throw new TuneAbortedException($"the run failed {maxAttempts} times in a row: {lastReason}");
+    }
+
+    private RunRecord AddRecord(TuneConfig config, RunRequest req, RunOutcome o, bool counted, string comparisonId)
+    {
+        if (_s.TimeZeroUtc == default) _s.TimeZeroUtc = o.StartUtc == default ? DateTime.UtcNow : o.StartUtc;
+        var mid = o.MeasureMidUtc == default ? o.EndUtc : o.MeasureMidUtc;
+        var r = new RunRecord
+        {
+            Index = _s.Runs.Count + 1,
+            Phase = req.Phase,
+            ComparisonId = comparisonId,
+            Role = req.Role,
+            Config = config,
+            ConfigHash = config.Hash,
+            Valid = o.Ok && o.Stats != null,
+            Counted = counted && o.Ok,
+            FailReason = o.FailReason,
+            Attempt = req.Attempt,
+            TimeSec = mid == default ? 0 : (mid - _s.TimeZeroUtc).TotalSeconds,
+            StartUtc = o.StartUtc,
+            EndUtc = o.EndUtc,
+            Stats = o.Stats,
+            FocusPct = o.FocusPct,
+            GpuBusyPct = o.GpuBusyPct,
+            MainThreadCpuPct = o.MainThreadCpuPct,
+            ProcessCpuCores = o.ProcessCpuCores,
+            CaptureSource = o.CaptureSource,
+            RunDir = o.RunDir,
+            ContinuityToken = _continuity,
+        };
+        if (req.Purpose == RunPurpose.Throwaway) r.Valid = false;
+        _s.Runs.Add(r);
+        Save();
+        return r;
+    }
+
+    private void Checkpoint(TuneConfig best, string phase)
+    {
+        _s.Best = best;
+        _s.CurrentPhase = phase + "-done";
+        Save();
+    }
+
+    private void Save() => _store.Save(_s);
+
+    // ---- ETA -------------------------------------------------------------------------------------
+
+    private TimeSpan? Eta()
+    {
+        int remaining = Math.Max(0, _blockTotal - _blockIndex) + _futureRunsEstimate;
+        var durations = _s.Runs.Where(r => r.EndUtc > r.StartUtc && r.StartUtc != default)
+                               .Select(r => (r.EndUtc - r.StartUtc).TotalSeconds)
+                               .Where(s => s > 20 && s < 900)
+                               .ToList();
+        double per = durations.Count > 0 ? durations.Average() : _o.EstimatedRunSeconds;
+        return TimeSpan.FromSeconds(remaining * per);
+    }
+
+    /// <summary>Rough number of runs the phases after <paramref name="phase"/> will need.</summary>
+    private int EstimateAfter(string phase, TuneConfig best)
+    {
+        int r = _o.Rounds;
+        bool full = _o.Mode == TuneMode.Full;
+        int workers = 2 * r * (full ? 4 : 2);
+        int modes = best.Api.IsModern() ? 2 * r * (full ? 2 : 1) : 0;
+        int sync = SyncSupported && (best.Api == GraphicsApi.DX11 || full) ? 2 * r : 0;
+        int ladderRadius = full ? 2 : 1;
+        int bg = Supports(ManagedKeys.BackgroundJobWorkerCount)
+            ? 2 * r * Neighbours(BackgroundLadder(_o.Mode, P), best.BackgroundWorkers, ladderRadius).Count : 0;
+        int spin = Supports(ManagedKeys.JobSystemWaitSpinTimeNs)
+            ? 2 * r * Neighbours(SpinLadder(_o.Mode), best.SpinTimeNs, ladderRadius).Count : 0;
+        int confirm = 2 * r * 2;
+        int extras = _o.Extras.IsNone ? 0 : ExtrasRunsEstimate(best, ExtraParameters.All.Where(_o.Extras.Includes).ToList(), 0);
+        string[] order = { "api", "workers", "mode", "sync", "bg", "spin", "extras", "confirm" };
+        int idx = Array.IndexOf(order, phase.StartsWith("workers") ? "workers" : phase);
+        int total = 0;
+        for (int i = idx + 1; i < order.Length; i++)
+        {
+            total += order[i] switch
+            {
+                "workers" => workers,
+                "mode" => modes,
+                "sync" => sync,
+                "bg" => bg,
+                "spin" => spin,
+                "extras" => extras,
+                "confirm" => confirm,
+                _ => 0,
+            };
+        }
+        return total;
+    }
+
+    // ---- helpers ---------------------------------------------------------------------------------
+
+    /// <summary>Turns "candidate vs baseline" into "baseline vs candidate".</summary>
+    public static RoundDelta Invert(RoundDelta d)
+    {
+        static double Inv(double pct) => (1.0 / (1.0 + pct / 100.0) - 1.0) * 100.0;
+        return d with
+        {
+            DAvgPct = Inv(d.DAvgPct),
+            DLow1Pct = Inv(d.DLow1Pct),
+            DLow01Pct = Inv(d.DLow01Pct),
+        };
+    }
+
+    private static double InvertMean(IReadOnlyList<RoundDelta> rounds)
+        => rounds.Count == 0 ? 0 : rounds.Select(Invert).Average(d => d.DAvgPct);
+}

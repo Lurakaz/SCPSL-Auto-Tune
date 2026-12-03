@@ -1,0 +1,192 @@
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Metrics;
+using SLAutoTune.Core.Model;
+using SLAutoTune.Core.Search;
+
+namespace SLAutoTune.UI;
+
+/// <summary>
+/// ui-demo [apitest|bench|record] [--full] [--api X] [--measure ms] (not listed in help): plays a simulated tune, API
+/// test, A/B test or match recording with made-up numbers so the console UI can be previewed without the game. It
+/// launches nothing and touches no files.
+/// </summary>
+public static class UiDemo
+{
+    public static async Task<int> RunAsync(App app, CancellationToken ct)
+    {
+        var ui = app.Ui;
+        bool full = app.Args.Has("full");
+        int delayMs = app.Args.GetInt("measure", 150);
+        var api = app.Args.Get("api") is string a ? Commands.TuneCommand.ParseApi(a) : ApiChoice.Vulkan;
+        var profile = DemoProfile();
+        string what = app.Args.Positionals.FirstOrDefault()?.ToLowerInvariant() ?? "";
+        if (what is "apitest" or "bench")
+            return await CompareDemoAsync(app, profile, delayMs, what == "apitest", ct);
+        if (what == "record")
+            return await RecordDemoAsync(app, delayMs, ct);
+        ui.Title($"{(full ? "full" : "quick")} tune {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+        ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
+        var state = new TuneState { SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, ToolVersion = App.Version };
+        var options = new TuneOptions { Mode = full ? TuneMode.Full : TuneMode.Quick, Api = full ? ApiChoice.Auto : api, ShaderCacheWarm = !full, AssumeYes = true };
+        var tuner = new Tuner(options, state, new DemoExecutor(delayMs), ui, new NullStore());
+        try
+        {
+            await tuner.RunAsync(ct);
+        }
+        catch (TuneAbortedException ex)
+        {
+            state.Aborted = true;
+            state.AbortReason = ex.Message;
+        }
+        ResultView.Tune(ui, state, Path.Combine(Path.GetTempPath(), "ui-demo"));
+        return 0;
+    }
+
+    /// <summary>
+    /// A match recording ("ui-demo record") with made-up numbers: started at a round restart, two rounds, half a minute
+    /// unfocused, stopped by hand.
+    /// </summary>
+    private static async Task<int> RecordDemoAsync(App app, int delayMs, CancellationToken ct)
+    {
+        var ui = app.Ui;
+        ui.Title($"match recording {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+        ui.Warn("Demo: nothing is launched or recorded; the numbers are simulated.");
+        const string Map = "SceneLoaded 2. Facility", Restart = "Server is performing a full round restart. Reconnection time: 5.";
+        var session = new MatchSession(MatchStart.Restart, MatchStop.Manual);
+        session.Replay(Map);
+        session.ReplayDone(0);
+        var timeline = new (double At, string? Line, bool Focused)[]
+        {
+            (40, null, true), (100, Restart, true), (112, null, true), (118, Map, true), (125, null, true), (300, null, true),
+            (410, null, false), (900, Restart, true), (915, Map, true), (1200, null, true),
+        };
+        foreach (var (at, line, focused) in timeline)
+        {
+            if (line != null && session.Line(line, at) is string said) ui.Ok(said);
+            ui.Status(Commands.RecordCommand.StatusText(1234, session, at, at < session.SettledAt, focused, 141, Math.Max(0, at - 128 - (at > 430 ? 32 : 0))));
+            await Task.Delay(delayMs * 4, ct);
+        }
+        session.UserStop(1500);
+        ui.Line();
+        var rng = new Random(7);
+        var presents = new List<double>();
+        for (double t = 0; t < 1500;)
+        {
+            bool loading = (t >= 100 && t < 118) || (t >= 900 && t < 915);
+            double fps = loading ? 20 : t < 900 ? 140 + 12 * Math.Sin(t / 37) : 118 + 10 * Math.Sin(t / 29);
+            t += 1 / fps * (1 + 0.08 * (rng.NextDouble() - 0.5)) + (rng.NextDouble() < 0.00002 ? 0.11 : 0);
+            presents.Add(t);
+        }
+        var focus = new List<(double, bool)>();
+        for (int i = 0; i < 15000; i++) focus.Add((i / 10.0, !(i >= 4000 && i < 4300)));
+        var summary = session.Analyze(presents, focus, "DXGI Present_Start/Stop");
+        Commands.RecordCommand.ShowSummary(ui, summary, "Vulkan", "4 job workers, threading mode 6", Path.Combine(Path.GetTempPath(), "ui-demo-record"));
+        return 0;
+    }
+
+    /// <summary>The graphics API test ("ui-demo apitest") or an A/B test ("ui-demo bench") with made-up numbers.</summary>
+    private static async Task<int> CompareDemoAsync(App app, SystemProfile profile, int delayMs, bool apitest, CancellationToken ct)
+    {
+        var ui = app.Ui;
+        var state = new TuneState { Kind = apitest ? "apitest" : "bench", SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, Rounds = 2, ToolVersion = App.Version };
+        var options = new TuneOptions { Rounds = 2, AssumeYes = true };
+        var tuner = new Tuner(options, state, new DemoExecutor(delayMs), ui, new NullStore());
+        ComparisonRecord rec;
+        if (apitest)
+        {
+            var configs = Tuner.ApiOrder(GraphicsApi.DX11).Select(x => PriorRules.For(x, profile).Config).ToList();
+            state.Prior = configs[0];
+            ui.Title($"graphics API test {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+            ui.Phase("Graphics API test", string.Join(" vs ", configs.Select(c => c.Api.DisplayName())));
+            rec = await tuner.CompareAsync("apitest", "graphics API", configs[0], configs.Skip(1).ToList(), ct);
+            state.Finished = true;
+            ResultView.ApiTest(ui, state, Path.Combine(Path.GetTempPath(), "ui-demo"));
+        }
+        else
+        {
+            var a = PriorRules.For(GraphicsApi.Vulkan, profile).Config;
+            var b = a with { Workers = 5 };
+            state.Prior = a;
+            ui.Title($"A/B test {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+            ui.Phase("A/B test", $"{a.ShortName} vs {b.ShortName}");
+            rec = await tuner.CompareAsync("bench", "manual A/B", a, new[] { b }, ct);
+            state.Finished = true;
+            ResultView.Bench(ui, state, Path.Combine(Path.GetTempPath(), "ui-demo"));
+        }
+        return rec.Candidates.Count > 0 ? 0 : 1;
+    }
+
+    private static SystemProfile DemoProfile() => new()
+    {
+        Cpu = new CpuInfo { Name = "AMD Ryzen 5 7600X 6-Core Processor", Vendor = CpuVendor.Amd, PhysicalCores = 6, Threads = 12, L3Domains = new() { new L3Domain { Index = 0, SizeBytes = 32L * 1024 * 1024, Cores = 6, Threads = 12 } } },
+        Ram = new RamInfo { Modules = { new MemoryModule { Type = "DDR5", SizeMB = 16384, ConfiguredSpeed = 6000 }, new MemoryModule { Type = "DDR5", SizeMB = 16384, ConfiguredSpeed = 6000 } } },
+        Gpu = new GpuInfo { Name = "NVIDIA GeForce RTX 4070 SUPER", Vendor = GpuVendor.Nvidia, DriverDisplay = "621.01" },
+        Os = new OsInfo { Name = "Windows 11", Build = 26200 },
+    };
+
+    private sealed class NullStore : ISessionStore
+    {
+        public void Save(TuneState state) { }
+    }
+
+    /// <summary>A rough model of the reference PC with 1% noise per run.</summary>
+    private sealed class DemoExecutor : IRunExecutor
+    {
+        private readonly int _delayMs;
+        private readonly Random _rng = new(20261201);
+        private DateTime _clock = DateTime.UtcNow;
+
+        public DemoExecutor(int delayMs) => _delayMs = Math.Max(0, delayMs);
+
+        private double N(double sd)
+        {
+            double u1 = 1.0 - _rng.NextDouble(), u2 = _rng.NextDouble();
+            return sd * Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
+        }
+
+        private static (double Avg, double Low) Truth(TuneConfig c)
+        {
+            double avg = 133.8, low = 72.0;
+            double api = c.Api switch { GraphicsApi.DX11 => 0.872, GraphicsApi.DX12 => 0.95, _ => 1.0 };
+            if (c.IsStock) return (avg * api / 1.055, low * api / 1.065);
+            int bestW = c.Api == GraphicsApi.DX11 ? 2 : 4;
+            avg *= api * (1 - 0.025 * Math.Abs(c.Workers - bestW));
+            low *= api * (1 - 0.02 * Math.Abs(c.Workers - bestW));
+            if (c.Api.IsModern())
+            {
+                if (c.ThreadingMode == 3) low /= 1.06;
+                if (c.ThreadingMode == 2) { avg *= 1.013; low *= 0.977; }
+            }
+            if (c.Api == GraphicsApi.DX11 && c.JobsSync == ManagedKeys.LateUpdateSync) { avg *= 1.019; low *= 1.03; }
+            if (c.JobBatching == 0) { avg *= 0.985; low *= 0.98; }
+            return (avg, low);
+        }
+
+        public async Task<RunOutcome> RunAsync(TuneConfig config, RunRequest request, CancellationToken ct)
+        {
+            await Task.Delay(_delayMs, ct);
+            var start = _clock;
+            _clock = _clock.AddMinutes(2);
+            var (a, l) = Truth(config);
+            double common = N(0.01);
+            return new RunOutcome
+            {
+                Ok = true,
+                FocusPct = 100,
+                StartUtc = start,
+                EndUtc = _clock,
+                MeasureMidUtc = start.AddMinutes(1.2),
+                Stats = new FrameStats { Frames = (int)(a * 60), AvgFps = a * (1 + common), Low1Fps = l * (1 + 0.5 * common + N(0.015)), Low01Fps = l * 0.7 * (1 + N(0.03)) },
+                MainThreadCpuPct = 98,
+                GpuBusyPct = 45,
+            };
+        }
+
+        public async Task<bool> ShaderWarmupAsync(TuneConfig config, CancellationToken ct)
+        {
+            await Task.Delay(_delayMs * 3, ct);
+            _clock = _clock.AddMinutes(8);
+            return true;
+        }
+    }
+}

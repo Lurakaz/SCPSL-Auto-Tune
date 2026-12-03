@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>slauto-tune</AssemblyName>
+    <RootNamespace>SLAutoTune</RootNamespace>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>embedded</DebugType>
+    <!-- Publish: one self-contained exe, no .NET install needed. -->
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- Path of the built LabAPI plugin, embedded so the exe can deploy it to the benchmark server. -->
+    <PluginDll Condition="'$(PluginDll)' == ''">$(MSBuildThisFileDirectory)..\..\artifacts\plugin\SLAutoTuneBench.dll</PluginDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SLAutoTune.Core\SLAutoTune.Core.csproj" />
+    <!-- Build order only: the plugin is embedded as a resource, not referenced. -->
+    <ProjectReference Include="..\SLAutoTuneBench\SLAutoTuneBench.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
+  </ItemGroup>
+  <!-- The plugin is added at execution time (after project references are built), so a clean build embeds it too. -->
+  <Target Name="EmbedPlugin" AfterTargets="ResolveReferences" BeforeTargets="PrepareResources">
+    <ItemGroup>
+      <EmbeddedResource Include="$(PluginDll)" LogicalName="SLAutoTuneBench.dll" Condition="Exists('$(PluginDll)')" />
+    </ItemGroup>
+    <Warning Condition="!Exists('$(PluginDll)')" Text="Plugin not found at $(PluginDll): the exe will not be able to deploy the benchmark plugin." />
+  </Target>
+</Project>

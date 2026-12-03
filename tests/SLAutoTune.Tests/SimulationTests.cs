@@ -1,0 +1,468 @@
+using System.Globalization;
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Metrics;
+using SLAutoTune.Core.Model;
+using SLAutoTune.Core.Search;
+using SLAutoTune.Core.Stats;
+
+namespace SLAutoTune.Tests;
+
+/// <summary>Noise model for simulated runs.</summary>
+public sealed record NoiseModel(string Name, double AvgSd, double LowSd, double Low01Sd, bool Uniform, Func<double, double> Drift);
+
+/// <summary>A fake executor: each "run" takes 2 simulated minutes and returns truth x drift x noise.</summary>
+public sealed class SimExecutor : IRunExecutor
+{
+    private readonly Func<TuneConfig, (double Avg, double Low1, double Low01)> _truth;
+    private readonly NoiseModel _noise;
+    private readonly Random _rng;
+    private readonly DateTime _t0 = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private double _minutes;
+    public int MeasuredRuns { get; private set; }
+    public int Launches { get; private set; }
+    public int ShaderWarmups { get; private set; }
+    public double RunMinutes { get; init; } = 2.0;
+    public int FailEveryNth { get; init; }
+    public int? ThrowAfterRuns { get; init; }
+    /// <summary>Configs the simulated game cannot start with (every launch fails).</summary>
+    public Func<TuneConfig, bool>? FailWhen { get; init; }
+    /// <summary>Configs the simulated game runs differently than asked (another API or threading mode).</summary>
+    public Func<TuneConfig, bool>? RejectWhen { get; init; }
+    /// <summary>Configs whose measured runs come out pinned at a frame-rate cap.</summary>
+    public Func<TuneConfig, bool>? CapWhen { get; init; }
+    /// <summary>Every launch, in order.</summary>
+    public List<(TuneConfig Config, RunPurpose Purpose)> Launched { get; } = new();
+    /// <summary>Unmeasured launches (the first launch of each graphics API).</summary>
+    public int ThrowawayLaunches { get; private set; }
+
+    public SimExecutor(Func<TuneConfig, (double, double, double)> truth, NoiseModel noise, int seed)
+    {
+        _truth = truth;
+        _noise = noise;
+        _rng = new Random(seed);
+    }
+
+    public double ElapsedMinutes => _minutes;
+
+    private double N(double sd)
+    {
+        if (_noise.Uniform) return (_rng.NextDouble() * 2 - 1) * sd * Math.Sqrt(3);
+        double u1 = 1.0 - _rng.NextDouble(), u2 = _rng.NextDouble();
+        return sd * Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2);
+    }
+
+    public Task<RunOutcome> RunAsync(TuneConfig config, RunRequest request, CancellationToken ct)
+    {
+        if (ThrowAfterRuns is int n && Launches >= n) throw new OperationCanceledException("simulated crash");
+        Launches++;
+        Launched.Add((config, request.Purpose));
+        var start = _t0.AddMinutes(_minutes);
+        double len = request.Purpose == RunPurpose.Throwaway ? RunMinutes * 0.6 : RunMinutes;
+        _minutes += len;
+        var mid = start.AddMinutes(len * 0.6);
+        if (request.Purpose == RunPurpose.Measure) MeasuredRuns++;
+        if (FailEveryNth > 0 && Launches % FailEveryNth == 0)
+            return Task.FromResult(new RunOutcome { Ok = false, FailReason = "benchmark did not start (simulated no-join)", StartUtc = start, EndUtc = start.AddMinutes(len) });
+        if (FailWhen != null && FailWhen(config))
+            return Task.FromResult(new RunOutcome { Ok = false, FailReason = "the game exited before its window appeared (simulated)", StartUtc = start, EndUtc = start.AddMinutes(0.5) });
+        if (RejectWhen != null && RejectWhen(config))
+            return Task.FromResult(new RunOutcome { Ok = false, Rejected = true, FailReason = "the game ran another mode (simulated)", StartUtc = start, EndUtc = start.AddMinutes(1) });
+        if (CapWhen != null && CapWhen(config) && request.Purpose == RunPurpose.Measure)
+            return Task.FromResult(new RunOutcome { Ok = false, Fatal = true, Capped = true, FailReason = "frame rate is pinned at ~144 FPS (simulated)", StartUtc = start, EndUtc = start.AddMinutes(len) });
+        if (request.Purpose == RunPurpose.Throwaway) ThrowawayLaunches++;
+        var (a, l, l01) = _truth(config);
+        double drift = _noise.Drift((mid - _t0).TotalMinutes);
+        double common = N(_noise.AvgSd);
+        var stats = new FrameStats
+        {
+            Frames = (int)(a * 60),
+            AvgFps = a * drift * (1 + common),
+            Low1Fps = l * drift * (1 + 0.5 * common + N(_noise.LowSd)),
+            Low01Fps = l01 * drift * (1 + 0.5 * common + N(_noise.Low01Sd)),
+        };
+        return Task.FromResult(new RunOutcome
+        {
+            Ok = true,
+            Stats = stats,
+            FocusPct = 100,
+            MainThreadCpuPct = 98.5,
+            GpuBusyPct = 56,
+            StartUtc = start,
+            EndUtc = start.AddMinutes(len),
+            MeasureMidUtc = mid,
+        });
+    }
+
+    public Task<bool> ShaderWarmupAsync(TuneConfig config, CancellationToken ct)
+    {
+        ShaderWarmups++;
+        _minutes += 8;
+        return Task.FromResult(true);
+    }
+}
+
+public sealed class SilentUi : ITunerUi
+{
+    public List<string> Notes { get; } = new();
+    public void Phase(string title, string detail) { }
+    public void Section(string title, string detail) { }
+    public void Note(string message) => Notes.Add(message);
+    public void Outcome(string message) => Notes.Add(message);
+    public void Warn(string message) { }
+    public void RunStarted(RunProgress progress) { }
+    public void RunFinished(RunProgress progress, RunOutcome outcome, double? provisionalDeltaPct) { }
+    public void ComparisonDone(ComparisonRecord comparison) { }
+}
+
+public sealed class NullStore : ISessionStore
+{
+    public int Saves;
+    public void Save(TuneState state) => Saves++;
+}
+
+public static class SimulationTests
+{
+    /// <summary>
+    /// Truth model of the reference PC (Ryzen 5 7600X, RTX 4070 SUPER, DDR5-6000) from the spec's measurements.
+    /// Vulkan w4 m6 no-sync is the known best; DX11 w2 m3 late-update is the DX11 best.
+    /// </summary>
+    public static (double, double, double) ReferenceTruth(TuneConfig c)
+    {
+        if (c.Api == GraphicsApi.Vulkan || c.Api == GraphicsApi.DX12)
+        {
+            double avg = 133.8, low = 72, low01 = 45;
+            if (c.IsStock) return (avg / 1.053, low / 1.06, low01 / 1.06);
+            avg *= c.Workers switch { 4 => 1.0, 3 => 0.973, 5 => 0.989, 2 => 0.95, 6 => 0.978, 7 => 0.965, _ => 0.94 };
+            // Unity runs 0-2 as mode 3 while graphics jobs are on; graphics jobs off (render thread) measured -3%.
+            int mode = c.GfxJobs == 1 && c.ThreadingMode is 0 or 1 or 2 ? 3 : c.ThreadingMode;
+            (double ma, double ml) = c.GfxJobs == 0 ? (0.97, 1 / 1.06) : mode switch { 6 => (1.0, 1.0), 3 => (1.0, 1 / 1.06), _ => (0.965, 0.95) };
+            avg *= ma; low *= ml; low01 *= ml;
+            if (c.JobsSync != null) { avg *= 0.99; low *= 0.99; }
+            if (c.Api == GraphicsApi.DX12) avg *= 0.95;
+            // Measured on the reference PC: no spinning -4%; 250 µs, 2 ms and 1 background worker were noise.
+            if (c.SpinTimeNs == 0) { avg *= 0.96; low *= 0.96; low01 *= 0.96; }
+            return (avg, low, low01);
+        }
+        else
+        {
+            double avg = 116.7, low = 64, low01 = 40;
+            if (c.IsStock) return (avg / 1.06, low / 1.06, low01 / 1.06);
+            avg *= c.Workers switch { 2 => 1.0, 1 => 0.96, 3 => 0.98, 4 => 0.97, _ => 0.94 };
+            if (c.ThreadingMode != 3) { avg *= 0.97; low *= 0.97; }
+            if (c.JobsSync == null) { avg /= 1.019; low /= 1.03; low01 /= 1.03; }
+            if (c.SpinTimeNs == 0) { avg *= 0.96; low *= 0.96; low01 *= 0.96; }
+            return (avg, low, low01);
+        }
+    }
+
+    private static TuneState NewState(SystemProfile p) => new() { SessionId = "sim", Profile = p };
+
+    public static readonly NoiseModel Gauss1 = new("gauss sd 1.0%, no drift", 0.010, 0.025, 0.06, false, _ => 1.0);
+
+    public static IEnumerable<NoiseModel> NoiseModels()
+    {
+        yield return Gauss1;
+        yield return new NoiseModel("uniform +/-2%", 0.02 / Math.Sqrt(3), 0.025, 0.06, true, _ => 1.0);
+        yield return new NoiseModel("gauss 1.0% + linear drift 3%/h", 0.010, 0.025, 0.06, false, t => 1.0 + 0.03 * t / 60.0);
+        yield return new NoiseModel("gauss 1.0% + warm-up drift 3% (tau 10 min)", 0.010, 0.025, 0.06, false, t => 1.0 - 0.03 * Math.Exp(-t / 10.0));
+        yield return new NoiseModel("gauss 1.25%", 0.0125, 0.03, 0.07, false, _ => 1.0);
+    }
+
+    /// <summary>Runs one A/A comparison (identical truth, different hashes); returns the verdict.</summary>
+    public static (Verdict Verdict, int Runs) RunAA(NoiseModel noise, int seed)
+    {
+        var p = ProfileTests.Ryzen7600X();
+        var a = PriorRules.For(GraphicsApi.DX11, p).Config;
+        var a2 = a with { BackgroundWorkers = 3 }; // different hash, identical truth below
+        var exec = new SimExecutor(_ => (116.7, 64, 40), noise, seed);
+        var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true }, NewState(p), exec, new SilentUi(), new NullStore());
+        var rec = tuner.CompareAsync("aa", "A/A", a, new[] { a2 }, CancellationToken.None).GetAwaiter().GetResult();
+        return (rec.Candidates[0].Decision.Verdict, exec.MeasuredRuns);
+    }
+
+    public static void All()
+    {
+        T.Section("A/A false-positive rate (acceptance criterion 3: no winner in >= 95% of trials)");
+        const int trials = 4000;
+        foreach (var noise in NoiseModels())
+        {
+            var model = noise;
+            T.Run($"A/A under {model.Name}", () =>
+            {
+                int wins = 0, extra = 0;
+                for (int i = 0; i < trials; i++)
+                {
+                    var (v, runs) = RunAA(model, 1000 + i);
+                    if (v == Verdict.Win) wins++;
+                    if (runs > 5) extra++;
+                }
+                double fp = 100.0 * wins / trials;
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        false winners {fp:0.00}% ({wins}/{trials}), extra rounds {100.0 * extra / trials:0.0}%"));
+                T.True(fp <= 5.0, $"false-positive rate {fp:0.00}% must be <= 5%");
+            });
+        }
+
+        T.Run("a noisy PC (2% per run): measured noise keeps false winners and tune errors down", () =>
+        {
+            var noisy = Experiments.Gauss(2.0);
+            var fixedRule = new DecisionOptions { NoiseReferenceAvgPct = 1e9, NoiseReferenceLow1Pct = 1e9 };
+            int n = 1500, wins = 0, winsFixed = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (Experiments.Trial(noisy, new DecisionOptions(), 1.0, 3, 60000 + i) == Verdict.Win) wins++;
+                if (Experiments.Trial(noisy, fixedRule, 1.0, 3, 60000 + i) == Verdict.Win) winsFixed++;
+            }
+            double fp = 100.0 * wins / n, fpFixed = 100.0 * winsFixed / n;
+            var tunes = Experiments.QuickTunes(noisy, new DecisionOptions(), 100, 61000);
+            var tunesFixed = Experiments.QuickTunes(noisy, fixedRule, 100, 61000);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"        identical configs, 4th comparison of a session: false winners {fpFixed:0.0}% -> {fp:0.0}%; quick tunes on the known best {tunesFixed.Best:0}% -> {tunes.Best:0}% (fixed -> noise-scaled thresholds)"));
+            T.True(fp <= 9.0 && fp < 0.6 * fpFixed, $"false winners {fp:0.0}% (fixed thresholds: {fpFixed:0.0}%)");
+            T.True(tunes.Best >= 93 && tunes.Best > tunesFixed.Best, $"known best in {tunes.Best:0}% of tunes (fixed thresholds: {tunesFixed.Best:0}%)");
+        });
+
+        T.Run("the session noise estimate follows the real noise and is in the report", () =>
+        {
+            foreach (var (sd, lo, hi) in new[] { (1.0, 0.7, 1.35), (2.0, 1.5, 2.5) })
+            {
+                var est = new List<double>();
+                for (int i = 0; i < 40; i++)
+                {
+                    var state = NewState(ProfileTests.Ryzen7600X());
+                    new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state,
+                        new SimExecutor(ReferenceTruth, Experiments.Gauss(sd), 62000 + i), new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+                    est.Add(state.NoiseAvgPct ?? double.NaN);
+                    T.True(state.NoiseSamples >= 6, $"{state.NoiseSamples} observations");
+                    T.True(state.Comparisons.All(c => c.NoiseAvgPct is > 0), "every comparison records the noise it was decided with");
+                }
+                est.Sort();
+                double median = est[est.Count / 2];
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        real noise {sd:0.0}%: estimated {median:0.00}% (median of 40 quick tunes, range {est[0]:0.00}-{est[^1]:0.00}%)"));
+                T.True(median >= lo && median <= hi, $"median estimate {median:0.00}% for {sd:0.0}% noise");
+            }
+        });
+
+        T.Section("simulated quick tune on the reference PC (acceptance criterion 2)");
+        T.Run("quick tune lands on Vulkan w4 m6 (no gfx-jobs-sync) within the time budget", () =>
+        {
+            int ok = 0, within1 = 0, n = 300;
+            double bestAvg = ReferenceTruth(new TuneConfig { Api = GraphicsApi.Vulkan, ThreadingMode = 6, Workers = 4 }).Item1;
+            var minutes = new List<double>();
+            var runCounts = new List<int>();
+            var finals = new Dictionary<string, int>();
+            for (int i = 0; i < n; i++)
+            {
+                var p = ProfileTests.Ryzen7600X();
+                var exec = new SimExecutor(ReferenceTruth, Gauss1, 7 + i);
+                var state = NewState(p);
+                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Quick, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore());
+                var res = tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+                finals[res.Final.ShortName] = finals.GetValueOrDefault(res.Final.ShortName) + 1;
+                if (res.Final.ShortName == "vulkan w4 m6") ok++;
+                if (ReferenceTruth(res.Final).Item1 >= bestAvg * 0.99) within1++;
+                minutes.Add(exec.ElapsedMinutes);
+                runCounts.Add(exec.MeasuredRuns);
+            }
+            minutes.Sort();
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"        known best in {ok}/{n}, within 1% of it in {within1}/{n}; measured runs median {runCounts.OrderBy(x => x).ElementAt(n / 2)}, max {runCounts.Max()}; " +
+                $"simulated time (2 min/run) median {minutes[n / 2]:0} min, 95th pct {minutes[(int)(n * 0.95)]:0} min"));
+            Console.WriteLine("        finals: " + string.Join(", ", finals.OrderByDescending(kv => kv.Value).Select(kv => $"{kv.Key} x{kv.Value}")));
+            T.True(within1 >= n * 0.95, "within 1% of the known best in >= 95% of trials");
+            T.True(ok >= n * 0.9, "exactly the known best in >= 90% of trials");
+            T.True(minutes[n / 2] <= 80, "median duration <= 80 min at 2 min per run");
+        });
+
+        T.Run("forced DX11 tune lands on DX11 w2 m3 late-update", () =>
+        {
+            int ok = 0, n = 200;
+            for (int i = 0; i < n; i++)
+            {
+                var exec = new SimExecutor(ReferenceTruth, Gauss1, 99 + i);
+                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
+                var res = tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+                if (res.Final.ShortName == "dx11 w2 m3 late") ok++;
+            }
+            T.True(ok >= n * 0.9, $"known DX11 best in {ok}/{n}");
+        });
+
+        T.Run("full tune compares Vulkan, DX12 and DX11 (the game's API as baseline), tests mode 2 without graphics jobs and late-update, lands within 1% of the known best", () =>
+        {
+            int ok = 0, n = 100;
+            double bestAvg = ReferenceTruth(new TuneConfig { Api = GraphicsApi.Vulkan, ThreadingMode = 6, Workers = 4 }).Item1;
+            var finals = new Dictionary<string, int>();
+            var minutes = new List<double>();
+            for (int i = 0; i < n; i++)
+            {
+                var exec = new SimExecutor(ReferenceTruth, Gauss1, 300 + i);
+                var state = NewState(ProfileTests.Ryzen7600X());
+                // Half the trials play on DX11 (also what an unset API means), half on Vulkan.
+                GraphicsApi? current = i % 2 == 0 ? null : GraphicsApi.Vulkan;
+                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Full, CurrentApi = current, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore());
+                var res = tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+                finals[res.Final.ShortName] = finals.GetValueOrDefault(res.Final.ShortName) + 1;
+                if (ReferenceTruth(res.Final).Item1 >= bestAvg * 0.99) ok++;
+                minutes.Add(exec.ElapsedMinutes);
+                T.True(state.Comparisons.Any(c => c.Phase == "sync"), "full mode tests sync on Vulkan");
+                T.True(state.Comparisons.Any(c => c.Phase == "mode" && c.Candidates.Any(k => k.Config.ThreadingMode == 2 && k.Config.GfxJobs == 0)),
+                    "full mode tests mode 2 the way Unity runs it: without graphics jobs");
+                T.True(state.Comparisons.Where(c => c.Phase == "mode").SelectMany(c => c.Candidates).All(k => k.Config.ThreadingMode != 2 || k.Config.GfxJobs == 0),
+                    "never mode 2 with graphics jobs on (Unity runs that as mode 3)");
+                var api = state.Comparisons.Single(c => c.Phase == "api");
+                var expectedBase = current ?? GraphicsApi.DX11;
+                T.True(api.Baseline.Api == expectedBase && api.Candidates.Count == 2 && api.Candidates.All(k => k.Config.Api != expectedBase),
+                    "all three APIs, the game's API as baseline");
+            }
+            minutes.Sort();
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        simulated time median {minutes[n / 2]:0} min, 95th pct {minutes[(int)(n * 0.95)]:0} min"));
+            Console.WriteLine("        finals: " + string.Join(", ", finals.OrderByDescending(kv => kv.Value).Select(kv => $"{kv.Key} x{kv.Value}")));
+            T.True(ok >= n * 0.9, $"within 1% of the known best in {ok}/{n}");
+        });
+
+        T.Run("every API gets one unmeasured launch before its first measured run; quick tunes compare no APIs", () =>
+        {
+            var exec = new SimExecutor(ReferenceTruth, Gauss1, 401);
+            var state = NewState(ProfileTests.Ryzen7600X());
+            new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Full, CurrentApi = GraphicsApi.Vulkan, ShaderCacheWarm = false, AssumeYes = true }, state, exec, new SilentUi(), new NullStore())
+                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.Eq(1, exec.ShaderWarmups, "one Vulkan shader warm-up");
+            foreach (var api in new[] { GraphicsApi.DX11, GraphicsApi.DX12 })
+            {
+                var first = state.Runs.First(r => r.Config.Api == api);
+                T.True(first.Role == "throwaway" && !first.Counted, $"{api}: first launch not measured");
+            }
+            T.True(state.Runs.First(r => r.Config.Api == GraphicsApi.Vulkan).Counted, "Vulkan: the shader warm-up was its first launch");
+            T.Eq(2, exec.ThrowawayLaunches, "one unmeasured launch each for DX11 and DX12");
+
+            var quick = NewState(ProfileTests.Ryzen7600X());
+            var qe = new SimExecutor(ReferenceTruth, Gauss1, 402);
+            var res = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Quick, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, quick, qe, new SilentUi(), new NullStore())
+                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.True(quick.Comparisons.All(c => c.Phase != "api"), "quick tune: no API comparison");
+            T.True(quick.Runs.All(r => r.Config.Api == GraphicsApi.Vulkan || r.Config.IsStock), "quick tune stays on the chosen API");
+            T.Eq(GraphicsApi.Vulkan, res.Final.Api, "the chosen API");
+
+            var auto = NewState(ProfileTests.Ryzen7600X());
+            var ae = new SimExecutor(ReferenceTruth, Gauss1, 403);
+            var autoRes = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Quick, ShaderCacheWarm = true, AssumeYes = true }, auto, ae, new SilentUi(), new NullStore())
+                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.Eq(GraphicsApi.DX11, autoRes.Final.Api, "a quick tune without a chosen API stays on the game's API (DX11 when not set), never the reference PC's");
+            T.Eq(1, qe.ThrowawayLaunches, "one unmeasured launch (cold start)");
+        });
+
+        T.Run("failed runs are retried and never counted", () =>
+        {
+            var exec = new SimExecutor(ReferenceTruth, Gauss1, 11) { FailEveryNth = 4 };
+            var state = NewState(ProfileTests.Ryzen7600X());
+            var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore());
+            tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            var failed = state.Runs.Where(r => r.FailReason != null).ToList();
+            T.True(failed.Count > 0, "some runs failed");
+            T.True(failed.All(r => !r.Counted && !r.Valid), "failed runs not counted");
+            foreach (var c in state.Comparisons)
+                T.True(c.RunIndexes.All(i => state.Runs[i - 1].Valid), "comparisons use only valid runs");
+        });
+
+        T.Run("a candidate the game keeps failing with is dropped and the tune goes on", () =>
+        {
+            var exec = new SimExecutor(ReferenceTruth, Gauss1, 13) { FailWhen = c => !c.IsStock && c.Workers == 5 };
+            var state = NewState(ProfileTests.Ryzen7600X());
+            var res = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore())
+                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.True(state.Finished, "the tune finished");
+            var workers = state.Comparisons.First(c => c.Phase == "workers");
+            var w5 = workers.Candidates.Single(c => c.Config.Workers == 5);
+            T.True(w5.FailReason != null, "the failing candidate is marked failed");
+            T.Eq(2, exec.Launched.Count(l => l.Config.Workers == 5 && !l.Config.IsStock), "a droppable candidate gets two tries");
+            T.True(res.Final.Workers != 5, "never adopted");
+        });
+
+        T.Run("a candidate the game does not run as asked is dropped at once (the 1.2 full-tune abort)", () =>
+        {
+            var exec = new SimExecutor(ReferenceTruth, Gauss1, 14) { RejectWhen = c => !c.IsStock && c.ThreadingMode == 2 };
+            var state = NewState(ProfileTests.Ryzen7600X());
+            new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Full, CurrentApi = GraphicsApi.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore())
+                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.True(state.Finished, "the tune finished");
+            var mode = state.Comparisons.First(c => c.Phase == "mode");
+            T.True(mode.Candidates.Single(c => c.Config.ThreadingMode == 2).FailReason != null, "mode 2 marked failed");
+            T.Eq(1, exec.Launched.Count(l => l.Config.ThreadingMode == 2), "no retry for a config the game does not run");
+        });
+
+        T.Run("a candidate that pins the frame rate is dropped; a pinned baseline stops the tune", () =>
+        {
+            var exec = new SimExecutor(ReferenceTruth, Gauss1, 17) { CapWhen = c => !c.IsStock && c.Workers == 5 };
+            var state = NewState(ProfileTests.Ryzen7600X());
+            new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore())
+                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.True(state.Finished, "the tune finished");
+            var w5 = state.Comparisons.First(c => c.Phase == "workers").Candidates.Single(c => c.Config.Workers == 5);
+            T.True(w5.FailReason != null, "the pinned candidate is dropped");
+            T.Eq(1, exec.Launched.Count(l => !l.Config.IsStock && l.Config.Workers == 5 && l.Purpose == RunPurpose.Measure), "dropped at once");
+
+            var pinned = new SimExecutor(ReferenceTruth, Gauss1, 18) { CapWhen = _ => true };
+            var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), pinned, new SilentUi(), new NullStore());
+            T.Throws<TuneAbortedException>(() => tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult(), "a pinned baseline (VSync) stops the tune");
+            T.Eq(1, pinned.Launched.Count(l => l.Purpose == RunPurpose.Measure), "at once, without retries");
+        });
+
+        T.Run("an API the game cannot run is left out of the API comparison", () =>
+        {
+            var exec = new SimExecutor(ReferenceTruth, Gauss1, 15) { RejectWhen = c => c.Api == GraphicsApi.DX12 };
+            var state = NewState(ProfileTests.Ryzen7600X());
+            var res = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Full, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore())
+                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            var api = state.Comparisons.First(c => c.Phase == "api");
+            T.True(api.Candidates.Single(c => c.Config.Api == GraphicsApi.DX12).FailReason != null, "DX12 failed");
+            T.Eq(1, exec.Launched.Count(l => l.Config.Api == GraphicsApi.DX12), "one launch, no measured DX12 runs");
+            T.Eq(GraphicsApi.Vulkan, res.Final.Api, "Vulkan still wins");
+            var m = SLAutoTune.Core.Report.ApiMeasurement.FromState(state, "full tune")!;
+            T.True(m.Clear && m.Fastest == GraphicsApi.Vulkan && m.For(GraphicsApi.DX12)!.Failed, "measurement: Vulkan clearly fastest, DX12 failed");
+            T.Eq<GraphicsApi?>(GraphicsApi.Vulkan, m.Recommended, "recommended from the measurement");
+        });
+
+        T.Run("a baseline that keeps failing stops the tune", () =>
+        {
+            var exec = new SimExecutor(ReferenceTruth, Gauss1, 12) { FailEveryNth = 1 };
+            var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
+            T.Throws<TuneAbortedException>(() => tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult(), "abort");
+        });
+
+        T.Run("resume after a crash replays finished comparisons without re-running them", () =>
+        {
+            var state = NewState(ProfileTests.Ryzen7600X());
+            var crashing = new SimExecutor(ReferenceTruth, Gauss1, 21) { ThrowAfterRuns = 16 };
+            var t1 = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true, AssumeYes = true }, state, crashing, new SilentUi(), new NullStore());
+            T.Throws<OperationCanceledException>(() => t1.RunAsync(CancellationToken.None).GetAwaiter().GetResult(), "crash");
+            int doneComparisons = state.Comparisons.Count;
+            T.True(doneComparisons >= 1, "at least one comparison finished before the crash");
+            var json = SLAutoTune.Core.Util.Json.Serialize(state);
+            var restored = SLAutoTune.Core.Util.Json.Deserialize<TuneState>(json)!;
+            var resumed = new SimExecutor(ReferenceTruth, Gauss1, 22);
+            var t2 = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true, AssumeYes = true }, restored, resumed, new SilentUi(), new NullStore());
+            var res = t2.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.True(res.Final != null, "finished");
+            T.True(restored.Comparisons.Take(doneComparisons).All(c => c.Candidates.Count > 0 || c.Summary.Length > 0), "old comparisons kept");
+            var fresh = new SimExecutor(ReferenceTruth, Gauss1, 23);
+            new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), fresh, new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.True(resumed.MeasuredRuns < fresh.MeasuredRuns, $"resumed session ran fewer runs ({resumed.MeasuredRuns} < {fresh.MeasuredRuns})");
+        });
+
+        T.Run("session state survives JSON round trip", () =>
+        {
+            var exec = new SimExecutor(ReferenceTruth, Gauss1, 31);
+            var state = NewState(ProfileTests.Ryzen7600X());
+            new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            var back = SLAutoTune.Core.Util.Json.Deserialize<TuneState>(SLAutoTune.Core.Util.Json.Serialize(state))!;
+            T.Eq(state.Final!.Hash, back.Final!.Hash, "final");
+            T.Eq(state.Runs.Count, back.Runs.Count, "runs");
+            T.Eq(state.Comparisons[0].Candidates[0].Decision.Verdict, back.Comparisons[0].Candidates[0].Decision.Verdict, "verdict");
+            var txt = SLAutoTune.Core.Report.ReportBuilder.Text(back);
+            T.True(txt.Contains("RESULT") && txt.Contains("WHAT WAS TESTED") && txt.Contains("Job workers"), "report sections");
+            T.True(txt.Contains("vs Northwood's stock boot.config") || txt.Contains("rule-based config is kept"), "headline");
+            T.True(txt.Contains("slauto-tune restore"), "undo command in report");
+            var html = SLAutoTune.Core.Report.ReportBuilder.Html(back);
+            T.True(html.StartsWith("<!DOCTYPE html>"), "html");
+        });
+    }
+}

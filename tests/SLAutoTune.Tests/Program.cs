@@ -1,0 +1,75 @@
+using SLAutoTune.Tests;
+
+if (args.Length >= 2 && args[0] == "--write-session")
+{
+    // Writes a simulated finished session (for testing the report/apply commands of the real exe).
+    // Third argument: "quick" (default: quick Vulkan tune), "extras" (quick DX11 tune where the flip model wins +3%),
+    // "full" (full tune: Vulkan vs DX12 vs DX11), "bench" (an A/B test) or "apitest" (the graphics API test).
+    string kind = args.Length > 2 ? args[2] : "quick";
+    var C = SLAutoTune.Core.Config.GraphicsApi.Vulkan;
+    var p = ProfileTests.Ryzen7600X();
+    var state = new SLAutoTune.Core.Search.TuneState { SessionId = "simulated-" + kind, SessionDir = args[1], Profile = p, ToolVersion = "1.0.0", SceneVersion = SLAutoTune.Core.Util.BenchScene.Version, CreatedUtc = DateTime.UtcNow };
+    var exec = new SimExecutor(kind == "extras" ? ExtrasTests.Truth(ExtrasTests.RealEffects) : SimulationTests.ReferenceTruth,
+        kind == "noisy" ? Experiments.Gauss(2.2) : SimulationTests.Gauss1, 42);
+    var options = new SLAutoTune.Core.Search.TuneOptions
+    {
+        ShaderCacheWarm = true,
+        AssumeYes = true,
+        Mode = kind == "full" ? SLAutoTune.Core.Search.TuneMode.Full : SLAutoTune.Core.Search.TuneMode.Quick,
+        Api = kind == "extras" ? SLAutoTune.Core.Search.ApiChoice.DX11 : kind == "full" ? SLAutoTune.Core.Search.ApiChoice.Auto : SLAutoTune.Core.Search.ApiChoice.Vulkan,
+        CurrentApi = SLAutoTune.Core.Config.GraphicsApi.DX11,
+        RetryCooldownSeconds = 0,
+    };
+    var tuner = new SLAutoTune.Core.Search.Tuner(options, state, exec, new SilentUi(), new NullStore());
+    if (kind is "bench" or "apitest")
+    {
+        state.Kind = kind;
+        var a = SLAutoTune.Core.Config.PriorRules.For(C, p).Config;
+        var cands = kind == "bench"
+            ? new[] { a with { Workers = 5 } }
+            : new[] { SLAutoTune.Core.Config.GraphicsApi.DX12, SLAutoTune.Core.Config.GraphicsApi.DX11 }.Select(x => SLAutoTune.Core.Config.PriorRules.For(x, p).Config).ToArray();
+        tuner.CompareAsync(kind, kind == "bench" ? "manual A/B" : "graphics API", a, cands, CancellationToken.None, tolerateCandidateFailures: kind == "apitest").GetAwaiter().GetResult();
+        state.Finished = true;
+    }
+    else
+    {
+        tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+    }
+    Directory.CreateDirectory(args[1]);
+    File.WriteAllText(Path.Combine(args[1], "session.json"), SLAutoTune.Core.Util.Json.Serialize(state));
+    Console.WriteLine($"wrote {args[1]}: {kind}, final {state.Final?.ShortName ?? "-"}, {state.Runs.Count} runs");
+    return 0;
+}
+if (args.Length >= 2 && args[0] == "--report")
+{
+    // The text report of a session.json (what 'slauto-tune report' writes as report.txt).
+    var st = SLAutoTune.Core.Util.Json.Deserialize<SLAutoTune.Core.Search.TuneState>(File.ReadAllText(args[1]))!;
+    Console.WriteLine(SLAutoTune.Core.Report.ReportBuilder.Text(st));
+    return 0;
+}
+if (args.Length >= 2 && args[0] == "--analyze")
+{
+    // Noise and bottleneck of a real session.json (any version).
+    var st = SLAutoTune.Core.Util.Json.Deserialize<SLAutoTune.Core.Search.TuneState>(File.ReadAllText(args[1]))!;
+    var n = SLAutoTune.Core.Search.Tuner.MeasureNoise(st);
+    Console.WriteLine($"noise: avg {n.AvgPct:0.00}%, 1% low {n.Low1Pct:0.00}% from {n.Samples} observations ({n.Level})");
+    st.NoiseAvgPct = n.AvgPct; st.NoiseLow1Pct = n.Low1Pct; st.NoiseSamples = n.Samples;
+    Console.WriteLine("noise text: " + SLAutoTune.Core.Report.TuneSummary.Noise(st)?.Value + ": " + SLAutoTune.Core.Report.TuneSummary.Noise(st)?.Meaning);
+    Console.WriteLine("limit: " + SLAutoTune.Core.Report.TuneSummary.Bottleneck(st)?.Text);
+    return 0;
+}
+if (args.Length >= 1 && args[0] == "--experiment")
+{
+    Experiments.Run(args);
+    return 0;
+}
+Console.WriteLine("SL Auto-Tune core tests");
+FileFormatTests.All();
+ProfileTests.All();
+StatsTests.All();
+MiscTests.All();
+SimulationTests.All();
+LadderTests.All();
+ExtrasTests.All();
+BuildNameTests.All();
+return T.Summary();

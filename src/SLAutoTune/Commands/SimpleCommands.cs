@@ -1,0 +1,299 @@
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Report;
+using SLAutoTune.Core.Search;
+using SLAutoTune.Core.Util;
+using SLAutoTune.Game;
+
+using SLAutoTune.UI;
+
+namespace SLAutoTune.Commands;
+
+public static class SessionFiles
+{
+    public static string StatePath(string sessionDir) => Path.Combine(sessionDir, "session.json");
+
+    public static string? Resolve(App app, string? arg)
+    {
+        if (string.IsNullOrWhiteSpace(arg) || arg == "last")
+        {
+            if (app.Tool.LastSessionDir.Length > 0 && File.Exists(StatePath(app.Tool.LastSessionDir))) return app.Tool.LastSessionDir;
+            if (!Directory.Exists(AppPaths.ResultsRoot)) return null;
+            return Directory.GetDirectories(AppPaths.ResultsRoot)
+                .Where(d => File.Exists(StatePath(d)))
+                .OrderByDescending(d => Directory.GetLastWriteTimeUtc(d))
+                .FirstOrDefault();
+        }
+        var full = Path.GetFullPath(arg);
+        if (File.Exists(full) && Path.GetFileName(full) == "session.json") return Path.GetDirectoryName(full);
+        if (Directory.Exists(full)) return full;
+        var underResults = Path.Combine(AppPaths.ResultsRoot, arg);
+        return Directory.Exists(underResults) ? underResults : null;
+    }
+
+    public static TuneState? Load(string dir)
+    {
+        var p = StatePath(dir);
+        return File.Exists(p) ? Json.Deserialize<TuneState>(File.ReadAllText(p)) : null;
+    }
+
+    public static void WriteReports(TuneState s, string dir, bool html)
+    {
+        File.WriteAllText(Path.Combine(dir, "report.txt"), ReportBuilder.Text(s));
+        Json.WriteFileAtomic(Path.Combine(dir, "report.json"), Json.Serialize(s));
+        if (html) File.WriteAllText(Path.Combine(dir, "report.html"), ReportBuilder.Html(s));
+    }
+}
+
+public static class ApplyCommand
+{
+    public static int Run(App app)
+    {
+        var dir = SessionFiles.Resolve(app, app.Args.Get("from") ?? app.Args.Positionals.FirstOrDefault());
+        if (dir == null) { app.Ui.Error("No session found. Use --from <session folder>."); return 1; }
+        var s = SessionFiles.Load(dir);
+        if (s?.Final == null) { app.Ui.Error($"Session {dir} has no finished result."); return 1; }
+        var game = BenchSession.LocateGameOrFail(app);
+        if (game == null) return 1;
+        if (BenchSession.RefuseIfClientRunning(app, game)) return 1;
+        var keys = UnityKeyScanner.Scan(game, app.Tool);
+        app.Ui.Title("apply a tune result", "SL Auto-Tune " + App.Version);
+        app.Ui.Wrapped("  ", $"{ConfigText.Describe(s.Final)} (from {dir})", ConsoleUi.Text);
+        if (s.Final.Api == Core.Config.GraphicsApi.DX12) app.Ui.Warn(ConfigText.Dx12Caveat);
+        var res = ApplyService.Apply(game, s.Final, app.Ui, keys, removeHarmful: app.Args.Has("remove-harmful"), app.Tool);
+        app.JsonResult = new { applied = s.Final, changes = res.Changes, backup = res.BackupDir, undo = ReportBuilder.UndoCommand };
+        return 0;
+    }
+}
+
+public static class RestoreCommand
+{
+    public static int Run(App app)
+    {
+        var ui = app.Ui;
+        var game = BenchSession.LocateGameOrFail(app);
+        if (game == null) return 1;
+        if (BenchSession.RefuseIfClientRunning(app, game)) return 1;
+        var files = new GameFiles(game);
+        string orig = AppPaths.OriginalBackup;
+        var meta = GameFiles.ReadMeta(orig);
+        ui.Title("restore original files", "SL Auto-Tune " + App.Version);
+        if (meta == null || !File.Exists(Path.Combine(orig, "boot.config")))
+        {
+            ui.Ok("Nothing to restore: the tool has not changed this game yet.");
+            return 0;
+        }
+
+        // From the menu, say what would change and ask first (a dry run changes nothing).
+        if (ui.InMenu)
+        {
+            var planned = Restore(app, files, orig, write: false);
+            if (planned.Count == 0)
+            {
+                ui.Ok("Nothing to restore: the files already match the original.");
+                return 0;
+            }
+            ui.Wrapped("  ", "This puts back what SL Auto-Tune changed, as it was before the tool first changed it:", ConsoleUi.Text);
+            foreach (var ch in planned) ui.Line(ConsoleUi.S($"    {ui.G.Bullet} ", ConsoleUi.Dim), ConsoleUi.S(Planned(ch), ConsoleUi.Text));
+            if (!ui.AskYesNo("Restore the original files now?", defaultYes: false, allowBack: true))
+                throw new BackToMenuException();
+        }
+
+        var changes = Restore(app, files, orig, write: true);
+        if (changes.Count == 0) ui.Ok("Nothing to restore: the files already match the original.");
+        foreach (var ch in changes) ui.Ok(ch);
+        ui.Info($"Original backup: {orig}");
+        app.JsonResult = new { restored = changes };
+        return 0;
+    }
+
+    /// <summary>
+    /// Restores (or, with <paramref name="write"/> false, only lists) the changes back to the original backup:
+    /// boot.config byte-for-byte (only the tool's keys after a game update) and the registry.txt keys the tool sets.
+    /// </summary>
+    private static List<string> Restore(App app, GameFiles files, string orig, bool write)
+    {
+        var ui = app.Ui;
+        var changes = new List<string>();
+        if (write) files.CreateBackup("before-restore");
+
+        // boot.config: byte-for-byte original, unless the game was updated since (a different build-guid; a build name
+        // the tool wrote counts as the GUID it replaced).
+        var origBoot = File.ReadAllBytes(Path.Combine(orig, "boot.config"));
+        var curBoot = files.ReadBoot();
+        var origGuid = BootConfigDocument.Parse(origBoot).BuildGuid;
+        var curDoc = BootConfigDocument.Parse(curBoot);
+        var name = app.Tool.BuildName;
+        bool nameApplied = name != null && curDoc.BuildGuid == name.Value;
+        const string NameRemoved = "boot.config build-guid: your build name removed, the game's own GUID back";
+        if (origGuid == app.Tool.RealBuildGuid(curDoc.BuildGuid))
+        {
+            if (!origBoot.AsSpan().SequenceEqual(curBoot))
+            {
+                if (write) files.WriteBoot(origBoot);
+                changes.Add("boot.config: original restored byte-for-byte");
+                if (nameApplied) changes.Add(NameRemoved);
+            }
+            if (write)
+            {
+                app.Tool.ExtraKeys.Clear();
+                app.Tool.BuildName = null;
+            }
+        }
+        else
+        {
+            if (write) ui.Warn("The game was updated since the original backup (build-guid changed). Restoring only the managed keys to their original values, keeping the new build-guid.");
+            var origDoc = BootConfigDocument.Parse(origBoot);
+            foreach (var key in ManagedKeys.All.Concat(ManagedKeys.InertRemoved.Select(x => x.Key)))
+            {
+                var ov = origDoc.Get(key);
+                if (ov == null) { if (curDoc.Remove(key)) changes.Add($"boot.config {key}: removed"); }
+                else if (curDoc.Set(key, ov)) changes.Add($"boot.config {key}: back to {ov}");
+            }
+            // Extra-parameter keys the tool wrote (and nobody changed since) go back to their earlier value.
+            foreach (var (key, before) in ExtraLedger.RevertMap(curDoc, app.Tool.ExtraKeys))
+            {
+                if (before == null) { if (curDoc.Remove(key)) changes.Add($"boot.config {key}: removed"); }
+                else if (curDoc.Set(key, before)) changes.Add($"boot.config {key}: back to {before}");
+            }
+            if (nameApplied && curDoc.Set("build-guid", name!.OriginalGuid)) changes.Add(NameRemoved);
+            if (write)
+            {
+                files.WriteBoot(curDoc.ToBytes());
+                app.Tool.ExtraKeys.Clear();
+                app.Tool.BuildName = null;
+            }
+        }
+        if (write) app.Tool.Save();
+
+        // registry.txt: by default only the keys the tool changes (API, game settings), so later setting changes survive.
+        var origReg = File.Exists(Path.Combine(orig, "registry.txt")) ? File.ReadAllBytes(Path.Combine(orig, "registry.txt")) : null;
+        var curReg = files.ReadRegistry();
+        if (app.Args.Has("exact"))
+        {
+            if (origReg != null && (curReg == null || !origReg.AsSpan().SequenceEqual(curReg)))
+            {
+                if (write) files.WriteRegistry(origReg);
+                changes.Add("registry.txt: original restored byte-for-byte (--exact)");
+            }
+        }
+        else if (origReg != null && curReg != null)
+        {
+            var o = RegistryTxtDocument.Parse(origReg);
+            var c = RegistryTxtDocument.Parse(curReg);
+            bool regChanged = false;
+            foreach (var key in new[] { GameSettingsKeys.GraphicsApiLegacy, GameSettingsKeys.GraphicsApi, GameSettingsKeys.AnimationQuality, GameSettingsKeys.CustomHotkeyDefinitions })
+            {
+                var ov = o.Get(key);
+                var cv = c.Get(key);
+                if (ov == cv) continue;
+                if (ov == null) c.Remove(key); else c.Set(key, ov);
+                changes.Add($"registry.txt: {SettingName(key)} restored");
+                regChanged = true;
+            }
+            if (regChanged && write) files.WriteRegistry(c.ToBytes());
+        }
+        return changes.Distinct().ToList();
+    }
+
+    /// <summary>A change line of the dry run, worded as what will happen.</summary>
+    private static string Planned(string change) => change
+        .Replace(": original restored byte-for-byte", ": the original file, byte-for-byte", StringComparison.Ordinal)
+        .Replace(" restored", "", StringComparison.Ordinal)
+        .Replace(": removed", ": removed (not in the original)", StringComparison.Ordinal);
+
+    /// <summary>The registry.txt keys the tool sets, in words (the API has an old and a new key: both are "the graphics API").</summary>
+    private static string SettingName(string key)
+        => key == GameSettingsKeys.GraphicsApiLegacy || key == GameSettingsKeys.GraphicsApi ? "graphics API setting"
+         : key == GameSettingsKeys.AnimationQuality ? "AnimationQuality"
+         : key == GameSettingsKeys.CustomHotkeyDefinitions ? "hotkey HUD icons"
+         : key;
+}
+
+public static class ReportCommand
+{
+    public static int Run(App app)
+    {
+        var dir = SessionFiles.Resolve(app, app.Args.Get("session") ?? app.Args.Positionals.FirstOrDefault());
+        if (dir == null) { app.Ui.Error("No session found in " + AppPaths.ResultsRoot); return 1; }
+        var s = SessionFiles.Load(dir);
+        if (s == null) { app.Ui.Error($"{dir} has no session.json"); return 1; }
+        SessionFiles.WriteReports(s, dir, html: true);
+        if (app.Args.Has("full-text"))
+        {
+            app.Ui.Plain(ReportBuilder.Text(s));
+        }
+        else
+        {
+            app.Ui.Title($"{TuneSummary.Title(s)} {app.Ui.G.Dot} {s.SessionId}", s.ToolVersion.Length > 0 ? "version " + s.ToolVersion : null);
+            ResultView.Show(app.Ui, s, dir);
+        }
+        app.Ui.Line();
+        app.Ui.Ok($"report.txt, report.html and report.json are in {dir}" + (app.Args.Has("full-text") ? "" : " ('--full-text' prints every comparison and run here)"));
+        app.JsonResult = s;
+        return 0;
+    }
+}
+
+public static class SettingsCommand
+{
+    public static int Run(App app)
+    {
+        var ui = app.Ui;
+        ui.Title("game settings with measured gains", "SL Auto-Tune " + App.Version);
+        var game = GameInstall.Locate(app.Args.Get("game-dir"));
+        var gs = game == null ? null : ApplyService.ReadGameSettings(game);
+        bool known = gs is { RegistryFound: true };
+        bool aqDone = known && gs!.AnimationQualityZero;
+        bool hkDone = known && gs!.HotkeysHidden;
+        bool hkNone = known && !gs!.HotkeysApplicable;
+        string aqNow = !known ? "unknown" : aqDone ? "0" : gs!.AnimationQuality ?? "default";
+        string hkNow = !known ? "unknown" : hkNone ? "no hotkeys set up" : hkDone ? "hidden" : $"{gs!.HotkeysVisible} of {gs.HotkeysTotal} shown";
+
+        ui.Heading("Set by this tool (it asks first)");
+        Row(ui, "AnimationQuality", aqNow, "0", aqDone, "+10% FPS, +7% 1% lows");
+        Row(ui, "Hotkey HUD icons", hkNow, "hidden", hkDone, hkNone ? "nothing to hide" : "+4.6% FPS; the hotkeys keep working");
+        ui.Heading("Set these yourself in the game's settings");
+        ui.Line(ConsoleUi.S("    " + "VSync and FPS limiter".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("off", ConsoleUi.Text),
+            ConsoleUi.S("   needed for uncapped FPS; a tune stops if the frame rate is capped", ConsoleUi.Dim));
+        ui.Line(ConsoleUi.S("    " + "Shadows, AO, bloom, AA".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("off", ConsoleUi.Text),
+            ConsoleUi.S("   small gains (also lights and decals)", ConsoleUi.Dim));
+        ui.Line();
+        ui.Wrapped("    ", "Gains measured on the reference PC; yours may differ. 'slauto-tune restore' undoes what the tool set.", ConsoleUi.Dim);
+
+        if (!known)
+        {
+            ui.Line();
+            ui.Info(game == null ? "  SCP:SL was not found (--game-dir <folder>)." : "  registry.txt was not found: start the game once first.");
+            return game == null ? 1 : 0;
+        }
+        var pending = new List<string>();
+        if (!aqDone) pending.Add("AnimationQuality 0");
+        if (!hkDone && !hkNone) pending.Add("hidden hotkey HUD icons");
+        ui.Line();
+        if (pending.Count == 0)
+        {
+            ui.Ok(hkNone
+                ? "AnimationQuality is already 0. You have no hotkeys set up, so there are no hotkey icons to hide."
+                : "Both settings the tool can set are already set.");
+            return 0;
+        }
+        if (!app.Args.Has("game-settings"))
+        {
+            ui.Info($"  Run 'slauto-tune settings --game-settings' to set {string.Join(" and ", pending)} (it asks first).");
+            return 0;
+        }
+        if (BenchSession.RefuseIfClientRunning(app, game!)) return 1;
+        if (!ui.AskYesNo($"Set {string.Join(" and ", pending)}? This changes what you see in game.", defaultYes: false)) return 2;
+        var changes = ApplyService.ApplyGameSettings(game!, ui);
+        if (changes.Count == 0) ui.Info("Already set.");
+        ui.Info("Undo: slauto-tune restore");
+        app.JsonResult = new { changes };
+        return 0;
+    }
+
+    private static void Row(ConsoleUi ui, string name, string now, string best, bool done, string gain)
+        => ui.Line(ConsoleUi.S("    " + name.PadRight(26), ConsoleUi.Strong),
+            ConsoleUi.S("now ", ConsoleUi.Dim), ConsoleUi.S(now.PadRight(20), done ? ConsoleUi.Good : ConsoleUi.Text),
+            ConsoleUi.S("best ", ConsoleUi.Dim), ConsoleUi.S(best.PadRight(9), ConsoleUi.Text),
+            ConsoleUi.S(done ? "set" : gain, done ? ConsoleUi.Good : ConsoleUi.Dim));
+}

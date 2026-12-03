@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SLAutoTune.Core/SLAutoTune.Core.csproj" />
+    <Project Path="src/SLAutoTune/SLAutoTune.csproj" />
+    <Project Path="src/SLAutoTuneBench/SLAutoTuneBench.csproj" />
+  </Folder>
+  <Folder Name="/stubs/">
+    <Project Path="stubs/UnityEngine.CoreModule/UnityEngine.CoreModule.csproj" />
+    <Project Path="stubs/UnityEngine.PhysicsModule/UnityEngine.PhysicsModule.csproj" />
+    <Project Path="stubs/Assembly-CSharp/Assembly-CSharp.csproj" />
+    <Project Path="stubs/LabApi/LabApi.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SLAutoTune.Tests/SLAutoTune.Tests.csproj" />
+  </Folder>
+</Solution>

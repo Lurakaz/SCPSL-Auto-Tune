@@ -1,0 +1,297 @@
+using System.Globalization;
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Search;
+using SLAutoTune.Core.Stats;
+
+namespace SLAutoTune.Core.Report;
+
+/// <summary>How good a result is, for colours and icons.</summary>
+public enum Tone
+{
+    /// <summary>Something faster was found and adopted (or a clear win).</summary>
+    Good,
+    /// <summary>Slower, failed or stopped.</summary>
+    Bad,
+    /// <summary>No clear difference: the current setting stays.</summary>
+    Neutral,
+    /// <summary>Not a verdict (skipped, chosen, informational).</summary>
+    Info,
+}
+
+/// <summary>Plain-language names for configs, settings, steps and verdicts (console and reports).</summary>
+public static class ConfigText
+{
+    private static readonly CultureInfo Ci = CultureInfo.InvariantCulture;
+
+    public static string ModeName(int mode) => mode switch
+    {
+        0 => "direct",
+        1 => "single-threaded",
+        2 => "render thread",
+        3 => "legacy graphics jobs",
+        4 => "native graphics jobs",
+        5 => "direct native jobs",
+        6 => "split graphics jobs",
+        _ => "unknown",
+    };
+
+    /// <summary>One line, e.g. "Vulkan, 4 job workers, threading mode 6 (split graphics jobs), default sync, job batching on".</summary>
+    public static string Describe(TuneConfig c)
+    {
+        var extras = ExtraWords(c.ExtraSettings);
+        if (c.IsStock) return $"Northwood's stock boot.config on {c.Api.DisplayName()}" + (extras.Count > 0 ? ", " + string.Join(", ", extras) : "");
+        if (c.IsCurrent) return $"your boot.config as it is, on {c.Api.DisplayName()}" + (extras.Count > 0 ? ", " + string.Join(", ", extras) : "");
+        var parts = new List<string>
+        {
+            c.Api.DisplayName(),
+            $"{c.Workers} job workers",
+            $"threading mode {c.ThreadingMode} ({ModeName(c.ThreadingMode)})",
+            SyncWords(c.JobsSync, brief: true),
+            BatchingWords(c.JobBatching),
+        };
+        if (c.GfxJobs != 1) parts.Add(c.GfxJobs == 0 ? "graphics jobs off" : $"gfx-enable-gfx-jobs={c.GfxJobs}");
+        if (c.BackgroundWorkers != 2) parts.Add($"{c.BackgroundWorkers} background workers");
+        if (c.SpinTimeNs != 500000) parts.Add("spin wait " + SpinWords(c.SpinTimeNs));
+        parts.AddRange(extras);
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>job-system-wait-spin-time-ns in plain words: "no spin", "125 µs", "0.5 ms", "2 ms".</summary>
+    public static string SpinWords(long ns)
+    {
+        if (ns <= 0) return "no spin";
+        if (ns < 500_000) return (ns / 1000.0).ToString("0.#", Ci) + " µs";
+        return (ns / 1_000_000.0).ToString("0.##", Ci) + " ms";
+    }
+
+    /// <summary>
+    /// What <paramref name="c"/> changes compared with <paramref name="b"/>, e.g. "5 job workers" or
+    /// "DirectX 11 (2 workers, mode 3, late-update sync)". <paramref name="brief"/> leaves out details (live run lines).
+    /// </summary>
+    public static string Change(TuneConfig b, TuneConfig c, bool brief = false)
+    {
+        if (c.IsStock && !b.IsStock) return "Northwood's stock config";
+        if (c.IsCurrent && !b.IsCurrent) return "your boot.config as it is";
+        bool bPlain = !b.IsStock && !b.IsCurrent, cPlain = !c.IsStock && !c.IsCurrent;
+        if (!bPlain && cPlain) return brief ? c.ShortName : Describe(c);
+        var parts = new List<string>();
+        if (c.Api != b.Api)
+        {
+            parts.Add(brief || !cPlain
+                ? c.Api.DisplayName()
+                : $"{c.Api.DisplayName()} ({c.Workers} workers, mode {c.ThreadingMode}" + (c.JobsSync == null ? "" : ", " + SyncWords(c.JobsSync, brief: true)) + ")");
+        }
+        else if (cPlain)
+        {
+            // Short form for run lines: "mode 2, graphics jobs off" (the full tune tests mode 2 that way).
+            bool modeWithJobsOff = brief && c.ThreadingMode != b.ThreadingMode && c.GfxJobs == 0 && b.GfxJobs != 0;
+            if (c.Workers != b.Workers) parts.Add($"{c.Workers} job workers");
+            if (modeWithJobsOff) parts.Add($"mode {c.ThreadingMode}, graphics jobs off");
+            else if (c.ThreadingMode != b.ThreadingMode) parts.Add(brief ? $"threading mode {c.ThreadingMode}" : $"threading mode {c.ThreadingMode} ({ModeName(c.ThreadingMode)})");
+            if (c.JobsSync != b.JobsSync) parts.Add(SyncWords(c.JobsSync, brief));
+            if (c.JobBatching != b.JobBatching) parts.Add(BatchingWords(c.JobBatching));
+            if (c.GfxJobs != b.GfxJobs && !modeWithJobsOff) parts.Add(c.GfxJobs == 0 ? "graphics jobs off" : "graphics jobs on");
+            if (c.BackgroundWorkers != b.BackgroundWorkers) parts.Add($"{c.BackgroundWorkers} background workers");
+            if (c.SpinTimeNs != b.SpinTimeNs) parts.Add("spin wait " + SpinWords(c.SpinTimeNs));
+        }
+        var bx = b.ExtraSettings.ToDictionary(x => x.Key, x => x.Value);
+        var cx = c.ExtraSettings.ToDictionary(x => x.Key, x => x.Value);
+        var diff = c.ExtraSettings.Where(x => !bx.TryGetValue(x.Key, out var v) || v != x.Value).ToList();
+        parts.AddRange(ExtraWords(diff));
+        // Settings of b that c does not have at all: c leaves those keys as the user's file has them.
+        var dropped = b.ExtraSettings.Where(x => !cx.ContainsKey(x.Key)).ToList();
+        if (dropped.Count > 0) parts.AddRange(ExtraWords(dropped).Select(w => "without " + w));
+        return parts.Count == 0 ? "same settings" : string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// The value <paramref name="b"/> has for what <paramref name="c"/> changes (core settings), e.g. "4 job workers",
+    /// for "keeps ..." lines. Null when the difference is not in the core settings.
+    /// </summary>
+    public static string? Kept(TuneConfig b, TuneConfig c)
+    {
+        if (b.IsStock || b.IsCurrent || c.IsStock || c.IsCurrent) return null;
+        if (c.Api != b.Api) return b.Api.DisplayName();
+        var parts = new List<string>();
+        if (c.Workers != b.Workers) parts.Add($"{b.Workers} job workers");
+        if (c.ThreadingMode != b.ThreadingMode) parts.Add($"threading mode {b.ThreadingMode}");
+        if (c.JobsSync != b.JobsSync) parts.Add(SyncWords(b.JobsSync, brief: true));
+        if (c.JobBatching != b.JobBatching) parts.Add(BatchingWords(b.JobBatching));
+        if (c.GfxJobs != b.GfxJobs) parts.Add(b.GfxJobs == 0 ? "graphics jobs off" : "graphics jobs on");
+        if (c.BackgroundWorkers != b.BackgroundWorkers) parts.Add($"{b.BackgroundWorkers} background workers");
+        if (c.SpinTimeNs != b.SpinTimeNs) parts.Add("spin wait " + SpinWords(b.SpinTimeNs));
+        return parts.Count == 0 ? null : string.Join(", ", parts);
+    }
+
+    /// <summary>"default sync" / "late-update sync" (brief), "default gfx-jobs-sync" / "gfx-jobs-sync after-script-late-update".</summary>
+    public static string SyncWords(string? sync, bool brief = false)
+    {
+        if (sync == null) return brief ? "default sync" : "default gfx-jobs-sync";
+        if (sync == ManagedKeys.LateUpdateSync) return brief ? "late-update sync" : "gfx-jobs-sync " + sync;
+        return (brief ? "sync " : "gfx-jobs-sync ") + sync;
+    }
+
+    public static string BatchingWords(int batching) => batching switch
+    {
+        0 => "job batching off",
+        1 => "job batching on",
+        _ => string.Create(Ci, $"job-batching={batching}"),
+    };
+
+    /// <summary>Plain words for extra settings ("DX11 flip model forced", "strict-shader-variant-matching=1").</summary>
+    public static List<string> ExtraWords(IReadOnlyList<KeySetting> settings)
+        => ExtraTokens.Encode(settings).Select(TokenWords).ToList();
+
+    public static string TokenWords(string token) => token switch
+    {
+        "flip" => "DX11 flip model forced",
+        "bitblt" => "DX11 BitBlt model forced",
+        "present-default" => "DX11 presentation model left to the game",
+        "novtxdyn" => "static Vulkan vertex input",
+        "nobatch" => "job batching off",
+        "nogfxjobs" => "graphics jobs off",
+        "late" => "late-update sync",
+        _ when token.StartsWith('-') => token[1..] + " removed",
+        _ => token,
+    };
+
+    /// <summary>Display name of a comparison phase.</summary>
+    public static string PhaseName(string phase) => phase switch
+    {
+        "api" => "Graphics API",
+        "workers" => "Job workers",
+        "workers-recheck" => "Job workers (re-check)",
+        "mode" => "Threading mode",
+        "sync" => "Graphics-jobs sync",
+        "bg" => "Background workers",
+        "spin" => "Worker spin wait",
+        "extras-screen" => "Fine-tuning (quick check)",
+        "extras" => "Fine-tuning (full comparison)",
+        "extras-check" => "Fine-tuning (combined check)",
+        "confirm" => "Final check",
+        "bench" => "A/B test",
+        "apitest" => "Graphics API test",
+        "warmup" => "Warm-up",
+        _ => phase,
+    };
+
+    /// <summary>
+    /// Short verdict for a candidate of a finished comparison. In inverted comparisons (final check, combined check)
+    /// the verdict is about the baseline: FASTER means the tuned config beat this candidate.
+    /// </summary>
+    public static (string Word, Tone Tone) Verdict(ComparisonRecord rec, CandidateResult c)
+    {
+        if (c.FailReason != null) return ("FAILED", Tone.Bad);
+        if (rec.Phase == "extras-screen")
+        {
+            if (c.Decision.Reason.StartsWith("promising", StringComparison.Ordinal)) return ("PROMISING", Tone.Good);
+            return c.Decision.MeanAvgPct <= -1.5 ? ("SLOWER", Tone.Bad) : ("NO GAIN", Tone.Neutral);
+        }
+        if (c.DecisionIsInverted)
+        {
+            return c.Decision.Verdict switch
+            {
+                Stats.Verdict.Win => ("FASTER", Tone.Good),
+                Stats.Verdict.Loss => ("SLOWER", Tone.Bad),
+                _ => ("NO CLEAR DIFFERENCE", Tone.Neutral),
+            };
+        }
+        return c.Decision.Verdict switch
+        {
+            Stats.Verdict.Win => ("FASTER", Tone.Good),
+            Stats.Verdict.Loss => ("SLOWER", Tone.Bad),
+            Stats.Verdict.NeedExtraRound => ("UNDECIDED", Tone.Neutral),
+            _ => ("NO CLEAR GAIN", Tone.Neutral),
+        };
+    }
+
+    /// <summary>
+    /// Why a candidate got its verdict, in plain words and without the mean differences (the console shows those in
+    /// the same row). For the final and combined checks the sentence is about the tuned config.
+    /// </summary>
+    public static string Reason(ComparisonRecord rec, CandidateResult c)
+    {
+        if (c.FailReason != null) return "the game failed with this setting: " + c.FailReason;
+        var d = c.Decision;
+        int n = c.Rounds.Count;
+        if (rec.Phase == "extras-screen")
+        {
+            return d.Reason.StartsWith("promising", StringComparison.Ordinal)
+                ? "one quick round: promising"
+                : "one quick round: not worth a full comparison";
+        }
+        if (n == 0) return "no valid rounds";
+        // The thresholds the decision used: the fixed ones, scaled by the noise it was decided with (when the session recorded it).
+        var o = new DecisionOptions { NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct };
+        double minGain = o.MinGainPct * o.AvgScale, maxLowLoss = o.MaxLow1LossPct * o.LowScale, lowsWin = o.LowsWinPct * o.LowScale;
+        string Of(int k) => k == n ? (n == 2 ? "both rounds" : $"all {n} rounds") : $"{k} of {n} rounds";
+        bool lowsRule = d.Reason.StartsWith("1% low", StringComparison.Ordinal);
+        if (c.DecisionIsInverted)
+        {
+            // The rounds are the candidate's; the tuned config (the baseline) was faster where the candidate was slower.
+            int tunedFaster = c.Rounds.Count(r => r.DAvgPct < 0);
+            int tunedSmoother = c.Rounds.Count(r => Tuner.Invert(r).DLow1Pct >= lowsWin);
+            string who = rec.Phase == "extras-check" ? "with the fine-tuning settings the game is" : "the tuned config is";
+            return d.Verdict switch
+            {
+                Stats.Verdict.Win when lowsRule => $"{who} smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(tunedSmoother)}",
+                Stats.Verdict.Win => $"{who} faster in {Of(tunedFaster)}",
+                Stats.Verdict.Loss => $"{who} slower in every round",
+                _ when o.AvgScale > 1 => $"no clear difference at this PC's run-to-run noise (about {Noise(rec)}% per run)",
+                _ => "no clear difference",
+            };
+        }
+        int faster = c.Rounds.Count(r => r.DAvgPct > 0);
+        int smoother = c.Rounds.Count(r => r.DLow1Pct >= lowsWin);
+        int required = n <= 2 ? n : n - 1;
+        string keep = rec.Phase is "bench" or "apitest" ? "" : ": keeps the current setting";
+        return d.Verdict switch
+        {
+            Stats.Verdict.Win when lowsRule => $"smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(smoother)}",
+            Stats.Verdict.Win => $"faster in {Of(faster)}",
+            Stats.Verdict.Loss => "slower in every round",
+            Stats.Verdict.NeedExtraRound => "not decided yet",
+            _ when d.MeanAvgPct >= minGain && d.MeanLow1Pct < -maxLowLoss => "faster on average, but the 1% lows got worse" + keep,
+            _ when d.MeanAvgPct >= minGain => $"faster on average, but only in {Of(faster)}" + keep,
+            _ when o.AvgScale > 1 && faster >= required && d.MeanAvgPct >= o.MinGainPct =>
+                $"faster, but within this PC's run-to-run noise (about {Noise(rec)}% per run)" + keep,
+            _ when d.MeanAvgPct <= -minGain => "slower on average (not in every round)" + keep,
+            _ when d.MeanLow1Pct <= -lowsWin => "about the same average, worse 1% lows" + keep,
+            _ when d.MeanLow1Pct >= lowsWin => "better 1% lows, but not clearly enough" + keep,
+            _ => "within run-to-run noise" + keep,
+        };
+    }
+
+    private static string Noise(ComparisonRecord rec) => (rec.NoiseAvgPct ?? 0).ToString("0.0", Ci);
+
+    /// <summary>The reason with the mean differences, for reports: "faster in both rounds (+2.6% avg, +1.0% 1% lows)".</summary>
+    public static string Explain(ComparisonRecord rec, CandidateResult c)
+    {
+        string reason = Reason(rec, c);
+        if (c.FailReason != null || c.Rounds.Count == 0) return reason;
+        string who = !c.DecisionIsInverted || c.Decision.Verdict is Stats.Verdict.Win or Stats.Verdict.Loss ? ""
+            : rec.Phase == "extras-check" ? " with the fine-tuning settings" : " for the tuned config";
+        return $"{reason} ({PctPm(c.Decision.MeanAvgPct, c.MarginAvgPct)} avg, {PctPm(c.Decision.MeanLow1Pct, c.MarginLow1Pct)} 1% lows{who})";
+    }
+
+    /// <summary>"+2.6% ±1.8": a mean difference with its 95% margin (just the difference when there is no margin).</summary>
+    public static string PctPm(double v, double? margin, string pm = "±")
+        => margin is double m && m > 0 ? Pct(v) + " " + pm + m.ToString("0.0", Ci) : Pct(v);
+
+    /// <summary>The note for a candidate that needs one more round (shown before that round runs).</summary>
+    public static string ExtraRoundNote(ComparisonRecord rec, CandidateResult c)
+    {
+        string what = Change(rec.Baseline, c.Config);
+        string avg = Pct(c.Decision.MeanAvgPct);
+        return c.Decision.Reason.StartsWith("marginal", StringComparison.Ordinal)
+            ? $"{what}: a small gain ({avg} avg); one confirming round before it counts"
+            : $"{what}: the two rounds disagree ({avg} avg); one more round decides";
+    }
+
+    /// <summary>What the spec knows about DirectX 12 on the reference PC (spec section 10).</summary>
+    public const string Dx12Caveat =
+        "On the reference PC DirectX 12 once won the benchmark by 6% but felt worse in real matches. Play a few rounds " +
+        "with it and compare a match recording (menu 5, 'slauto-tune record') with one on your old API before you keep it.";
+
+    public static string Pct(double v) => DecisionRule.Fmt(v);
+}

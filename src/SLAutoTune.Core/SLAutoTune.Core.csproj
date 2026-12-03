@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Platform-independent logic: file formats, priors, statistics, search, reports.
+       Everything here is unit-tested on any OS by tests/SLAutoTune.Tests. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>SLAutoTune.Core</RootNamespace>
+    <AssemblyName>SLAutoTune.Core</AssemblyName>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>

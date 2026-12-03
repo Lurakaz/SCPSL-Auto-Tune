@@ -1,0 +1,107 @@
+using System.Globalization;
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Model;
+using SLAutoTune.Detection;
+using SLAutoTune.Game;
+using SLAutoTune.UI;
+
+namespace SLAutoTune.Commands;
+
+public static class DetectCommand
+{
+    public static int Run(App app)
+    {
+        var ui = app.Ui;
+        var game = GameInstall.Locate(app.Args.Get("game-dir"));
+        var p = Detector.Detect(game, app.Tool);
+        Print(ui, p, game);
+        // The API: the fastest one measured on this PC (graphics API test or full tune), else the one the game uses.
+        var measured = app.Tool.LastApiMeasurement;
+        var current = p.Game?.RegistryApi;
+        var api = measured?.Recommended ?? current ?? GraphicsApi.DX11;
+        string apiReason = measured?.Recommended != null
+            ? $"fastest in your {measured.Source} on {measured.When}" + (measured.IsOutdated(p) ? " (before the last GPU driver or game update)" : "")
+            : (current != null ? "the API the game uses now" : "the game's default") +
+              (measured == null ? "; the APIs have not been compared on this PC yet (graphics API test: menu 3)" : $"; your {measured.Source} on {measured.When} found no clearly faster API");
+        var keys = p.Game?.SupportedManagedKeys is { Count: > 0 } k ? new HashSet<string>(k) : null;
+        var prior = PriorRules.For(api, p, keys);
+        var dx = PriorRules.For(GraphicsApi.DX11, p, keys);
+        ui.Heading("Rule-based starting config");
+        ui.Line(ConsoleUi.S("    " + ui.G.Arrow + " ", ConsoleUi.Accent), ConsoleUi.S(Core.Report.ConfigText.Describe(prior.Config), ConsoleUi.Strong));
+        ui.Line(ConsoleUi.S($"      API: {apiReason}", ConsoleUi.Dim));
+        int kw = prior.Config.ManagedValues().Max(x => x.Key.Length) + 6;
+        foreach (var (key, value) in prior.Config.ManagedValues())
+            ui.KeyValue("  " + key, value ?? "(absent)", width: kw);
+        ui.KeyValue("  registry.txt API", $"{(int)prior.Config.Api} ({prior.Config.Api.DisplayName()})", width: kw);
+        foreach (var r in prior.Reasons) ui.Wrapped("    " + ui.G.Bullet + " ", r, ConsoleUi.Text);
+        if (api != GraphicsApi.DX11)
+            ui.Wrapped("    " + ui.G.Bullet + " ", $"DX11 alternative: {dx.Config.ShortName}", ConsoleUi.Text);
+        ui.Line();
+        ui.Info($"  Detected in {p.DetectSeconds:0.00} s. Next: a quick tune (menu 1) measures these on your PC.");
+        app.JsonResult = new { profile = p, prior = prior.Config, priorReasons = prior.Reasons, dx11Prior = dx.Config };
+        return 0;
+    }
+
+    public static void Print(ConsoleUi ui, SystemProfile p, GameInstall? game)
+    {
+        ui.Title("system profile", "SL Auto-Tune " + App.Version);
+        ui.Heading("Processor and memory");
+        var c = p.Cpu;
+        ui.KeyValue("CPU", $"{c.Name} ({c.Vendor})");
+        ui.KeyValue("cores / threads", $"{c.PhysicalCores} / {c.Threads}" + (c.IsHybrid ? $"  hybrid: {c.PerformanceCores} P-cores ({c.HybridSource})" : ""));
+        if (c.L3Domains.Count > 0)
+            ui.KeyValue("L3 domains", string.Join(", ", c.L3Domains.Select(d => $"#{d.Index} {d.SizeBytes / (1024 * 1024)} MB / {d.Cores}C{(d.IsX3D ? " X3D" : "")}")));
+        ui.KeyValue("worker sizing", $"{c.SizingCores} cores" + (c.IsMultiCcd ? " (one CCD)" : c.IsHybrid ? " (P-cores)" : ""));
+        var r = p.Ram;
+        if (r.Modules.Count > 0)
+        {
+            ui.KeyValue("RAM", $"{r.TotalMB / 1024} GB {r.Type}, configured {r.ConfiguredSpeed} MT/s" + (r.PartNumberSpeed > 0 ? $", part number suggests {r.PartNumberSpeed}" : ""),
+                r.IsDdr5 && r.ConfiguredSpeed <= 4800 ? ConsoleColor.Yellow : null);
+            foreach (var m in r.Modules)
+                ui.KeyValue("", $"{m.Locator}: {m.SizeMB / 1024} GB {m.Manufacturer} {m.PartNumber} (rated {m.RatedSpeed}, running {m.ConfiguredSpeed})");
+        }
+        else ui.KeyValue("RAM", "unknown");
+        ui.Heading("Graphics and Windows");
+        ui.KeyValue("GPU", $"{p.Gpu.Name} ({p.Gpu.Vendor})" + (p.Gpu.DriverDisplay.Length > 0 ? $", driver {p.Gpu.DriverDisplay}" : "") + (p.Gpu.VramMB > 0 ? $", {p.Gpu.VramMB / 1024} GB" : ""));
+        var o = p.Os;
+        ui.KeyValue("Windows", $"{o.Name}{(o.DisplayVersion.Length > 0 ? " " + o.DisplayVersion : "")} build {o.Build}.{o.Ubr}");
+        ui.KeyValue("Memory Integrity", o.HvciRunning switch { true => "ON (running)", false => "off", _ => "unknown" } + (o.HvciConfigured is bool hc ? $", configured {(hc ? "on" : "off")}" : ""),
+            o.HvciRunning == true ? ConsoleColor.Yellow : null);
+        ui.KeyValue("VBS", o.VbsRunning switch { true => "running", false => "not running", _ => "unknown" });
+        ui.KeyValue("HAGS", o.HagsMode switch { 2 => "on", 1 => "off", null => "default", int x => x.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+        ui.KeyValue("power plan", o.PowerPlanGuid.Length > 0 ? $"{(o.PowerPlanName.Length > 0 ? o.PowerPlanName : "(unnamed)")} {{{o.PowerPlanGuid}}}" : "unknown");
+        ui.KeyValue("Game DVR", (o.GameDvrEnabled switch { true => "on", false => "off", _ => "default" }) + (o.BackgroundRecording == true ? ", background recording ON" : ""));
+        if (p.Gpu.Vendor == GpuVendor.Nvidia) ui.KeyValue("NV shader cache size", o.NvShaderCacheText);
+        if (o.Win32PrioritySeparation is int w) ui.KeyValue("Win32PrioritySeparation", $"0x{w:X2}");
+        ui.Heading("Game");
+        if (p.Game is { } g)
+        {
+            ui.KeyValue("game", g.Directory);
+            string build = (g.BuildId.Length > 0 ? g.BuildId : "unknown") + (g.GameVersion.Length > 0 ? $" ({g.GameVersion})" : "") + (g.UnityVersion.Length > 0 ? $", Unity {g.UnityVersion}" : "");
+            ui.KeyValue("game build", build);
+            ui.KeyValue("API (registry.txt)", g.RegistryApi?.DisplayName() ?? "not set") ;
+            if (g.LastLogApi.Length > 0) ui.KeyValue("API (last Player.log)", g.LastLogApi);
+            ui.KeyValue("boot.config now", g.CurrentConfig?.IsStock == true ? "Northwood stock" : g.CurrentConfig?.ShortName ?? "?");
+            if (g.HarmfulKeysPresent.Count > 0)
+                ui.KeyValue("harmful keys present", string.Join(", ", g.HarmfulKeysPresent) + " (a tune offers to remove them)", ConsoleColor.Yellow);
+            if (g.InertKeysPresent.Count > 0)
+                ui.KeyValue("keys that do nothing", string.Join(", ", g.InertKeysPresent) + " (not read by this game build; removed when the tool writes boot.config)");
+            try
+            {
+                var bootBytes = game != null ? new GameFiles(game).ReadBoot() : Array.Empty<byte>();
+                if (UnityBootReader.Problem(bootBytes) is string problem)
+                    ui.KeyValue("boot.config problem", problem, ConsoleColor.Yellow);
+                if (UnityBootReader.HasBom(bootBytes))
+                    ui.KeyValue("boot.config problem", "it starts with a byte order mark (Notepad adds one), so the game misses the first line's setting. The tool writes boot.config without it on every run and apply.", ConsoleColor.Yellow);
+            }
+            catch (IOException) { }
+            var missing = ManagedKeys.All.Except(g.SupportedManagedKeys).ToList();
+            if (missing.Count > 0) ui.KeyValue("not in UnityPlayer.dll", string.Join(", ", missing), ConsoleColor.Yellow);
+        }
+        else
+        {
+            ui.KeyValue("game", game == null ? "not found (use --game-dir)" : game.Dir, ConsoleColor.Yellow);
+        }
+        foreach (var w2 in p.Warnings) ui.Warn(w2);
+    }
+}

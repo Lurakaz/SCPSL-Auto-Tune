@@ -1,0 +1,102 @@
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Report;
+using SLAutoTune.Core.Search;
+using SLAutoTune.Core.Util;
+
+namespace SLAutoTune;
+
+/// <summary>Small persistent state of the tool (not per session).</summary>
+public sealed class ToolState
+{
+    public sealed class KeyScan
+    {
+        public long Size { get; set; }
+        public DateTime MtimeUtc { get; set; }
+        public List<string> Present { get; set; } = new();
+        /// <summary>Fingerprint of the key list that was scanned; a different list forces a rescan.</summary>
+        public string ListHash { get; set; } = "";
+    }
+
+    public sealed class WarmupRecord
+    {
+        public DateTime Utc { get; set; }
+        public string Driver { get; set; } = "";
+        public string GameBuild { get; set; } = "";
+        public string Api { get; set; } = "";
+        /// <summary>Pipeline-affecting boot.config settings the warm-up ran with ("" = engine defaults; see ExtraKeys.PipelineKey).</summary>
+        public string PipelineKey { get; set; } = "";
+        public List<string> GlCacheFolders { get; set; } = new();
+        public string BackupDir { get; set; } = "";
+    }
+
+    public KeyScan? UnityKeys { get; set; }
+    public List<WarmupRecord> Warmups { get; set; } = new();
+    public string LastSessionDir { get; set; } = "";
+    /// <summary>Every session folder the tool created (newest last), so the reports list finds them in any folder.</summary>
+    public List<string> SessionHistory { get; set; } = new();
+    public bool ServerConfigured { get; set; }
+    public string ServerDir { get; set; } = "";
+    /// <summary>Extra-parameter keys the tool applied to boot.config (see ExtraLedger).</summary>
+    public Dictionary<string, LedgerEntry> ExtraKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The last graphics API comparison measured on this PC (API test or full tune): the only basis for recommending an API.</summary>
+    public ApiMeasurement? LastApiMeasurement { get; set; }
+    /// <summary>The build name the tool wrote into boot.config's build-guid line (null: none).</summary>
+    public BuildNameRecord? BuildName { get; set; }
+
+    public sealed class BuildNameRecord
+    {
+        /// <summary>The build-guid value the name replaced: what "restore" puts back.</summary>
+        public string OriginalGuid { get; set; } = "";
+        /// <summary>The exact value the tool wrote.</summary>
+        public string Value { get; set; } = "";
+        public BuildNameDesign Design { get; set; } = new();
+        public DateTime AppliedUtc { get; set; }
+    }
+
+    /// <summary>
+    /// The game's own build-guid for a boot.config whose build-guid is <paramref name="current"/>: the value the
+    /// tool's build name replaced while that name is in place, else the current value.
+    /// </summary>
+    public string? RealBuildGuid(string? current)
+        => BuildName is { } b && current != null && current == b.Value && b.OriginalGuid.Length > 0 ? b.OriginalGuid : current;
+
+    public static ToolState Load()
+    {
+        try
+        {
+            if (File.Exists(AppPaths.ToolStateFile))
+                return Json.Deserialize<ToolState>(File.ReadAllText(AppPaths.ToolStateFile)) ?? new ToolState();
+        }
+        catch { }
+        return new ToolState();
+    }
+
+    public void Save()
+    {
+        try { Json.WriteFileAtomic(AppPaths.ToolStateFile, Json.Serialize(this)); } catch { }
+    }
+
+    /// <summary>Stores the API comparison of <paramref name="s"/> (if it has one) as the latest measurement on this PC.</summary>
+    public void RecordApiMeasurement(TuneState s, string source)
+    {
+        var m = ApiMeasurement.FromState(s, source);
+        // A resumed older tune must not replace a newer API test.
+        if (m == null || (LastApiMeasurement != null && m.MeasuredUtc < LastApiMeasurement.MeasuredUtc)) return;
+        LastApiMeasurement = m;
+        Save();
+    }
+
+    /// <summary>Makes <paramref name="dir"/> the last session and adds it to the history, then saves.</summary>
+    public void RememberSession(string dir)
+    {
+        LastSessionDir = dir;
+        SessionHistory.RemoveAll(d => string.Equals(d, dir, StringComparison.OrdinalIgnoreCase));
+        SessionHistory.Add(dir);
+        if (SessionHistory.Count > 500) SessionHistory.RemoveRange(0, SessionHistory.Count - 500);
+        Save();
+    }
+
+    /// <summary>A warm-up for this driver, game build, API and set of pipeline-affecting settings.</summary>
+    public WarmupRecord? WarmFor(string driver, string gameBuild, string api, string pipelineKey) =>
+        Warmups.LastOrDefault(w => w.Driver == driver && w.GameBuild == gameBuild && w.Api == api && w.PipelineKey == pipelineKey);
+}

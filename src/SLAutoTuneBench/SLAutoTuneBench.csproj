@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    LabAPI plugin for the SCP:SL dedicated server (Mono, .NET Framework 4.8 profile).
+    By default it compiles against signature-exact reference stubs (stubs/). To compile against a real server
+    install instead, set SL_REFERENCES to "<server>\SCPSL_Data\Managed".
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <AssemblyName>SLAutoTuneBench</AssemblyName>
+    <RootNamespace>SLAutoTuneBench</RootNamespace>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Optimize>true</Optimize>
+    <DebugType>embedded</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <FrameworkPathOverride Condition="'$(OS)' != 'Windows_NT' and Exists('/usr/lib/mono/4.8-api')">/usr/lib/mono/4.8-api</FrameworkPathOverride>
+    <EnableFrameworkPathOverride Condition="'$(FrameworkPathOverride)' != ''">true</EnableFrameworkPathOverride>
+    <AutomaticallyUseReferenceAssemblyPackages Condition="'$(FrameworkPathOverride)' != ''">false</AutomaticallyUseReferenceAssemblyPackages>
+    <OutputPath>$(MSBuildThisFileDirectory)..\..\artifacts\plugin\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <Version>1.3.0</Version>
+    <StubDir>$(MSBuildThisFileDirectory)..\..\artifacts\stubs\</StubDir>
+    <RefDir Condition="'$(SL_REFERENCES)' != ''">$(SL_REFERENCES)\</RefDir>
+    <RefDir Condition="'$(SL_REFERENCES)' == ''">$(StubDir)</RefDir>
+  </PropertyGroup>
+  <!-- Build order only: the stubs must exist before the plugin compiles against them. -->
+  <ItemGroup Condition="'$(SL_REFERENCES)' == ''">
+    <ProjectReference Include="..\..\stubs\LabApi\LabApi.csproj" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="LabApi" HintPath="$(RefDir)LabApi.dll" Private="false" />
+    <Reference Include="Assembly-CSharp" HintPath="$(RefDir)Assembly-CSharp.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(RefDir)UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.PhysicsModule" HintPath="$(RefDir)UnityEngine.PhysicsModule.dll" Private="false" />
+  </ItemGroup>
+</Project>

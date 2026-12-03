@@ -1,0 +1,230 @@
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace SLAutoTune.Platform;
+
+/// <summary>Win32 declarations used across the tool.</summary>
+internal static unsafe class Native
+{
+    // ---- kernel32 ---------------------------------------------------------------------------------
+
+    public const int RelationAll = 0xFFFF;
+    public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const uint RSMB = 0x52534D42; // 'RSMB'
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetLogicalProcessorInformationEx(int relationshipType, byte* buffer, ref uint returnedLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint GetSystemFirmwareTable(uint firmwareTableProviderSignature, uint firmwareTableId, byte* buffer, uint bufferSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, char* exeName, ref uint size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SYSTEM_POWER_STATUS
+    {
+        public byte ACLineStatus;        // 0 offline (battery), 1 online, 255 unknown
+        public byte BatteryFlag;         // 128 no system battery, 255 unknown
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;    // 1 battery saver on
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS status);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetConsoleProcessList(uint* processList, uint processCount);
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetConsoleWindow();
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll")]
+    public static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+
+    [DllImport("kernel32.dll")]
+    public static extern bool SetConsoleMode(IntPtr handle, uint mode);
+
+    public static string? ProcessImagePath(int pid)
+    {
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            char* buf = stackalloc char[2048];
+            uint size = 2048;
+            return QueryFullProcessImageNameW(h, 0, buf, ref size) ? new string(buf, 0, (int)size) : null;
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
+
+    /// <summary>Turns on VT escape sequences for stdout (Windows 10 and later). False when the console doesn't support them.</summary>
+    /// <summary>Turns on escape-sequence processing for the console behind stdout (or stderr); false if it can't.</summary>
+    public static bool EnableVirtualTerminal(bool stderr = false)
+    {
+        const int STD_OUTPUT_HANDLE = -11, STD_ERROR_HANDLE = -12;
+        const uint ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004;
+        try
+        {
+            IntPtr h = GetStdHandle(stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+            if (h == IntPtr.Zero || h == new IntPtr(-1)) return false;
+            if (!GetConsoleMode(h, out uint mode)) return false;
+            return (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 || SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+        catch (Exception) { return false; }
+    }
+
+    public static int ConsoleProcessCount()
+    {
+        uint* list = stackalloc uint[16];
+        return (int)GetConsoleProcessList(list, 16);
+    }
+
+    // ---- ntdll ------------------------------------------------------------------------------------
+
+    public const int SystemCodeIntegrityInformation = 103;
+    public const uint CODEINTEGRITY_OPTION_HVCI_KMCI_ENABLED = 0x400;
+
+    [DllImport("ntdll.dll")]
+    public static extern int NtQuerySystemInformation(int systemInformationClass, void* systemInformation, int length, out int returnLength);
+
+    // ---- user32 -----------------------------------------------------------------------------------
+
+    public const int SW_RESTORE = 9;
+    public const int SW_SHOW = 5;
+    public const uint ASFW_ANY = unchecked((uint)-1);
+
+    public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hwnd, int cmd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool AllowSetForegroundWindow(uint processId);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassNameW(IntPtr hwnd, char* name, int max);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extraInfo);
+
+    public static string ClassName(IntPtr hwnd)
+    {
+        char* buf = stackalloc char[256];
+        int n = GetClassNameW(hwnd, buf, 256);
+        return n > 0 ? new string(buf, 0, n) : "";
+    }
+
+    /// <summary>Visible top-level windows of a process (Unity's is class "UnityWndClass").</summary>
+    public static List<IntPtr> TopLevelWindows(int pid)
+    {
+        var result = new List<IntPtr>();
+        EnumWindows((h, _) =>
+        {
+            GetWindowThreadProcessId(h, out uint p);
+            if (p == pid && IsWindowVisible(h)) result.Add(h);
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    // ---- powrprof ---------------------------------------------------------------------------------
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerGetActiveScheme(IntPtr userRootPowerKey, out IntPtr activePolicyGuid);
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerReadFriendlyName(IntPtr rootPowerKey, ref Guid schemeGuid, IntPtr subGroupOfPowerSettingsGuid,
+        IntPtr powerSettingGuid, byte* buffer, ref uint bufferSize);
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerSetActiveScheme(IntPtr userRootPowerKey, ref Guid schemeGuid);
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerReadACValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid powerSettingGuid, out uint acValueIndex);
+
+    [DllImport("powrprof.dll")]
+    public static extern uint PowerWriteACValueIndex(IntPtr rootPowerKey, ref Guid schemeGuid, ref Guid subGroupGuid, ref Guid powerSettingGuid, uint acValueIndex);
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr LocalFree(IntPtr mem);
+
+    public static Guid? ActivePowerScheme()
+    {
+        if (PowerGetActiveScheme(IntPtr.Zero, out IntPtr p) != 0 || p == IntPtr.Zero) return null;
+        try { return Marshal.PtrToStructure<Guid>(p); }
+        finally { LocalFree(p); }
+    }
+
+    public static string PowerSchemeName(Guid scheme)
+    {
+        uint size = 0;
+        PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, null, ref size);
+        if (size == 0 || size > 4096) return "";
+        byte* buf = stackalloc byte[(int)size];
+        if (PowerReadFriendlyName(IntPtr.Zero, ref scheme, IntPtr.Zero, IntPtr.Zero, buf, ref size) != 0) return "";
+        return Encoding.Unicode.GetString(buf, (int)size).TrimEnd('\0');
+    }
+
+    // ---- pdh --------------------------------------------------------------------------------------
+
+    public const uint PDH_FMT_DOUBLE = 0x00000200;
+    public const uint PDH_FMT_NOCAP100 = 0x00008000;
+    public const uint PDH_MORE_DATA = 0x800007D2;
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PdhOpenQueryW(string? dataSource, IntPtr userData, out IntPtr query);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PdhAddEnglishCounterW(IntPtr query, string fullCounterPath, IntPtr userData, out IntPtr counter);
+
+    [DllImport("pdh.dll")]
+    public static extern uint PdhCollectQueryData(IntPtr query);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    public static extern uint PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint bufferSize, ref uint itemCount, byte* itemBuffer);
+
+    [DllImport("pdh.dll")]
+    public static extern uint PdhCloseQuery(IntPtr query);
+}

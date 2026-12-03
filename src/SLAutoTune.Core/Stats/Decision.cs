@@ -1,0 +1,247 @@
+using System.Globalization;
+using System.Text.Json.Serialization;
+
+namespace SLAutoTune.Core.Stats;
+
+[JsonConverter(typeof(JsonStringEnumConverter<Verdict>))]
+public enum Verdict
+{
+    Win,
+    Tie,
+    Loss,
+    NeedExtraRound,
+}
+
+/// <summary>A measured point used for interpolation: session time (s) and metric values.</summary>
+public readonly record struct BaselinePoint(double TimeSec, double AvgFps, double Low1Fps, double Low01Fps);
+
+/// <summary>One candidate run compared with the interpolated baseline around it.</summary>
+public sealed record RoundDelta
+{
+    public int RunIndex { get; init; }
+    public double TimeSec { get; init; }
+    public double AvgFps { get; init; }
+    public double Low1Fps { get; init; }
+    public double Low01Fps { get; init; }
+    public double BaseAvgFps { get; init; }
+    public double BaseLow1Fps { get; init; }
+    public double BaseLow01Fps { get; init; }
+    public double DAvgPct { get; init; }
+    public double DLow1Pct { get; init; }
+    public double DLow01Pct { get; init; }
+    /// <summary>"interp" (baseline before and after), "before" or "after" (one side only).</summary>
+    public string Basis { get; init; } = "interp";
+}
+
+public static class Interpolation
+{
+    /// <summary>Linear interpolation between the nearest baseline points before and after <paramref name="t"/>.</summary>
+    public static (BaselinePoint Value, string Basis)? At(IReadOnlyList<BaselinePoint> baselines, double t)
+    {
+        BaselinePoint? before = null, after = null;
+        foreach (var b in baselines)
+        {
+            if (b.TimeSec <= t && (before is null || b.TimeSec > before.Value.TimeSec)) before = b;
+            if (b.TimeSec >= t && (after is null || b.TimeSec < after.Value.TimeSec)) after = b;
+        }
+        if (before is null && after is null) return null;
+        if (before is null) return (after!.Value, "after");
+        if (after is null) return (before.Value, "before");
+        var b1 = before.Value;
+        var b2 = after.Value;
+        double span = b2.TimeSec - b1.TimeSec;
+        if (span <= 1e-9) return (b1, "interp");
+        double f = (t - b1.TimeSec) / span;
+        return (new BaselinePoint(t,
+            b1.AvgFps + (b2.AvgFps - b1.AvgFps) * f,
+            b1.Low1Fps + (b2.Low1Fps - b1.Low1Fps) * f,
+            b1.Low01Fps + (b2.Low01Fps - b1.Low01Fps) * f), "interp");
+    }
+
+    /// <summary>
+    /// The weights <see cref="At"/> gives the baseline points at <paramref name="t"/>: (index, weight) of the nearest
+    /// point before and after, or one point with weight 1.
+    /// </summary>
+    public static List<(int Index, double Weight)> Weights(IReadOnlyList<BaselinePoint> baselines, double t)
+    {
+        int before = -1, after = -1;
+        for (int i = 0; i < baselines.Count; i++)
+        {
+            var b = baselines[i];
+            if (b.TimeSec <= t && (before < 0 || b.TimeSec > baselines[before].TimeSec)) before = i;
+            if (b.TimeSec >= t && (after < 0 || b.TimeSec < baselines[after].TimeSec)) after = i;
+        }
+        if (before < 0 && after < 0) return new();
+        if (before < 0) return new() { (after, 1.0) };
+        if (after < 0) return new() { (before, 1.0) };
+        double span = baselines[after].TimeSec - baselines[before].TimeSec;
+        if (span <= 1e-9 || before == after) return new() { (before, 1.0) };
+        double f = (t - baselines[before].TimeSec) / span;
+        return new() { (before, 1 - f), (after, f) };
+    }
+
+    public static double Pct(double value, double reference) => reference > 0 ? (value - reference) / reference * 100.0 : 0;
+
+    public static RoundDelta Delta(int runIndex, double timeSec, double avg, double low1, double low01, IReadOnlyList<BaselinePoint> baselines)
+    {
+        var at = At(baselines, timeSec) ?? throw new InvalidOperationException("No baseline run to compare with.");
+        var b = at.Value;
+        return new RoundDelta
+        {
+            RunIndex = runIndex,
+            TimeSec = timeSec,
+            AvgFps = avg,
+            Low1Fps = low1,
+            Low01Fps = low01,
+            BaseAvgFps = b.AvgFps,
+            BaseLow1Fps = b.Low1Fps,
+            BaseLow01Fps = b.Low01Fps,
+            DAvgPct = Pct(avg, b.AvgFps),
+            DLow1Pct = Pct(low1, b.Low1Fps),
+            DLow01Pct = Pct(low01, b.Low01Fps),
+            Basis = at.Basis,
+        };
+    }
+}
+
+public sealed record DecisionOptions
+{
+    /// <summary>Mean average-FPS gain needed to win (percent).</summary>
+    public double MinGainPct { get; init; } = 1.5;
+    /// <summary>The 1% low may not be worse than this (percent, positive number).</summary>
+    public double MaxLow1LossPct { get; init; } = 2.0;
+    /// <summary>Alternative win: 1% low better by at least this in every round...</summary>
+    public double LowsWinPct { get; init; } = 4.0;
+    /// <summary>...with the average not worse than this (percent, negative number).</summary>
+    public double LowsWinAvgFloorPct { get; init; } = -1.0;
+    /// <summary>Two disagreeing rounds with a mean gain inside this band earn one extra round.</summary>
+    public double ExtraRoundLowPct { get; init; } = 1.5;
+    public double ExtraRoundHighPct { get; init; } = 3.0;
+
+    /// <summary>
+    /// A 2-round win whose evidence is marginal gets one confirming round before it counts. With the spec's rule
+    /// alone an A/A test (identical configs) produced a false winner in 6.3% of trials at 1% per-run noise and
+    /// 9.4% at uniform +/-2% noise, failing acceptance criterion 3 (no winner in >= 95% of trials). With the
+    /// confirming round: 2.8% and 4.6%. Thresholds are unchanged. Disable with --strict-spec-rule.
+    /// </summary>
+    public bool ConfirmMarginalWins { get; init; } = true;
+    /// <summary>Average-FPS wins below this mean gain are marginal.</summary>
+    public double ConfirmBelowPct { get; init; } = 2.5;
+    /// <summary>Lows-rule wins below this mean 1% low gain are marginal.</summary>
+    public double LowsConfirmBelowPct { get; init; } = 6.0;
+
+    /// <summary>
+    /// Per-run noise of this session in percent (see <see cref="SessionNoise"/>), or null for the fixed thresholds
+    /// only. The fixed thresholds were set for about 1% noise (the reference PC), where identical configs produce a
+    /// false winner in under 3% of comparisons; at 2% noise the same thresholds let 16% through, at 3% noise 22%.
+    /// So with <see cref="ConfirmMarginalWins"/> every threshold is scaled by the measured noise once it is above
+    /// <see cref="NoiseReferenceAvgPct"/> (1% lows: <see cref="NoiseReferenceLow1Pct"/>), and a noisy PC needs a
+    /// correspondingly clearer difference. Simulated (Gaussian noise, the 4th comparison of a session): false winners
+    /// 16% -> 7% at 2% noise and 22% -> 7% at 3%; quick tunes found the known best in 97% instead of 91% (2%) and 95%
+    /// instead of 85% (3%); at 1% noise or less nothing changes measurably.
+    /// </summary>
+    public double? NoiseAvgPct { get; init; }
+    public double? NoiseLow1Pct { get; init; }
+    public double NoiseReferenceAvgPct { get; init; } = 1.0;
+    /// <summary>The simulated 1% low noise at 1% average-FPS noise (0.5 x 1% shared plus 2.5% of its own).</summary>
+    public double NoiseReferenceLow1Pct { get; init; } = 2.55;
+    /// <summary>How many observations the assumed 1% noise is worth in the session estimate.</summary>
+    public double NoisePriorWeight { get; init; } = SessionNoise.PriorWeight;
+
+    /// <summary>How much the average-FPS thresholds are raised for this noise (1 = not at all).</summary>
+    public double AvgScale => ConfirmMarginalWins && NoiseAvgPct is double a && a > NoiseReferenceAvgPct ? a / NoiseReferenceAvgPct : 1.0;
+    /// <summary>How much the 1% low thresholds are raised for this noise (1 = not at all).</summary>
+    public double LowScale => ConfirmMarginalWins && NoiseLow1Pct is double l && l > NoiseReferenceLow1Pct ? l / NoiseReferenceLow1Pct : 1.0;
+
+}
+
+public sealed record DecisionResult(Verdict Verdict, string Reason, double MeanAvgPct, double MeanLow1Pct, double MeanLow01Pct);
+
+/// <summary>
+/// The spec's decision rule (section 6). With 2 rounds: win if faster than the interpolated baseline in both
+/// rounds, mean gain >= 1.5% and the 1% low not worse by more than 2%; or if the 1% low improves >= 4% in both
+/// rounds with the average not worse than -1%. Disagreeing rounds with a mean gain of 1.5...3% earn a third
+/// round; with 3 rounds the same thresholds apply to the mean and 2 of 3 rounds must agree.
+/// Additionally (default on, see <see cref="DecisionOptions.ConfirmMarginalWins"/>) a marginal 2-round win gets one
+/// confirming round, which keeps the A/A false-positive rate under 5% at +/-2% per-run noise.
+/// </summary>
+public static class DecisionRule
+{
+    public static DecisionResult Decide(IReadOnlyList<RoundDelta> rounds, DecisionOptions? options = null)
+    {
+        var o = options ?? new DecisionOptions();
+        int n = rounds.Count;
+        if (n == 0)
+            return new DecisionResult(Verdict.Tie, "no valid rounds", 0, 0, 0);
+
+        double meanAvg = rounds.Average(r => r.DAvgPct);
+        double meanLow = rounds.Average(r => r.DLow1Pct);
+        double meanLow01 = rounds.Average(r => r.DLow01Pct);
+        int required = n <= 2 ? n : n - 1;
+
+        // The spec's thresholds, raised in proportion when this PC's runs vary more than ~1% (see DecisionOptions).
+        double sa = o.AvgScale, sl = o.LowScale;
+        double minGain = o.MinGainPct * sa, confirmAvg = o.ConfirmBelowPct * sa;
+        double extraLow = o.ExtraRoundLowPct * sa, extraHigh = o.ExtraRoundHighPct * sa;
+        double maxLowLoss = o.MaxLow1LossPct * sl, lowsWin = o.LowsWinPct * sl, confirmLow = o.LowsConfirmBelowPct * sl;
+        double lowsAvgFloor = o.LowsWinAvgFloorPct * sa;
+        string noisy = sa > 1 ? string.Create(CultureInfo.InvariantCulture, $"; runs vary by about {o.NoiseAvgPct:0.0}% on this PC") : "";
+        string noisyLow = sl > 1 ? string.Create(CultureInfo.InvariantCulture, $"; 1% lows vary by about {o.NoiseLow1Pct:0.0}% per run on this PC") : "";
+
+        int faster = rounds.Count(r => r.DAvgPct > 0);
+        int lowsUp = rounds.Count(r => r.DLow1Pct >= lowsWin);
+
+        if (n < 2)
+            return new DecisionResult(Verdict.Tie, "only one round: never decides", meanAvg, meanLow, meanLow01);
+
+        if (faster >= required && meanAvg >= minGain && meanLow >= -maxLowLoss)
+        {
+            if (n == 2 && o.ConfirmMarginalWins && meanAvg < confirmAvg)
+                return new DecisionResult(Verdict.NeedExtraRound,
+                    $"marginal win (mean {Fmt(meanAvg)}, below +{confirmAvg:0.0}%{noisy}): one confirming round",
+                    meanAvg, meanLow, meanLow01);
+            string agree = n == 2 ? "both rounds" : $"{faster} of {n} rounds";
+            return new DecisionResult(Verdict.Win,
+                $"faster in {agree}, mean {Fmt(meanAvg)} avg (>= +{minGain:0.0}%{noisy}), 1% low {Fmt(meanLow)} (not worse than -{maxLowLoss:0.0}%)",
+                meanAvg, meanLow, meanLow01);
+        }
+
+        if (lowsUp >= required && meanLow >= lowsWin && meanAvg >= lowsAvgFloor)
+        {
+            if (n == 2 && o.ConfirmMarginalWins && meanLow < confirmLow)
+                return new DecisionResult(Verdict.NeedExtraRound,
+                    $"marginal 1% low win (mean {Fmt(meanLow)}, below +{confirmLow:0.0}%{noisyLow}): one confirming round",
+                    meanAvg, meanLow, meanLow01);
+            string agree = n == 2 ? "both rounds" : $"{lowsUp} of {n} rounds";
+            return new DecisionResult(Verdict.Win,
+                $"1% low +{lowsWin:0.#}% or better in {agree} (mean {Fmt(meanLow)}{noisyLow}) with avg {Fmt(meanAvg)} (>= {lowsAvgFloor:0.0}%)",
+                meanAvg, meanLow, meanLow01);
+        }
+
+        bool disagree = faster > 0 && faster < n;
+        if (n == 2 && disagree && meanAvg >= extraLow && meanAvg <= extraHigh)
+        {
+            return new DecisionResult(Verdict.NeedExtraRound,
+                $"rounds disagree with mean {Fmt(meanAvg)} (inside +{extraLow:0.0}...+{extraHigh:0.0}%): one extra round",
+                meanAvg, meanLow, meanLow01);
+        }
+
+        if (faster == 0 && meanAvg <= -minGain)
+            return new DecisionResult(Verdict.Loss, $"slower in every round (mean {Fmt(meanAvg)})", meanAvg, meanLow, meanLow01);
+
+        if (meanAvg >= minGain && meanLow < -maxLowLoss)
+            return new DecisionResult(Verdict.Tie, $"faster ({Fmt(meanAvg)}) but 1% low {Fmt(meanLow)} is worse than -{maxLowLoss:0.0}%: keep current", meanAvg, meanLow, meanLow01);
+
+        if (sa > 1 && faster >= required && meanAvg >= o.MinGainPct && meanAvg < minGain)
+            return new DecisionResult(Verdict.Tie,
+                $"{Fmt(meanAvg)} and faster in {(faster == n ? (n == 2 ? "both rounds" : $"all {n} rounds") : $"{faster} of {n} rounds")}, but within this PC's run-to-run noise " +
+                string.Create(CultureInfo.InvariantCulture, $"(runs vary by about {o.NoiseAvgPct:0.0}%; needs +{minGain:0.0}%): keep current"),
+                meanAvg, meanLow, meanLow01);
+
+        return new DecisionResult(Verdict.Tie,
+            $"no clear win (mean {Fmt(meanAvg)} avg, {Fmt(meanLow)} 1% low, faster in {faster}/{n}): keep current",
+            meanAvg, meanLow, meanLow01);
+    }
+
+    public static string Fmt(double pct) => (pct >= 0 ? "+" : "") + pct.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "%";
+}

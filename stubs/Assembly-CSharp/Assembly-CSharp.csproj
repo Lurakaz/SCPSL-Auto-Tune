@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="..\Stubs.props" />
+  <PropertyGroup>
+    <AssemblyName>Assembly-CSharp</AssemblyName>
+  </PropertyGroup>
+</Project>

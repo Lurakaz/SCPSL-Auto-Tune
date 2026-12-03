@@ -1,0 +1,417 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using SLAutoTune.Client;
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Metrics;
+using SLAutoTune.Core.Model;
+using SLAutoTune.Core.Search;
+using SLAutoTune.Core.Util;
+using SLAutoTune.Game;
+using SLAutoTune.Platform;
+using SLAutoTune.Server;
+
+namespace SLAutoTune.Bench;
+
+/// <summary>Runs one benchmark launch of the client (spec section 5).</summary>
+public sealed class BenchRunner : IRunExecutor
+{
+    private readonly BenchContext _c;
+
+    public BenchRunner(BenchContext context) => _c = context;
+
+    private static string Slug(string s)
+    {
+        var sb = new StringBuilder();
+        foreach (var ch in s.ToLowerInvariant()) sb.Append(char.IsLetterOrDigit(ch) ? ch : '-');
+        return sb.ToString().Trim('-');
+    }
+
+    /// <summary>
+    /// Writes the config's boot.config (in place) and graphics API (registry.txt), starting from the session snapshot.
+    /// Extra keys an earlier apply left behind are reverted unless the config sets them (see ExtraLedger).
+    /// </summary>
+    public byte[] ApplyForRun(TuneConfig cfg)
+    {
+        var doc = BootConfigDocument.Parse(RestoreGuard.SnapshotBoot(_c.Guard));
+        if (_c.RemoveHarmfulKeys) doc.RemoveWhere(k => ManagedKeys.IsHarmful(k, out _));
+        cfg.ApplyTo(doc, _c.SupportedKeys, _c.ExtrasRevert);
+        // Written the way the game reads it: without a byte order mark, which would hide the first line's setting.
+        var boot = doc.ToBytesForGame();
+        // A run must measure what it says: refuse a file the game would read differently (a line without '=').
+        if (UnityBootReader.Problem(boot) is string problem) throw new InvalidDataException(problem);
+        _c.Files.WriteBoot(boot);
+        _c.Files.WriteRegistry(GameFiles.WithApi(RestoreGuard.SnapshotRegistry(_c.Guard), cfg.Api));
+        return boot;
+    }
+
+    private void EnsureNoForeignClient()
+    {
+        var running = GameProcesses.Clients(_c.Game, new[] { _c.Server.ServerDir });
+        foreach (var r in running)
+        {
+            if (_c.Guard.ClientPids.Contains(r.Pid))
+            {
+                GameProcesses.Kill(r.Pid, TimeSpan.FromSeconds(10));
+                continue;
+            }
+            throw new InvalidOperationException("SCP:SL was started outside the tool during the session. Close it; the session will restore your files.");
+        }
+    }
+
+    public async Task<RunOutcome> RunAsync(TuneConfig cfg, RunRequest req, CancellationToken ct)
+    {
+        var o = new RunOutcome { StartUtc = DateTime.UtcNow };
+        string kind = req.Purpose == RunPurpose.Throwaway ? "-warmup" : "";
+        string slug = Slug(cfg.ShortName);
+        if (slug.Length > 80) slug = slug[..72] + "-" + cfg.Hash;
+        string runDir = Path.Combine(_c.SessionDir, "runs", $"{req.Index:000}-{slug}{kind}{(req.Attempt > 1 ? "-retry" : "")}");
+        Directory.CreateDirectory(runDir);
+        o.RunDir = runDir;
+        string playerLog = Path.Combine(runDir, "player.log");
+        ClientSession? client = null;
+        PresentCapture? capture = null;
+        FocusSampler? focus = null;
+        GpuBusySampler? gpu = null;
+        var statusLines = new List<string>();
+        try
+        {
+            EnsureNoForeignClient();
+            var boot = ApplyForRun(cfg);
+            File.WriteAllBytes(Path.Combine(runDir, "boot.config"), boot);
+            var appliedDoc = BootConfigDocument.Parse(boot);
+
+            await _c.WaitServerIdleAsync(ct);
+            _c.Server.WriteControl(_c.Scenario with { Scenario = "intense", RunId = $"{req.Index}" });
+            var tail = new StatusLogTail(_c.Server.StatusLogPath);
+
+            capture = new PresentCapture();
+            capture.Start();
+
+            client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, _c.GcLog ? Path.Combine(runDir, "gc.log") : null);
+            _c.CurrentClient = client;
+            capture.AddTargetPid(client.Pid);
+            var localClient = client;
+            string? Abort() => localClient.HasExited ? "the game exited during the run" : !_c.Server.IsRunning ? "the benchmark server stopped" : null;
+            void OnLine(StatusLine l)
+            {
+                statusLines.Add(l.Raw);
+                if (l.Event == "warn") o.Notes.Add("plugin: " + l.Args);
+            }
+
+            if (!await client.WaitForWindowAsync(_c.WindowTimeout, ct, pid => capture.AddTargetPid(pid)))
+                return Fail(o, client.HasExited ? ExitReason(cfg, playerLog) : "the game window did not appear");
+            capture.AddTargetPid(client.Pid);
+            client.BringToForeground();
+
+            var joined = await tail.WaitForAsync(l => l.Event == "joined", _c.JoinTimeout, ct, OnLine, Abort);
+            if (joined == null) return Fail(o, $"benchmark did not start: the client did not join within {_c.JoinTimeout.TotalSeconds:0} s (known intermittent issue; raise with --join-timeout on slow PCs)");
+            var ready = await tail.WaitForAsync(l => l.Event == "ready", TimeSpan.FromSeconds(60), ct, OnLine, Abort);
+            if (ready == null) return Fail(o, "the scenario never reported 'ready' (see status.log)");
+            // Every counted run measures the same scene: all dummies, the same rooms, the same layout.
+            if (BenchScene.BuildProblem(ready, statusLines.Select(StatusLine.Parse)) is string build) return Fatal(o, build);
+            if (BenchScene.ReadyProblem(ready, _c.Scenario.Bots, _c.SceneHcz, _c.SceneFingerprint) is string scene) return Fail(o, scene);
+            _c.SceneHcz ??= ready.Arg("hcz");
+            if (_c.SceneFingerprint == null && ready.Arg("scene") is string fp)
+            {
+                _c.SceneFingerprint = fp;
+                _c.SceneFingerprintSet?.Invoke(fp);
+            }
+            // The device lines are at the top of Player.log: a config the game does not run as asked is rejected now
+            // instead of after a full measurement.
+            if (CheckRequested(cfg, appliedDoc, PlayerLogParser.ParseFile(playerLog, completeLinesOnly: true), o) is string early)
+                return Reject(o, early);
+            client.BringToForeground();
+            focus = new FocusSampler(() => localClient.Pid);
+
+            var ms = await tail.WaitForAsync(l => l.Event == "measure-start", TimeSpan.FromSeconds(_c.Scenario.WarmupSec + 40), ct, OnLine, Abort);
+            if (ms == null) return Fail(o, "no 'measure-start' from the plugin");
+            long msTool = Stopwatch.GetTimestamp();
+            if (PowerProblem() is string powerAtStart) return Fail(o, powerAtStart);
+            if (!client.IsForeground) client.BringToForeground();
+            focus.Begin();
+            var cpu = new ThreadCpuSampler(client.Pid);
+            cpu.Begin();
+            gpu = new GpuBusySampler(client.Pid);
+            gpu.Begin();
+            if (capture.DxgiPresentsForTarget == 0)
+            {
+                if (capture.EnableKernelFallback())
+                    o.Notes.Add("no DXGI presents seen during warm-up: recording DxgKrnl present events instead");
+            }
+
+            if (req.Purpose == RunPurpose.Throwaway)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15), ct);
+                o.Ok = true;
+                o.Notes.Add("unmeasured warm-up launch");
+                return o;
+            }
+
+            var me = await tail.WaitForAsync(l => l.Event == "measure-end", TimeSpan.FromSeconds(_c.Scenario.MeasureSec + 40), ct, OnLine, Abort);
+            if (me == null) return Fail(o, "no 'measure-end' from the plugin");
+            long meTool = Stopwatch.GetTimestamp();
+            o.FocusPct = focus.End();
+            var cpuRes = cpu.End(client.MainThreadId);
+            o.GpuBusyPct = gpu.End();
+            o.MainThreadCpuPct = cpuRes.MainThreadPct;
+            o.ProcessCpuCores = cpuRes.ProcessCores;
+            if (BenchScene.EndProblem(me, _c.Scenario.Bots) is string gone) return Fail(o, gone);
+            if (PowerProblem() is string powerAtEnd) return Fail(o, powerAtEnd);
+
+            await client.CloseAsync();
+            _c.CurrentClient = null;
+            capture.Stop();
+
+            // Measurement window on the QPC clock: the plugin's own QueryPerformanceCounter if it is consistent
+            // with when we read the line, else the time we read it.
+            double f = Stopwatch.Frequency;
+            double start = Pick(ms.QpcSeconds, msTool / f);
+            double end = Pick(me.QpcSeconds, meTool / f);
+            var (presents, source) = capture.GetPresents();
+            o.CaptureSource = source;
+            var ft = FrameMath.FrameTimesInWindow(presents, start, end);
+            var stats = FrameStats.Compute(ft);
+            o.Stats = stats;
+            o.MeasureMidUtc = (ms.Utc ?? DateTime.UtcNow).AddSeconds((end - start) / 2);
+            File.WriteAllText(Path.Combine(runDir, "frames.csv"), FrameMath.ToCsv(presents, start, end));
+
+            // ---- validation ----
+            if (CheckRequested(cfg, appliedDoc, PlayerLogParser.ParseFile(playerLog), o) is string mismatch)
+                return Reject(o, mismatch);
+
+            if (stats.Frames < 100)
+            {
+                string hint = cfg.Api == GraphicsApi.Vulkan
+                    ? " For Vulkan on NVIDIA set 'Vulkan/OpenGL present method' to 'Prefer layered on DXGI Swapchain' (NVIDIA Control Panel)."
+                    : "";
+                return Fail(o, $"no frames captured ({stats.Frames}, source {source}).{hint}");
+            }
+            if (o.FocusPct < _c.MinFocusPct)
+                return Fail(o, string.Create(CultureInfo.InvariantCulture, $"game window was focused only {o.FocusPct:0}% of the measurement (needs {_c.MinFocusPct:0}%); don't touch the PC during runs"));
+            double window = end - start;
+            if (window < _c.Scenario.MeasureSec * 0.8 || stats.DurationSec < window * 0.8)
+                return Fail(o, string.Create(CultureInfo.InvariantCulture, $"measurement window incomplete ({stats.DurationSec:0.0} s of frames in {window:0.0} s)"));
+            if (FrameMath.LooksCapped(ft, out var cap))
+            {
+                o.Capped = true;
+                return Fatal(o, string.Create(CultureInfo.InvariantCulture,
+                    $"frame rate is pinned at ~{cap:0} FPS (VSync, the in-game FPS limiter, or a frame-rate cap set in the GPU driver or RivaTuner)") +
+                    ". Turn them off, then run the tune again.");
+            }
+
+            o.Ok = true;
+            return o;
+        }
+        catch (RunAbortedException ex)
+        {
+            return Fail(o, ex.Message.Contains("exited") ? ExitReason(cfg, playerLog) : ex.Message);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
+        {
+            return Fatal(o, ex.Message);
+        }
+        finally
+        {
+            focus?.Dispose();
+            gpu?.Dispose();
+            if (client != null)
+            {
+                try { await client.CloseAsync(TimeSpan.FromSeconds(20)); } catch { }
+                _c.CurrentClient = null;
+            }
+            capture?.Stop();
+            o.EndUtc = DateTime.UtcNow;
+            try
+            {
+                File.WriteAllLines(Path.Combine(runDir, "status.log"), statusLines);
+                File.WriteAllText(Path.Combine(runDir, "summary.json"), Json.Serialize(new
+                {
+                    config = cfg,
+                    request = req,
+                    outcome = o,
+                }));
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>Null while the PC is in the power state the session started in (mains or battery, battery saver).</summary>
+    private string? PowerProblem()
+    {
+        if (_c.Power == null || PowerState.Read() is not { } now || now == _c.Power) return null;
+        return $"the PC is now {now.Words} (the session started {_c.Power.Words}), which changes the CPU and GPU clocks. " +
+               "Keep it in one power state for the whole session";
+    }
+
+    private static double Pick(double? pluginQpcSec, double toolSec)
+        => pluginQpcSec is double p && Math.Abs(p - toolSec) < 2.0 ? p : toolSec - 0.025;
+
+    private static RunOutcome Fail(RunOutcome o, string reason)
+    {
+        o.Ok = false;
+        o.FailReason = reason;
+        return o;
+    }
+
+    /// <summary>The game ran something other than the requested config: retrying won't help, the tuner drops the candidate.</summary>
+    private static RunOutcome Reject(RunOutcome o, string reason)
+    {
+        o.Ok = false;
+        o.Rejected = true;
+        o.FailReason = reason;
+        return o;
+    }
+
+    /// <summary>
+    /// Null when Player.log shows the requested graphics API and threading mode, else why not. A mode Unity is known to
+    /// substitute (e.g. 3 for 2 while graphics jobs are on) is accepted and noted on the run.
+    /// </summary>
+    private string? CheckRequested(TuneConfig cfg, BootConfigDocument appliedDoc, PlayerLogInfo log, RunOutcome o)
+    {
+        o.VerifiedApi = log.Device;
+        o.VerifiedThreadingMode = log.ThreadingModeToken;
+        if (log.Api is GraphicsApi got && got != cfg.Api)
+            return $"the game ran {log.Device} instead of {cfg.Api.PlayerLogDeviceName()}";
+        if (log.ThreadingMode is int m && _c.SupportedKeys.Contains(ManagedKeys.GfxThreadingMode) &&
+            TuneConfig.RequestedThreadingMode(appliedDoc) is int requested)
+        {
+            var expected = cfg.ExpectedThreadingModes(appliedDoc) ?? new[] { requested };
+            if (!expected.Contains(m))
+                return $"the game ran gfx-threading-mode {m} ({log.ThreadingModeToken}) although boot.config asked for {requested}";
+            if (GfxThreadingModes.SubstitutionNote(cfg.Api, requested, m) is string note && !o.Notes.Contains(note))
+                o.Notes.Add(note);
+        }
+        return null;
+    }
+
+    /// <summary>Why the game is gone: crashed or exited, and which overlay or capture hooks were loaded (from Player.log).</summary>
+    private static string ExitReason(TuneConfig cfg, string playerLog)
+    {
+        List<string> lines;
+        try
+        {
+            using var fs = new FileStream(playerLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(fs);
+            lines = new List<string>();
+            string? l;
+            while ((l = sr.ReadLine()) != null) lines.Add(l);
+        }
+        catch (Exception) { lines = new List<string>(); }
+        bool crashed = lines.Any(l => l.StartsWith("Crash!!!", StringComparison.Ordinal));
+        var hooks = PlayerLogParser.HookPrograms(lines);
+        string msg = crashed ? "the game crashed during the run" : "the game exited during the run";
+        if (hooks.Count > 0)
+            msg += $" (loaded into the game: {string.Join(", ", hooks)}; overlay and capture hooks are a common cause of crashes, close them if it happens again)";
+        else if (crashed && cfg.Api == GraphicsApi.Vulkan)
+            msg += " (a rare Vulkan crash at startup or map load is known)";
+        return msg;
+    }
+
+    private static RunOutcome Fatal(RunOutcome o, string reason)
+    {
+        o.Ok = false;
+        o.Fatal = true;
+        o.FailReason = reason;
+        return o;
+    }
+
+    // ---- shader warm-up (spec section 9) -------------------------------------------------------------
+
+    public async Task<bool> ShaderWarmupAsync(TuneConfig cfg, CancellationToken ct)
+    {
+        var started = DateTime.UtcNow;
+        string runDir = Path.Combine(_c.SessionDir, "runs", $"shader-warmup-{Slug(cfg.ShortName)}");
+        Directory.CreateDirectory(runDir);
+        ClientSession? client = null;
+        try
+        {
+            EnsureNoForeignClient();
+            var boot = ApplyForRun(cfg);
+            File.WriteAllBytes(Path.Combine(runDir, "boot.config"), boot);
+            string pipelineKey = ExtraKeys.PipelineKey(BootConfigDocument.Parse(boot));
+            await _c.WaitServerIdleAsync(ct);
+            _c.Server.WriteControl(_c.Scenario with { Scenario = "warmup", RunId = "warmup" });
+            var tail = new StatusLogTail(_c.Server.StatusLogPath);
+            client = ClientSession.Start(_c.Game, Path.Combine(runDir, "player.log"), _c.Server.Port, cfg.Api, null);
+            _c.CurrentClient = client;
+            _c.Ui.Progress("shader warm-up", 0, "starting the game");
+            var localClient = client;
+            string? Abort() => localClient.HasExited ? "the game exited during the warm-up" : null;
+            if (!await client.WaitForWindowAsync(_c.WindowTimeout, ct)) { _c.Ui.Warn("warm-up: game window did not appear"); return false; }
+            client.BringToForeground();
+            if (await tail.WaitForAsync(l => l.Event == "joined", _c.JoinTimeout + TimeSpan.FromSeconds(30), ct, null, Abort) == null)
+            {
+                _c.Ui.Warn("warm-up: the client never joined the server");
+                return false;
+            }
+            _c.Ui.Progress("shader warm-up", 0, "in the game");
+            var end = await tail.WaitForAsync(l => l.Event == "warmup-end", TimeSpan.FromMinutes(20), ct, l =>
+            {
+                if (l.Event == "warmup-progress")
+                {
+                    var parts = l.Args.Split(' ', 2);
+                    if (parts.Length > 0 && parts[0].Contains('/'))
+                    {
+                        var ab = parts[0].Split('/');
+                        if (int.TryParse(ab[0], out var a) && int.TryParse(ab[1], out var b) && b > 0)
+                            _c.Ui.Progress("shader warm-up", (double)a / b, parts.Length > 1 ? parts[1] : "");
+                    }
+                }
+                else if (l.Event == "warn") _c.Ui.Detail("plugin: " + l.Args);
+                if (!localClient.IsForeground) localClient.BringToForeground();
+            }, Abort);
+            if (end == null) { _c.Ui.Warn("warm-up did not finish in 20 minutes"); return false; }
+            await client.CloseAsync();
+            _c.CurrentClient = null;
+            RecordWarmup(cfg, started, pipelineKey);
+            _c.Ui.Ok("Shader warm-up finished.");
+            return true;
+        }
+        catch (RunAbortedException ex)
+        {
+            _c.Ui.Warn("warm-up: " + ex.Message);
+            return false;
+        }
+        finally
+        {
+            if (client != null)
+            {
+                try { await client.CloseAsync(TimeSpan.FromSeconds(20)); } catch { }
+                _c.CurrentClient = null;
+            }
+        }
+    }
+
+    private void RecordWarmup(TuneConfig cfg, DateTime startedUtc, string pipelineKey)
+    {
+        var rec = new ToolState.WarmupRecord
+        {
+            Utc = DateTime.UtcNow,
+            Driver = _c.Profile.Gpu.DriverDisplay,
+            GameBuild = _c.Game.BuildId,
+            Api = cfg.Api.Id(),
+            PipelineKey = pipelineKey,
+        };
+        if (_c.Profile.Gpu.Vendor == GpuVendor.Nvidia)
+        {
+            try
+            {
+                var b = GlCache.Backup(startedUtc, rec.Driver);
+                rec.GlCacheFolders = b.Folders;
+                rec.BackupDir = b.BackupDir;
+                if (b.Folders.Count > 0) _c.Ui.Detail($"NVIDIA shader cache backed up to {b.BackupDir}");
+            }
+            catch (Exception ex)
+            {
+                _c.Ui.Detail("GLCache backup skipped: " + ex.Message);
+            }
+        }
+        _c.Tool.Warmups.Add(rec);
+        _c.Tool.Save();
+    }
+}

@@ -1,0 +1,183 @@
+using System.Diagnostics;
+using SLAutoTune.Core.Config;
+using SLAutoTune.Game;
+using SLAutoTune.Platform;
+
+namespace SLAutoTune.Client;
+
+/// <summary>One launch of the SCP:SL client, connected to the local benchmark server.</summary>
+public sealed class ClientSession : IAsyncDisposable
+{
+    private readonly GameInstall _game;
+    private Process? _process;
+    private int _pid;
+    private DateTime _launchLocal;
+
+    /// <summary>Clients started by (or after) this launch: never touches a game the user started earlier.</summary>
+    private List<GameProcesses.Found> OurClients() =>
+        GameProcesses.Clients(_game).Where(c => c.Pid == _pid || c.StartTime >= _launchLocal.AddSeconds(-1)).ToList();
+
+    private ClientSession(GameInstall game) => _game = game;
+
+    public int Pid => _pid;
+    public IntPtr Window { get; private set; }
+    public int MainThreadId { get; private set; }
+    public bool HasExited
+    {
+        get
+        {
+            if (_process == null) return true;
+            try { return _process.HasExited && !OurClients().Any(); }
+            catch { return true; }
+        }
+    }
+
+    public static ClientSession Start(GameInstall game, string playerLog, int port, GraphicsApi api, string? gcLog)
+    {
+        var s = new ClientSession(game);
+        var psi = new ProcessStartInfo(game.ExePath)
+        {
+            WorkingDirectory = game.Dir,
+            UseShellExecute = false,
+        };
+        psi.ArgumentList.Add("-logFile");
+        psi.ArgumentList.Add(playerLog);
+        psi.ArgumentList.Add(api.UnityForceArg());
+        psi.ArgumentList.Add("+connect");
+        psi.ArgumentList.Add($"127.0.0.1:{port}");
+        psi.Environment["SteamAppId"] = GameInstall.AppId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        psi.Environment["SteamGameId"] = GameInstall.AppId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (gcLog != null)
+        {
+            psi.Environment["GC_PRINT_STATS"] = "1";
+            psi.Environment["GC_LOG_FILE"] = gcLog;
+        }
+        Native.AllowSetForegroundWindow(Native.ASFW_ANY);
+        s._launchLocal = DateTime.Now;
+        s._process = Process.Start(psi) ?? throw new InvalidOperationException("Could not start SCPSL.exe");
+        s._pid = s._process.Id;
+        RestoreGuard.TrackClient(s._pid);
+        return s;
+    }
+
+    /// <summary>The game may re-launch itself; follow the newest client process.</summary>
+    private void Refresh()
+    {
+        if (_process != null && !_process.HasExited) return;
+        var newest = OurClients().OrderByDescending(p => p.StartTime).FirstOrDefault();
+        if (newest != null && newest.Pid != _pid)
+        {
+            try
+            {
+                _process?.Dispose();
+                _process = Process.GetProcessById(newest.Pid);
+                _pid = newest.Pid;
+                RestoreGuard.TrackClient(_pid);
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>Waits for Unity's main window. Returns false on timeout or exit.</summary>
+    public async Task<bool> WaitForWindowAsync(TimeSpan timeout, CancellationToken ct, Action<int>? pidChanged = null)
+    {
+        var sw = Stopwatch.StartNew();
+        int lastPid = _pid;
+        while (sw.Elapsed < timeout)
+        {
+            ct.ThrowIfCancellationRequested();
+            Refresh();
+            if (_pid != lastPid) { lastPid = _pid; pidChanged?.Invoke(_pid); }
+            if (_process == null || HasExited) return false;
+            var wins = Native.TopLevelWindows(_pid);
+            var unity = wins.FirstOrDefault(w => Native.ClassName(w) == "UnityWndClass");
+            if (unity == IntPtr.Zero && wins.Count > 0 && sw.Elapsed > TimeSpan.FromSeconds(20)) unity = wins[0];
+            if (unity != IntPtr.Zero)
+            {
+                Window = unity;
+                MainThreadId = (int)Native.GetWindowThreadProcessId(unity, out _);
+                return true;
+            }
+            await Task.Delay(250, ct);
+        }
+        return false;
+    }
+
+    /// <summary>Brings the game to the foreground (Unity throttles unfocused windows).</summary>
+    public void BringToForeground()
+    {
+        if (Window == IntPtr.Zero) return;
+        try
+        {
+            if (Native.IsIconic(Window)) Native.ShowWindow(Window, Native.SW_RESTORE);
+            if (Native.SetForegroundWindow(Window)) return;
+            // Foreground lock: attach to the current foreground thread, or simulate an ALT press.
+            var fg = Native.GetForegroundWindow();
+            uint fgThread = Native.GetWindowThreadProcessId(fg, out _);
+            uint me = Native.GetCurrentThreadId();
+            if (fgThread != 0 && fgThread != me)
+            {
+                Native.AttachThreadInput(me, fgThread, true);
+                Native.BringWindowToTop(Window);
+                Native.SetForegroundWindow(Window);
+                Native.AttachThreadInput(me, fgThread, false);
+            }
+            if (Native.GetForegroundWindow() != Window)
+            {
+                const byte VK_MENU = 0x12;
+                const uint KEYEVENTF_KEYUP = 0x2;
+                Native.keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
+                Native.SetForegroundWindow(Window);
+                Native.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            }
+        }
+        catch { }
+    }
+
+    public bool IsForeground
+    {
+        get
+        {
+            var fg = Native.GetForegroundWindow();
+            Native.GetWindowThreadProcessId(fg, out uint p);
+            return p == (uint)_pid;
+        }
+    }
+
+    /// <summary>Close: CloseMainWindow, then kill after 30 s.</summary>
+    public async Task CloseAsync(TimeSpan? grace = null)
+    {
+        Refresh();
+        var p = _process;
+        if (p == null) return;
+        try
+        {
+            if (!p.HasExited)
+            {
+                try { p.CloseMainWindow(); } catch { }
+                using var cts = new CancellationTokenSource(grace ?? TimeSpan.FromSeconds(30));
+                try { await p.WaitForExitAsync(cts.Token); } catch (OperationCanceledException) { }
+                if (!p.HasExited)
+                {
+                    try { p.Kill(entireProcessTree: true); } catch { }
+                    p.WaitForExit(10000);
+                }
+            }
+        }
+        catch { }
+        // A client the game may have re-launched from ours.
+        foreach (var c in OurClients())
+            GameProcesses.Kill(c.Pid, TimeSpan.FromSeconds(10));
+    }
+
+    public void Kill()
+    {
+        try { _process?.Kill(entireProcessTree: true); } catch { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await CloseAsync(TimeSpan.FromSeconds(5));
+        _process?.Dispose();
+    }
+}

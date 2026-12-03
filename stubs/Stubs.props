@@ -1,0 +1,19 @@
+<Project>
+  <!-- Reference-only stubs that mirror the real game assemblies' public surface used by the plugin.
+       They are never shipped; the plugin binds to the real assemblies on the server by name. -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <FrameworkPathOverride Condition="'$(OS)' != 'Windows_NT' and Exists('/usr/lib/mono/4.8-api')">/usr/lib/mono/4.8-api</FrameworkPathOverride>
+    <EnableFrameworkPathOverride Condition="'$(FrameworkPathOverride)' != ''">true</EnableFrameworkPathOverride>
+    <AutomaticallyUseReferenceAssemblyPackages Condition="'$(FrameworkPathOverride)' != ''">false</AutomaticallyUseReferenceAssemblyPackages>
+    <NoWarn>$(NoWarn);CS0067;CS0649;CS0169;CS8618</NoWarn>
+    <OutputPath>$(MSBuildThisFileDirectory)..\artifacts\stubs\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+</Project>

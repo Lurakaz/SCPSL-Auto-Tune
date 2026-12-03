@@ -1,0 +1,183 @@
+using System.Text.Json.Serialization;
+using SLAutoTune.Core.Config;
+
+namespace SLAutoTune.Core.Model;
+
+[JsonConverter(typeof(JsonStringEnumConverter<GpuVendor>))]
+public enum GpuVendor { Unknown, Nvidia, Amd, Intel, Other }
+
+[JsonConverter(typeof(JsonStringEnumConverter<CpuVendor>))]
+public enum CpuVendor { Unknown, Intel, Amd, Other }
+
+public sealed class L3Domain
+{
+    public int Index { get; set; }
+    public long SizeBytes { get; set; }
+    public int Cores { get; set; }
+    public int Threads { get; set; }
+    public bool IsX3D { get; set; }
+}
+
+public sealed class CpuInfo
+{
+    public string Name { get; set; } = "";
+    public CpuVendor Vendor { get; set; }
+    public int PhysicalCores { get; set; }
+    public int Threads { get; set; }
+    /// <summary>Performance cores on hybrid CPUs (equal to PhysicalCores otherwise).</summary>
+    public int PerformanceCores { get; set; }
+    public bool IsHybrid { get; set; }
+    public string HybridSource { get; set; } = "";
+    public List<L3Domain> L3Domains { get; set; } = new();
+    public bool IsMultiCcd => Vendor == CpuVendor.Amd && L3Domains.Count > 1;
+    public bool IsX3D { get; set; }
+
+    /// <summary>
+    /// Cores the job-worker rules are sized to: P-cores on hybrid, one CCD (the X3D one if any) on
+    /// multi-CCD AMD, otherwise all physical cores.
+    /// </summary>
+    public int SizingCores
+    {
+        get
+        {
+            if (IsMultiCcd)
+            {
+                var ccd = L3Domains.FirstOrDefault(d => d.IsX3D) ?? L3Domains.OrderBy(d => d.Index).First();
+                return Math.Max(1, ccd.Cores);
+            }
+            if (IsHybrid && PerformanceCores > 0)
+                return PerformanceCores;
+            return Math.Max(1, PhysicalCores);
+        }
+    }
+
+    /// <summary>Logical processors in the sizing domain (upper bound for worker search).</summary>
+    public int SizingThreads
+    {
+        get
+        {
+            if (IsMultiCcd)
+            {
+                var ccd = L3Domains.FirstOrDefault(d => d.IsX3D) ?? L3Domains.OrderBy(d => d.Index).First();
+                return Math.Max(1, ccd.Threads);
+            }
+            if (IsHybrid && PerformanceCores > 0)
+                return Math.Max(PerformanceCores, Threads - (PhysicalCores - PerformanceCores));
+            return Math.Max(1, Threads);
+        }
+    }
+}
+
+public sealed class MemoryModule
+{
+    public string Locator { get; set; } = "";
+    public string Manufacturer { get; set; } = "";
+    public string PartNumber { get; set; } = "";
+    public long SizeMB { get; set; }
+    public int RatedSpeed { get; set; }
+    public int ConfiguredSpeed { get; set; }
+    public string Type { get; set; } = "";
+}
+
+public sealed class RamInfo
+{
+    public List<MemoryModule> Modules { get; set; } = new();
+    public long TotalMB => Modules.Sum(m => m.SizeMB);
+    public string Type => Modules.Select(m => m.Type).FirstOrDefault(t => t.Length > 0) ?? "";
+    public int ConfiguredSpeed => Modules.Count == 0 ? 0 : Modules.Min(m => m.ConfiguredSpeed);
+    /// <summary>Highest speed suggested by the part numbers (e.g. "F5-6000J3038F16G" = 6000), or 0.</summary>
+    public int PartNumberSpeed => Modules.Count == 0 ? 0 : Modules.Max(m => MemoryParsing.SpeedFromPartNumber(m.PartNumber));
+    public bool IsDdr5 => Type.Equals("DDR5", StringComparison.OrdinalIgnoreCase) || Type.Equals("LPDDR5", StringComparison.OrdinalIgnoreCase);
+}
+
+public static class MemoryParsing
+{
+    private static readonly int[] KnownSpeeds =
+        { 3200, 3466, 3600, 3733, 3800, 4000, 4266, 4400, 4800, 5200, 5600, 6000, 6200, 6400, 6600, 6800, 7000, 7200, 7600, 8000, 8200, 8400 };
+
+    /// <summary>Best-effort rated speed from a module part number; 0 if none found.</summary>
+    public static int SpeedFromPartNumber(string? partNumber)
+    {
+        if (string.IsNullOrWhiteSpace(partNumber)) return 0;
+        int best = 0;
+        var s = partNumber.Trim();
+        for (int i = 0; i + 4 <= s.Length; i++)
+        {
+            if (!char.IsDigit(s[i])) continue;
+            if (i > 0 && char.IsDigit(s[i - 1])) continue;
+            int j = i;
+            while (j < s.Length && char.IsDigit(s[j])) j++;
+            if (j - i == 4 && int.TryParse(s.AsSpan(i, 4), out var v) && KnownSpeeds.Contains(v))
+                best = Math.Max(best, v);
+        }
+        return best;
+    }
+}
+
+public sealed class GpuInfo
+{
+    public string Name { get; set; } = "";
+    public GpuVendor Vendor { get; set; }
+    public string DriverVersion { get; set; } = "";
+    /// <summary>User-facing driver version, e.g. "621.01" for NVIDIA.</summary>
+    public string DriverDisplay { get; set; } = "";
+    public long VramMB { get; set; }
+}
+
+public sealed class OsInfo
+{
+    public string Name { get; set; } = "";
+    public int Build { get; set; }
+    public int Ubr { get; set; }
+    public string DisplayVersion { get; set; } = "";
+    public bool? HvciRunning { get; set; }
+    public bool? HvciConfigured { get; set; }
+    public bool? VbsRunning { get; set; }
+    public int? HagsMode { get; set; }
+    public string PowerPlanName { get; set; } = "";
+    public string PowerPlanGuid { get; set; } = "";
+    public bool? GameDvrEnabled { get; set; }
+    public bool? BackgroundRecording { get; set; }
+    /// <summary>NVIDIA "Shader Cache Size" raw value; null when unknown or not NVIDIA.</summary>
+    public uint? NvShaderCacheSize { get; set; }
+    public string NvShaderCacheText { get; set; } = "";
+    public int? Win32PrioritySeparation { get; set; }
+}
+
+public sealed class GameInfo
+{
+    public string Directory { get; set; } = "";
+    public string BuildId { get; set; } = "";
+    public string GameVersion { get; set; } = "";
+    public string UnityVersion { get; set; } = "";
+    public GraphicsApi? RegistryApi { get; set; }
+    public string LastLogApi { get; set; } = "";
+    public TuneConfig? CurrentConfig { get; set; }
+    public List<string> HarmfulKeysPresent { get; set; } = new();
+    /// <summary>Keys in boot.config that this game build does not read and that the tool removes when it writes the file.</summary>
+    public List<string> InertKeysPresent { get; set; } = new();
+    public List<string> OtherKeys { get; set; } = new();
+    public List<string> SupportedManagedKeys { get; set; } = new();
+}
+
+public sealed class SystemProfile
+{
+    public CpuInfo Cpu { get; set; } = new();
+    public RamInfo Ram { get; set; } = new();
+    public GpuInfo Gpu { get; set; } = new();
+    public OsInfo Os { get; set; } = new();
+    public GameInfo? Game { get; set; }
+    public List<string> Warnings { get; set; } = new();
+    public double DetectSeconds { get; set; }
+
+    public string OneLine()
+    {
+        string cpu = $"{Cpu.Name} ({Cpu.PhysicalCores}C/{Cpu.Threads}T" +
+                     (Cpu.IsHybrid ? $", {Cpu.PerformanceCores}P" : "") +
+                     (Cpu.L3Domains.Count > 1 ? $", {Cpu.L3Domains.Count} CCDs" : Cpu.Vendor == CpuVendor.Amd ? ", 1 CCD" : "") + ")";
+        string ram = Ram.Modules.Count > 0 ? $"{Ram.TotalMB / 1024} GB {Ram.Type}-{Ram.ConfiguredSpeed}" : "RAM unknown";
+        string gpu = Gpu.Name + (Gpu.DriverDisplay.Length > 0 ? $" (driver {Gpu.DriverDisplay})" : "");
+        string os = Os.Name.Length > 0 ? $"{Os.Name} {Os.Build}" : "";
+        return $"{cpu} | {gpu} | {ram} | {os}";
+    }
+}

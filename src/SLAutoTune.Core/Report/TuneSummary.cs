@@ -1,0 +1,369 @@
+using System.Globalization;
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Search;
+using SLAutoTune.Core.Stats;
+
+namespace SLAutoTune.Core.Report;
+
+/// <summary>One line of "what was tested": the step, what was tried, what came out, and the numbers behind it.</summary>
+public sealed record StepRow(string Step, string Tried, string Result, Tone Tone, string Details);
+
+/// <summary>One graphics API in an API comparison, ranked against the fastest.</summary>
+public sealed record ApiRank(
+    GraphicsApi Api,
+    TuneConfig Config,
+    bool IsBaseline,
+    bool IsPick,
+    bool Failed,
+    double? AvgFps,
+    double? Low1Fps,
+    double VsPickPct,
+    double VsPickLow1Pct,
+    string Verdict,
+    Tone Tone);
+
+/// <summary>The outcome of a two-config A/B comparison in plain numbers.</summary>
+public sealed record AbResult(
+    TuneConfig A,
+    TuneConfig B,
+    double? AvgA,
+    double? AvgB,
+    double? Low1A,
+    double? Low1B,
+    double AvgPct,
+    double Low1Pct,
+    double Low01Pct,
+    IReadOnlyList<RoundDelta> Rounds,
+    string Verdict,
+    Tone Tone,
+    string Sentence,
+    double? MarginAvgPct = null,
+    double? MarginLow1Pct = null);
+
+/// <summary>Turns a session into short, readable results (used by the console and by the reports).</summary>
+public static class TuneSummary
+{
+    private static readonly CultureInfo Ci = CultureInfo.InvariantCulture;
+
+    /// <summary>"tune", "bench" or "apitest" (older sessions have no kind: inferred from their comparisons).</summary>
+    public static string KindOf(TuneState s)
+    {
+        if (s.Kind.Length > 0) return s.Kind;
+        if (s.Comparisons.Any(c => c.Phase == "bench")) return "bench";
+        if (s.Comparisons.Any(c => c.Phase == "apitest")) return "apitest";
+        return "tune";
+    }
+
+    public static string Title(TuneState s) => KindOf(s) switch
+    {
+        "bench" => "A/B test",
+        "apitest" => "graphics API test",
+        _ => $"{s.Mode.ToString().ToLowerInvariant()} tune",
+    };
+
+    // ---- measurement noise ----------------------------------------------------------------------------
+
+    /// <summary>The session's run-to-run noise in words (null for older sessions or without a comparison).</summary>
+    public sealed record NoiseInfo(string Value, string Meaning, Tone Tone, double MinGainPct);
+
+    public static NoiseInfo? Noise(TuneState s)
+    {
+        if (s.NoiseAvgPct is not double a || s.NoiseSamples == 0) return null;
+        var est = new NoiseEstimate(a, s.NoiseLow1Pct ?? 0, s.NoiseSamples);
+        var o = new DecisionOptions { NoiseAvgPct = a, NoiseLow1Pct = s.NoiseLow1Pct, ConfirmMarginalWins = s.NoiseScaled };
+        double minGain = o.MinGainPct * o.AvgScale;
+        string value = string.Create(Ci, $"runs of the same settings varied by about {a:0.0}%") +
+                       (s.NoiseLow1Pct is double l ? string.Create(Ci, $" (1% lows {l:0.0}%)") : "");
+        string meaning = est.Level == "low"
+            ? string.Create(Ci, $"low: gains from about {minGain:0.0}% up are measured")
+            : !s.NoiseScaled
+                ? $"{est.Level}: --strict-spec-rule kept the fixed thresholds, so small gains may be noise"
+                : string.Create(Ci, $"{est.Level}: gains under about {minGain:0.0}% counted as noise") +
+                  (est.Level == "high" ? "; closing background programs makes the results more certain" : "");
+        return new NoiseInfo(value, meaning, est.Level == "low" ? Tone.Good : est.Level == "moderate" ? Tone.Neutral : Tone.Bad, minGain);
+    }
+
+    /// <summary>
+    /// What limited the frame rate in the measured runs (medians over every valid measured run): the game's main
+    /// thread or the GPU. Null when the load was not recorded on at least three runs.
+    /// </summary>
+    public static (string Text, Tone Tone)? Bottleneck(TuneState s)
+    {
+        var runs = s.Runs.Where(r => r.Valid && r.Counted && r.MainThreadCpuPct is > 0 && r.GpuBusyPct is > 0).ToList();
+        if (runs.Count < 3) return null;
+        double main = Median(runs.Select(r => r.MainThreadCpuPct!.Value));
+        double gpu = Median(runs.Select(r => r.GpuBusyPct!.Value));
+        string nums = string.Create(Ci, $"main thread {main:0}% busy, GPU {gpu:0}%");
+        if (gpu >= 92)
+            return ($"the GPU ({nums}): graphics settings and resolution matter more than these CPU-side settings", Tone.Info);
+        if (main >= 90)
+            return ($"the game's main CPU thread ({nums}): the CPU sets the frame rate, which is what these settings tune", Tone.Info);
+        return ($"neither clearly ({nums})", Tone.Info);
+    }
+
+    private static double Median(IEnumerable<double> values)
+    {
+        var v = values.OrderBy(x => x).ToList();
+        return v.Count % 2 == 1 ? v[v.Count / 2] : (v[v.Count / 2 - 1] + v[v.Count / 2]) / 2;
+    }
+
+    // ---- headline -----------------------------------------------------------------------------------
+
+    /// <summary>The one-sentence result of the session.</summary>
+    public static (string Text, Tone Tone) Headline(TuneState s)
+    {
+        string kind = KindOf(s);
+        if (kind == "bench")
+        {
+            var ab = Ab(s);
+            if (ab != null) return (ab.Sentence, ab.Tone);
+        }
+        else if (kind == "apitest")
+        {
+            var rec = s.Comparisons.LastOrDefault(c => c.Phase == "apitest");
+            if (rec != null) return ApiHeadline(s, rec);
+        }
+        else if (s.Final != null)
+        {
+            if (s.FinalVsStockPct is double vs)
+            {
+                string lows = s.FinalVsStockLow1Pct is double l ? $" and {Pct(l)} 1% lows" : "";
+                return ($"{Pct(vs)} average FPS{lows} vs Northwood's stock boot.config", vs >= 1.5 ? Tone.Good : Tone.Neutral);
+            }
+            if (s.Final.IsStock) return ("Northwood's stock config measured best on this PC: nothing to change", Tone.Neutral);
+            return ("the tuned config did not clearly beat Northwood's stock config; the rule-based config is kept", Tone.Neutral);
+        }
+        if (s.Aborted) return ($"stopped: {s.AbortReason}", Tone.Bad);
+        return ("not finished - resume with: slauto-tune tune --resume", Tone.Info);
+    }
+
+    // ---- what was tested (tunes) ---------------------------------------------------------------------
+
+    public static List<StepRow> Steps(TuneState s)
+    {
+        var rows = new List<StepRow>();
+        var api = s.Comparisons.LastOrDefault(c => c.Phase == "api");
+        if (api != null) rows.Add(ApiRow(s, api));
+        else if (s.PriorReasons.Count > 0)
+            rows.Add(new StepRow("Graphics API", "not compared", s.Prior.Api.DisplayName(),
+                Tone.Info, s.ApiChoice != ApiChoice.Auto ? "chosen at the start"
+                    : s.Mode == TuneMode.Full ? "the game's API when the tune started" : "picked when the tune started"));
+
+        AddSearchRow(rows, s, "Job workers", new[] { "workers", "workers-recheck" }, c => c.Workers.ToString(Ci), c => $"{c.Workers}");
+        AddSearchRow(rows, s, "Threading mode", new[] { "mode" }, ModeValue, c => $"mode {ModeValue(c)}", lows: true);
+        AddSearchRow(rows, s, "Graphics-jobs sync", new[] { "sync" }, c => c.JobsSync ?? "default", c => c.JobsSync ?? "default");
+        AddSearchRow(rows, s, "Background workers", new[] { "bg" }, c => c.BackgroundWorkers.ToString(Ci), c => $"{c.BackgroundWorkers}");
+        AddSearchRow(rows, s, "Worker spin wait", new[] { "spin" }, c => ConfigText.SpinWords(c.SpinTimeNs), c => ConfigText.SpinWords(c.SpinTimeNs));
+
+        foreach (var r in s.ExtraResults)
+            rows.Add(ExtraRow(r));
+        var check = s.Comparisons.LastOrDefault(c => c.Phase == "extras-check");
+        if (check != null && check.Candidates.Count > 0)
+        {
+            var d = check.Candidates[0].Decision;
+            bool kept = check.Winner != null && check.Winner.Hash == check.Baseline.Hash;
+            rows.Add(new StepRow("Fine-tuning together", "the adopted settings vs without",
+                kept ? "kept" : "dropped", kept ? Tone.Good : Tone.Neutral,
+                $"{Pct(d.MeanAvgPct)} avg, {Pct(d.MeanLow1Pct)} 1% lows together"));
+        }
+
+        var confirm = s.Comparisons.LastOrDefault(c => c.Phase == "confirm");
+        if (confirm != null)
+        {
+            var parts = new List<string>();
+            foreach (var c in confirm.Candidates)
+            {
+                string who = c.Config.IsStock ? "vs stock" : "vs rule-based";
+                parts.Add(c.FailReason != null ? $"{who}: failed" : $"{who} {Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows");
+            }
+            var stock = confirm.Candidates.FirstOrDefault(c => c.Config.IsStock);
+            bool beats = stock?.Decision.Verdict == Verdict.Win;
+            rows.Add(new StepRow("Final check", string.Join(", ", confirm.Candidates.Select(c => c.Config.IsStock ? "Northwood stock" : "rule-based config")),
+                beats ? "tuned config wins" : s.Final?.IsStock == true ? "stock kept" : "rule-based config kept",
+                beats ? Tone.Good : Tone.Neutral, string.Join("; ", parts)));
+        }
+        return rows;
+    }
+
+    private static StepRow ApiRow(TuneState s, ComparisonRecord rec)
+    {
+        var ranks = RankApis(s, rec);
+        var pick = ranks.First(r => r.IsPick);
+        var others = ranks.Where(r => !r.IsPick).Select(r => r.Failed ? $"{r.Api.DisplayName()} failed" : $"{r.Api.DisplayName()} {Pct(r.VsPickPct)}");
+        bool changed = !pick.IsBaseline;
+        bool fastest = changed || rec.Candidates.Where(c => c.FailReason == null).All(c => c.Decision.Verdict == Verdict.Loss);
+        return new StepRow("Graphics API", string.Join(", ", ranks.Select(r => r.Api.DisplayName())),
+            pick.Api.DisplayName() + (changed ? $" (fastest; instead of {rec.Baseline.Api.DisplayName()})" : fastest ? " (fastest)" : " (kept)"),
+            changed ? Tone.Good : Tone.Neutral,
+            others.Any() ? "others vs it: " + string.Join(", ", others) : "");
+    }
+
+    /// <summary>"6", or "2 with graphics jobs off" (mode 2 is tested that way).</summary>
+    private static string ModeValue(TuneConfig c)
+        => c.ThreadingMode.ToString(Ci) + (c.GfxJobs == 0 ? " with graphics jobs off" : "");
+
+    private static void AddSearchRow(List<StepRow> rows, TuneState s, string step, string[] phases,
+        Func<TuneConfig, string> value, Func<TuneConfig, string> label, bool lows = false)
+    {
+        var recs = s.Comparisons.Where(c => phases.Contains(c.Phase) && c.Candidates.Count > 0).ToList();
+        if (recs.Count == 0) return;
+        string start = value(recs[0].Baseline);
+        var final = recs[^1].Winner ?? recs[^1].Baseline;
+        string end = value(final);
+        var tried = recs.SelectMany(r => r.Candidates.Select(c => value(c.Config))).Distinct().ToList();
+        var details = new List<string>();
+        foreach (var r in recs)
+        {
+            foreach (var c in r.Candidates)
+            {
+                string d = c.FailReason != null ? "dropped (the game could not run it)"
+                    : lows ? $"{Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows"
+                    : Pct(c.Decision.MeanAvgPct);
+                details.Add($"{label(c.Config)} vs {value(r.Baseline)}: {d}");
+            }
+        }
+        bool changed = start != end;
+        rows.Add(new StepRow(step, string.Join(", ", tried), changed ? $"{end} (was {start})" : $"{end} (kept)",
+            changed ? Tone.Good : Tone.Neutral, string.Join("; ", details)));
+    }
+
+    private static StepRow ExtraRow(ExtraResult r)
+    {
+        string step = r.Title.Length == 0 ? r.Id : char.ToUpperInvariant(r.Title[0]) + r.Title[1..];
+        string tried = r.Candidates.Count == 0 ? "-" : string.Join(", ", r.Candidates.Select(c => ShortValue(c.Token)));
+        var nums = new List<string>();
+        foreach (var c in r.Candidates)
+        {
+            if (c.FailReason != null) { nums.Add("failed: " + c.FailReason); continue; }
+            if (c.ScreenAvgPct is double sa) nums.Add($"quick check {Pct(sa)} avg, {Pct(c.ScreenLow1Pct ?? 0)} 1% lows");
+            if (c.ConfirmAvgPct is double ca) nums.Add($"full comparison {Pct(ca)} avg, {Pct(c.ConfirmLow1Pct ?? 0)} 1% lows");
+        }
+        var (result, tone) = r.Outcome switch
+        {
+            ExtraOutcome.Adopted => ($"{ShortValue(r.AdoptedToken ?? "")} (new)", Tone.Good),
+            ExtraOutcome.Reverted => ("unchanged (dropped by the combined check)", Tone.Neutral),
+            ExtraOutcome.NoGain => ("unchanged (no gain)", Tone.Neutral),
+            ExtraOutcome.Slower => ("unchanged (slower)", Tone.Neutral),
+            ExtraOutcome.NotConfirmed => ("unchanged (not confirmed)", Tone.Neutral),
+            ExtraOutcome.Loss => ("unchanged (slower)", Tone.Neutral),
+            ExtraOutcome.Failed => ("unchanged (the game failed with it)", Tone.Bad),
+            ExtraOutcome.Skipped => ("not tested", Tone.Info),
+            _ => ("not run", Tone.Info),
+        };
+        string details = nums.Count > 0 ? string.Join("; ", nums) : r.Note;
+        return new StepRow(step, tried, result, tone, details);
+    }
+
+    /// <summary>The value a fine-tuning token sets, in a few words ("off", "flip forced").</summary>
+    public static string ShortValue(string token) => token switch
+    {
+        "nobatch" => "off",
+        "flip" => "flip forced",
+        "bitblt" => "BitBlt forced",
+        "present-default" => "left to the game",
+        _ => ConfigText.TokenWords(token),
+    };
+
+    // ---- graphics API comparisons ---------------------------------------------------------------------
+
+    /// <summary>Every API of an API comparison, fastest first, with its speed relative to the pick.</summary>
+    public static List<ApiRank> RankApis(TuneState s, ComparisonRecord rec)
+    {
+        var pick = rec.Winner ?? rec.Baseline;
+        var entries = new List<(TuneConfig Cfg, bool Base, double D, double DLow, CandidateResult? C)>
+        {
+            (rec.Baseline, true, 0, 0, null),
+        };
+        foreach (var c in rec.Candidates) entries.Add((c.Config, false, c.Decision.MeanAvgPct, c.Decision.MeanLow1Pct, c));
+        var pickEntry = entries.First(e => e.Cfg.Hash == pick.Hash);
+        var valid = rec.Candidates.Where(c => c.FailReason == null).ToList();
+        bool clearlyFastest = rec.Winner != null || (valid.Count > 0 && valid.All(c => c.Decision.Verdict == Verdict.Loss));
+        var list = new List<ApiRank>();
+        foreach (var e in entries)
+        {
+            bool failed = e.C?.FailReason != null;
+            double rel = ((1 + e.D / 100.0) / (1 + pickEntry.D / 100.0) - 1) * 100.0;
+            double relLow = ((1 + e.DLow / 100.0) / (1 + pickEntry.DLow / 100.0) - 1) * 100.0;
+            bool isPick = e.Cfg.Hash == pick.Hash;
+            string verdict;
+            Tone tone;
+            if (failed) { verdict = "failed"; tone = Tone.Bad; }
+            else if (isPick) { verdict = clearlyFastest ? "fastest" : "kept: nothing was clearly faster"; tone = clearlyFastest ? Tone.Good : Tone.Neutral; }
+            else if (e.Base || e.C!.Decision.Verdict == Verdict.Loss) { verdict = "slower"; tone = Tone.Bad; }
+            else if (e.C.Decision.Verdict == Verdict.Win) { verdict = $"also faster than {rec.Baseline.Api.DisplayName()}"; tone = Tone.Neutral; }
+            else { verdict = "no clear difference"; tone = Tone.Neutral; }
+            var (avg, low) = MeanFps(s, rec, e.Cfg);
+            list.Add(new ApiRank(e.Cfg.Api, e.Cfg, e.Base, isPick, failed, avg, low, failed ? 0 : rel, failed ? 0 : relLow, verdict, tone));
+        }
+        return list.OrderByDescending(r => r.IsPick).ThenBy(r => r.Failed).ThenByDescending(r => r.VsPickPct).ToList();
+    }
+
+    private static (string, Tone) ApiHeadline(TuneState s, ComparisonRecord rec)
+    {
+        if (rec.Winner != null)
+        {
+            var w = rec.Candidates.First(c => c.Config.Hash == rec.Winner.Hash);
+            return ($"{w.Config.Api.DisplayName()} is the fastest graphics API on this PC: {Pct(w.Decision.MeanAvgPct).TrimStart('+')} faster than {rec.Baseline.Api.DisplayName()} on average", Tone.Good);
+        }
+        var valid = rec.Candidates.Where(c => c.FailReason == null).ToList();
+        if (valid.Count > 0 && valid.All(c => c.Decision.Verdict == Verdict.Loss))
+            return ($"{rec.Baseline.Api.DisplayName()} is the fastest graphics API on this PC", Tone.Good);
+        return ($"no graphics API is clearly faster than {rec.Baseline.Api.DisplayName()} on this PC", Tone.Neutral);
+    }
+
+    // ---- A/B --------------------------------------------------------------------------------------------
+
+    /// <summary>The A/B result of a bench session (null if it has no finished comparison).</summary>
+    public static AbResult? Ab(TuneState s)
+    {
+        var rec = s.Comparisons.LastOrDefault(c => c.Phase == "bench");
+        if (rec == null || rec.Candidates.Count == 0) return null;
+        var c = rec.Candidates[0];
+        var (avgA, lowA) = MeanFps(s, rec, rec.Baseline);
+        var (avgB, lowB) = MeanFps(s, rec, c.Config);
+        var d = c.Decision;
+        string sentence;
+        string verdict;
+        Tone tone;
+        if (c.FailReason != null)
+        {
+            verdict = "FAILED"; tone = Tone.Bad;
+            sentence = "B failed: " + c.FailReason;
+        }
+        else
+        {
+            switch (d.Verdict)
+            {
+                case Verdict.Win:
+                    verdict = "B IS FASTER"; tone = Tone.Good;
+                    sentence = d.Reason.StartsWith("1% low", StringComparison.Ordinal)
+                        ? $"B is smoother than A: 1% lows {Pct(d.MeanLow1Pct)}, average {Pct(d.MeanAvgPct)}"
+                        : $"B is {Pct(d.MeanAvgPct).TrimStart('+')} faster than A on average (1% lows {Pct(d.MeanLow1Pct)})";
+                    break;
+                case Verdict.Loss:
+                    verdict = "B IS SLOWER"; tone = Tone.Bad;
+                    sentence = $"B is {Pct(-d.MeanAvgPct).TrimStart('+')} slower than A on average (1% lows {Pct(d.MeanLow1Pct)})";
+                    break;
+                default:
+                    verdict = "NO CLEAR DIFFERENCE"; tone = Tone.Neutral;
+                    sentence = $"no clear difference between A and B (B: {Pct(d.MeanAvgPct)} avg, {Pct(d.MeanLow1Pct)} 1% lows)";
+                    break;
+            }
+        }
+        return new AbResult(rec.Baseline, c.Config, avgA, avgB, lowA, lowB, d.MeanAvgPct, d.MeanLow1Pct, d.MeanLow01Pct, c.Rounds, verdict, tone, sentence,
+            c.MarginAvgPct, c.MarginLow1Pct);
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------------------
+
+    /// <summary>Mean avg FPS and 1% low of a config's valid runs in a comparison.</summary>
+    public static (double? Avg, double? Low1) MeanFps(TuneState s, ComparisonRecord rec, TuneConfig cfg)
+    {
+        var runs = rec.RunIndexes.Where(i => i >= 1 && i <= s.Runs.Count).Select(i => s.Runs[i - 1])
+                      .Where(r => r.Valid && r.Stats != null && r.ConfigHash == cfg.Hash).ToList();
+        if (runs.Count == 0) return (null, null);
+        return (runs.Average(r => r.Stats!.AvgFps), runs.Average(r => r.Stats!.Low1Fps));
+    }
+
+    public static string Pct(double v) => DecisionRule.Fmt(v);
+}

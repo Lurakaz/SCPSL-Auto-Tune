@@ -1,0 +1,127 @@
+using System.Globalization;
+using SLAutoTune.Core.Model;
+
+namespace SLAutoTune.Core.Config;
+
+/// <summary>
+/// Parses config specs for the bench command:
+/// "vulkan,w4,m6", "dx11,w2,m3,late", "dx12 w5 m6 sync=wait-for-present", "stock", "stock,vulkan", "current",
+/// "current,nobatch", "dx11 w2 m3 late flip", any "key=value" or "-key", or a path to a boot.config-style
+/// file (optionally "path@vulkan"). Values that are not given come from the rule-based prior for that API
+/// ("current": from the game's boot.config as it is).
+/// </summary>
+public static class ConfigSpec
+{
+    public static readonly string[] SyncValues = { "end-of-frame", "after-script-update", ManagedKeys.LateUpdateSync, "wait-for-present" };
+
+    public static TuneConfig Parse(string spec, SystemProfile profile, byte[]? currentBoot, GraphicsApi? currentApi,
+        IReadOnlySet<string>? supportedKeys = null)
+    {
+        var s = spec.Trim();
+        string? apiSuffix = null;
+        int at = s.LastIndexOf('@');
+        if (at > 0 && GraphicsApiExtensions.TryParse(s[(at + 1)..], out _))
+        {
+            apiSuffix = s[(at + 1)..];
+            s = s[..at];
+        }
+
+        GraphicsApi defaultApi = currentApi ?? GraphicsApi.DX11;   // not set: the game's default
+        if (apiSuffix != null && GraphicsApiExtensions.TryParse(apiSuffix, out var sa)) defaultApi = sa;
+
+        if (s.Length > 0 && File.Exists(s))
+            return Validate(TuneConfig.FromFile(BootConfigDocument.Parse(File.ReadAllBytes(s)), defaultApi), spec);
+
+        var tokens = s.Split(new[] { ',', ' ', ';', ':' }, StringSplitOptions.RemoveEmptyEntries)
+                      .Select(t => t.ToLowerInvariant()).ToList();
+        if (tokens.Count == 0) throw new FormatException("empty config spec");
+
+        bool stock = tokens.Remove("stock");
+        bool current = tokens.Remove("current");
+        if (stock && current) throw new FormatException("'stock' and 'current' cannot be combined");
+        GraphicsApi api = defaultApi;
+        foreach (var t in tokens.ToList())
+        {
+            if (GraphicsApiExtensions.TryParse(t, out var a)) { api = a; tokens.Remove(t); }
+        }
+
+        TuneConfig cfg;
+        if (stock) cfg = TuneConfig.Stock(api);
+        else if (current)
+        {
+            if (currentBoot == null) throw new FormatException("'current' needs the game's boot.config");
+            cfg = TuneConfig.Current(api, BootConfigDocument.Parse(currentBoot));
+        }
+        else cfg = PriorRules.For(api, profile, supportedKeys).Config;
+
+        var settings = new List<KeySetting>();
+        foreach (var t in tokens) settings.AddRange(Token(t, spec));
+        cfg = cfg.WithSettings(settings);
+        return Validate(cfg, spec);
+    }
+
+    private static TuneConfig Validate(TuneConfig cfg, string spec)
+    {
+        if (!cfg.IsCurrent && !cfg.IsStock)
+        {
+            if (cfg.Workers < 1 || cfg.Workers > 64) throw new FormatException("workers must be 1..64");
+            if (cfg.ThreadingMode < 0 || cfg.ThreadingMode > 6) throw new FormatException("gfx-threading-mode must be 0..6");
+        }
+        foreach (var x in cfg.ExtraSettings)
+        {
+            if (x.Value != null && BootKeys.IsBlocked(x.Key, out var why))
+                throw new FormatException($"'{x.Key}' is never written by this tool: {(why.Length > 0 ? char.ToLowerInvariant(why[0]) + why[1..] : why)}");
+            if (x.Key == ManagedKeys.GfxThreadingMode && x.Value != null && GfxThreadingModes.Parse(x.Value) == null)
+                throw new FormatException($"gfx-threading-mode '{x.Value}' is not 0..6 or legacy/native/split/off");
+        }
+        return cfg;
+    }
+
+    private static IEnumerable<KeySetting> Token(string t, string spec)
+    {
+        var ci = CultureInfo.InvariantCulture;
+        string Num(string prefix)
+        {
+            string n = t[prefix.Length..];
+            if (!long.TryParse(n, NumberStyles.Integer, ci, out var v)) throw new FormatException($"'{t}' needs a number in config spec '{spec}'");
+            return v.ToString(ci);
+        }
+        bool Digit(int i) => t.Length > i && char.IsDigit(t[i]);
+
+        if (t[0] == 'w' && Digit(1)) return One(ManagedKeys.JobWorkerCount, Num("w"));
+        if (t.StartsWith("workers=", StringComparison.Ordinal)) return One(ManagedKeys.JobWorkerCount, Num("workers="));
+        if (t[0] == 'm' && Digit(1)) return One(ManagedKeys.GfxThreadingMode, Num("m"));
+        if (t.StartsWith("mode=", StringComparison.Ordinal))
+        {
+            var v = t["mode=".Length..];
+            if (GfxThreadingModes.Parse(v) == null) throw new FormatException($"'{t}': gfx-threading-mode must be 0..6 or legacy/native/split/off");
+            return One(ManagedKeys.GfxThreadingMode, v);
+        }
+        if (t.StartsWith("bg", StringComparison.Ordinal) && Digit(2)) return One(ManagedKeys.BackgroundJobWorkerCount, Num("bg"));
+        if (t.StartsWith("spin", StringComparison.Ordinal) && Digit(4)) return One(ManagedKeys.JobSystemWaitSpinTimeNs, Num("spin"));
+        if (t is "late" or "late-update") return One(ManagedKeys.GfxJobsSync, ManagedKeys.LateUpdateSync);
+        if (t is "nosync" or "default-sync" or "sync=default") return One(ManagedKeys.GfxJobsSync, null);
+        if (t.StartsWith("sync=", StringComparison.Ordinal)) return One(ManagedKeys.GfxJobsSync, t["sync=".Length..]);
+        if (SyncValues.Contains(t)) return One(ManagedKeys.GfxJobsSync, t);
+        if (t == "nogfxjobs") return One(ManagedKeys.GfxEnableGfxJobs, "0");
+        if (t == "nobatch") return One(ManagedKeys.JobBatching, "0");
+        if (t.StartsWith("batch", StringComparison.Ordinal) && Digit(5)) return One(ManagedKeys.JobBatching, Num("batch"));
+        if (t.StartsWith("gfxjobs", StringComparison.Ordinal) && Digit(7)) return One(ManagedKeys.GfxEnableGfxJobs, Num("gfxjobs"));
+
+        if (ExtraTokens.TryDecode(t, out var extra)) return extra;
+
+        int eq = t.IndexOf('=');
+        if (eq > 0)
+        {
+            var key = t[..eq].Trim();
+            var value = t[(eq + 1)..].Trim();
+            if (!ExtraSet.IsValidKey(key)) throw new FormatException($"'{key}' is not a valid boot.config key");
+            if (!ExtraSet.IsValidValue(value)) throw new FormatException($"invalid value '{value}' for {key}");
+            return One(key, value);
+        }
+        throw new FormatException($"unknown token '{t}' in config spec '{spec}'. Examples: \"vulkan,w4,m6\", \"dx11,w2,m3,late,flip\", \"current,nobatch\"; " +
+                                  "any boot.config key=value or -key works too ('slauto-tune params --all' lists them).");
+    }
+
+    private static IEnumerable<KeySetting> One(string key, string? value) => new[] { new KeySetting(key, value) };
+}

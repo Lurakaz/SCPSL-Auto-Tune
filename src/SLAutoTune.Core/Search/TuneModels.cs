@@ -1,0 +1,329 @@
+using System.Text.Json.Serialization;
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Metrics;
+using SLAutoTune.Core.Model;
+using SLAutoTune.Core.Stats;
+
+namespace SLAutoTune.Core.Search;
+
+[JsonConverter(typeof(JsonStringEnumConverter<TuneMode>))]
+public enum TuneMode { Quick, Full }
+
+[JsonConverter(typeof(JsonStringEnumConverter<ApiChoice>))]
+public enum ApiChoice { Auto, Vulkan, DX11, DX12 }
+
+[JsonConverter(typeof(JsonStringEnumConverter<RunPurpose>))]
+public enum RunPurpose
+{
+    /// <summary>Unmeasured warm-up launch after a cold start; never counted.</summary>
+    Throwaway,
+    /// <summary>Measured benchmark run.</summary>
+    Measure,
+}
+
+public sealed record TuneOptions
+{
+    public TuneMode Mode { get; init; } = TuneMode.Quick;
+    /// <summary>
+    /// The API to tune. Auto: the full tune measures all three; a quick tune uses <see cref="CurrentApi"/>. The tool
+    /// never picks an API from the reference PC's results.
+    /// </summary>
+    public ApiChoice Api { get; init; } = ApiChoice.Auto;
+    /// <summary>The API the game uses now (null = not set: the game's default, DirectX 11). The full tune's API step uses it as the baseline, so a tie keeps it.</summary>
+    public GraphicsApi? CurrentApi { get; init; }
+    /// <summary>Pause before retrying a failed run, so a crashed game and its crash handler are gone.</summary>
+    public double RetryCooldownSeconds { get; init; } = 5;
+    public bool AssumeYes { get; init; }
+    public int Rounds { get; init; } = 2;
+    /// <summary>Managed keys present in this UnityPlayer.dll. Null = assume all.</summary>
+    public HashSet<string>? SupportedKeys { get; init; }
+    /// <summary>True when the NVIDIA shader cache is known to be warm for this driver and game build.</summary>
+    public bool ShaderCacheWarm { get; init; }
+    public bool SkipShaderWarmup { get; init; }
+    public DecisionOptions Decision { get; init; } = new();
+    /// <summary>Simulations only: use this noise instead of measuring it.</summary>
+    public NoiseEstimate? FixedNoise { get; init; }
+    /// <summary>Estimated seconds per run, used for the ETA before real durations exist.</summary>
+    public double EstimatedRunSeconds { get; init; } = 120;
+
+    /// <summary>Fine-tuning checks after the core search (job batching, DX11 flip model): all by default.</summary>
+    public ExtrasSelection Extras { get; init; } = ExtrasSelection.Default;
+    /// <summary>Key values of the file the session starts from, tool leftovers reverted (see ExtraLedger.BaseValues).</summary>
+    public IReadOnlyDictionary<string, string?>? BaseExtraValues { get; init; }
+    /// <summary>One-round screen: a candidate goes on to a full comparison if its average is at least this much better...</summary>
+    public double ScreenAvgPct { get; init; } = 0.5;
+    /// <summary>...or its 1% low is at least this much better with the average not worse than -1%.</summary>
+    public double ScreenLow1Pct { get; init; } = 3.0;
+}
+
+/// <summary>What the tuner asks the executor to do for one run.</summary>
+public sealed record RunRequest
+{
+    public int Index { get; init; }
+    public RunPurpose Purpose { get; init; }
+    public string Phase { get; init; } = "";
+    public string Role { get; init; } = "";
+    public int Attempt { get; init; } = 1;
+}
+
+/// <summary>Result of one launch of the game.</summary>
+public sealed class RunOutcome
+{
+    public bool Ok { get; set; }
+    public string? FailReason { get; set; }
+    /// <summary>A failure of the environment that stops the whole session (frame rate capped, files not writable...).</summary>
+    public bool Fatal { get; set; }
+    /// <summary>
+    /// The game did not run the requested config (another graphics API or threading mode): retrying will not change
+    /// that, but other configs can still be measured, so the tuner drops the candidate instead of stopping.
+    /// </summary>
+    public bool Rejected { get; set; }
+    /// <summary>
+    /// The frame rate was pinned (also <see cref="Fatal"/>). With the baseline it is VSync or a limiter and stops the
+    /// session; with a candidate (the baseline runs around it were not pinned) it is that setting, which is dropped.
+    /// </summary>
+    public bool Capped { get; set; }
+    public FrameStats? Stats { get; set; }
+    public double FocusPct { get; set; }
+    public DateTime StartUtc { get; set; }
+    public DateTime EndUtc { get; set; }
+    /// <summary>Middle of the measurement window (UTC).</summary>
+    public DateTime MeasureMidUtc { get; set; }
+    public string RunDir { get; set; } = "";
+    public double? GpuBusyPct { get; set; }
+    public double? MainThreadCpuPct { get; set; }
+    public double? ProcessCpuCores { get; set; }
+    public string CaptureSource { get; set; } = "";
+    public string VerifiedApi { get; set; } = "";
+    public string VerifiedThreadingMode { get; set; } = "";
+    public List<string> Notes { get; set; } = new();
+}
+
+public sealed class RunRecord
+{
+    public int Index { get; set; }
+    public string Phase { get; set; } = "";
+    public string ComparisonId { get; set; } = "";
+    public string Role { get; set; } = "";
+    public TuneConfig Config { get; set; } = new();
+    public string ConfigHash { get; set; } = "";
+    public bool Valid { get; set; }
+    public bool Counted { get; set; }
+    public string? FailReason { get; set; }
+    public int Attempt { get; set; }
+    public double TimeSec { get; set; }
+    public DateTime StartUtc { get; set; }
+    public DateTime EndUtc { get; set; }
+    public FrameStats? Stats { get; set; }
+    public double FocusPct { get; set; }
+    public double? GpuBusyPct { get; set; }
+    public double? MainThreadCpuPct { get; set; }
+    public double? ProcessCpuCores { get; set; }
+    public string CaptureSource { get; set; } = "";
+    public string RunDir { get; set; } = "";
+    public string ContinuityToken { get; set; } = "";
+}
+
+public sealed class CandidateResult
+{
+    public TuneConfig Config { get; set; } = new();
+    /// <summary>Per round: candidate vs the interpolated baseline.</summary>
+    public List<RoundDelta> Rounds { get; set; } = new();
+    public DecisionResult Decision { get; set; } = new(Verdict.Tie, "", 0, 0, 0);
+    /// <summary>
+    /// True in the confirm phase: <see cref="Decision"/> then answers "does the baseline (final) beat this
+    /// candidate", computed on inverted deltas.
+    /// </summary>
+    public bool DecisionIsInverted { get; set; }
+    /// <summary>Set when the game failed with this candidate (fine-tuning checks only); never adopted.</summary>
+    public string? FailReason { get; set; }
+    /// <summary>
+    /// 95% margin (plus or minus, percent) of the mean average-FPS and 1% low deltas, from the session's noise and the
+    /// runs this candidate was compared with (null in older sessions).
+    /// </summary>
+    public double? MarginAvgPct { get; set; }
+    public double? MarginLow1Pct { get; set; }
+}
+
+public sealed class ComparisonRecord
+{
+    public string Id { get; set; } = "";
+    public string Phase { get; set; } = "";
+    public string Title { get; set; } = "";
+    public TuneConfig Baseline { get; set; } = new();
+    public List<CandidateResult> Candidates { get; set; } = new();
+    public List<int> RunIndexes { get; set; } = new();
+    public TuneConfig? Winner { get; set; }
+    public string Summary { get; set; } = "";
+    public DateTime CompletedUtc { get; set; }
+    /// <summary>The session's per-run noise (percent) when this comparison was decided (null in older sessions).</summary>
+    public double? NoiseAvgPct { get; set; }
+    public double? NoiseLow1Pct { get; set; }
+}
+
+public sealed class TuneState
+{
+    public int Version { get; set; } = 1;
+    /// <summary>"tune", "bench" or "apitest" ("" in older sessions: see TuneSummary.KindOf).</summary>
+    public string Kind { get; set; } = "";
+    public string SessionId { get; set; } = "";
+    public string SessionDir { get; set; } = "";
+    public DateTime CreatedUtc { get; set; }
+    public DateTime TimeZeroUtc { get; set; }
+    public TuneMode Mode { get; set; }
+    public ApiChoice ApiChoice { get; set; }
+    /// <summary>The graphics API the game used when the tune started (null = not set, the game's default).</summary>
+    public GraphicsApi? GameApi { get; set; }
+    /// <summary>Run-to-run noise measured over the session (percent per run; null in older sessions or before any comparison).</summary>
+    public double? NoiseAvgPct { get; set; }
+    public double? NoiseLow1Pct { get; set; }
+    /// <summary>How many repeated-run observations <see cref="NoiseAvgPct"/> rests on (besides the assumed 1%).</summary>
+    public int NoiseSamples { get; set; }
+    /// <summary>The decisions scaled their thresholds with the noise (false with --strict-spec-rule).</summary>
+    public bool NoiseScaled { get; set; } = true;
+    public int Rounds { get; set; } = 2;
+    public SystemProfile Profile { get; set; } = new();
+    public TuneConfig Prior { get; set; } = new();
+    public List<string> PriorReasons { get; set; } = new();
+    public TuneConfig? Best { get; set; }
+    public string CurrentPhase { get; set; } = "";
+    public List<RunRecord> Runs { get; set; } = new();
+    public List<ComparisonRecord> Comparisons { get; set; } = new();
+    public bool ShaderWarmupDone { get; set; }
+    public bool Finished { get; set; }
+    public bool Aborted { get; set; }
+    public string? AbortReason { get; set; }
+    public TuneConfig? Final { get; set; }
+    public string FinalReason { get; set; } = "";
+    public double? FinalVsStockPct { get; set; }
+    public double? FinalVsStockLow1Pct { get; set; }
+    public double? FinalVsPriorPct { get; set; }
+    public bool Applied { get; set; }
+    public List<string> AppliedChanges { get; set; } = new();
+    public List<string> Notes { get; set; } = new();
+    /// <summary>Answers to interactive questions, replayed when a session is resumed.</summary>
+    public Dictionary<string, bool> Answers { get; set; } = new();
+    public string ToolVersion { get; set; } = "";
+    /// <summary>The benchmark scene the runs were measured in (<c>BenchScene.Version</c>; 0 in older sessions).</summary>
+    public int SceneVersion { get; set; }
+    /// <summary>
+    /// Fingerprint of the scene layout the plugin built for the session's first run (null in older sessions, or before the
+    /// first run): every later run, also after a resume, must have the same.
+    /// </summary>
+    public string? SceneFingerprint { get; set; }
+
+    /// <summary>Fine-tuning selection ("none", "default", "all" or check ids).</summary>
+    public string Extras { get; set; } = "none";
+    /// <summary>The best config before the fine-tuning checks.</summary>
+    public TuneConfig? BeforeExtras { get; set; }
+    public List<ExtraResult> ExtraResults { get; set; } = new();
+    /// <summary>Final (with the adopted fine-tuning settings) vs the config before them, from the combined check.</summary>
+    public double? ExtrasGainPct { get; set; }
+    public double? ExtrasGainLow1Pct { get; set; }
+    public string ExtrasSummary { get; set; } = "";
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<ExtraOutcome>))]
+public enum ExtraOutcome
+{
+    Pending,
+    /// <summary>Won its full comparison and is part of the final config.</summary>
+    Adopted,
+    /// <summary>Looked better in the screen, but the full comparison did not confirm it.</summary>
+    NotConfirmed,
+    /// <summary>No gain in the one-round screen.</summary>
+    NoGain,
+    /// <summary>Clearly slower in the screen (average -1.5% or worse).</summary>
+    Slower,
+    /// <summary>Lost its full comparison.</summary>
+    Loss,
+    /// <summary>The game could not run this setting: it failed twice, or ran something else instead.</summary>
+    Failed,
+    Skipped,
+    /// <summary>Won alone, but the combined check of all adopted settings did not hold up, so it was dropped.</summary>
+    Reverted,
+}
+
+/// <summary>What the fine-tuning step found for one check.</summary>
+public sealed class ExtraResult
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Keys { get; set; } = "";
+    public ExtraOutcome Outcome { get; set; }
+    public string Note { get; set; } = "";
+    public string? Evidence { get; set; }
+    public string? AdoptedToken { get; set; }
+    public List<ExtraCandidateResult> Candidates { get; set; } = new();
+}
+
+public sealed class ExtraCandidateResult
+{
+    public string Token { get; set; } = "";
+    public string Settings { get; set; } = "";
+    public string ConfigHash { get; set; } = "";
+    public double? ScreenAvgPct { get; set; }
+    public double? ScreenLow1Pct { get; set; }
+    public double? ScreenLow01Pct { get; set; }
+    public bool Promising { get; set; }
+    public Verdict? ConfirmVerdict { get; set; }
+    public double? ConfirmAvgPct { get; set; }
+    public double? ConfirmLow1Pct { get; set; }
+    public string? FailReason { get; set; }
+}
+
+public sealed record TuneResult(TuneConfig Final, string Reason, double? VsStockPct, double? VsPriorPct);
+
+public sealed class TuneAbortedException : Exception
+{
+    public TuneAbortedException(string message) : base(message) { }
+}
+
+public interface IRunExecutor
+{
+    Task<RunOutcome> RunAsync(TuneConfig config, RunRequest request, CancellationToken ct);
+
+    /// <summary>Plays the warm-up scenario once so the driver's shader cache holds every pipeline.</summary>
+    Task<bool> ShaderWarmupAsync(TuneConfig config, CancellationToken ct);
+}
+
+public sealed record RunProgress(
+    string Phase,
+    int IndexInBlock,
+    int BlockTotal,
+    TuneConfig Config,
+    string Role,
+    int Round,
+    int Rounds,
+    int Attempt,
+    TimeSpan? Eta)
+{
+    /// <summary>Measured runs finished in the whole session so far.</summary>
+    public int OverallDone { get; init; }
+    /// <summary>Estimated measured runs of the whole session (done + this block + later phases).</summary>
+    public int OverallTotal { get; init; }
+    /// <summary>The comparison's baseline (null for unmeasured launches).</summary>
+    public TuneConfig? Baseline { get; init; }
+}
+
+public interface ITunerUi
+{
+    /// <summary>A main step of the tune ("Job workers", "Threading mode"...).</summary>
+    void Phase(string title, string detail);
+    /// <summary>A smaller step inside a main step (shader warm-up, one fine-tuning check...).</summary>
+    void Section(string title, string detail);
+    /// <summary>A short note inside a step (why something is skipped, a reused run...).</summary>
+    void Note(string message);
+    /// <summary>The conclusion of a step that is not shown by a comparison result.</summary>
+    void Outcome(string message);
+    void Warn(string message);
+    /// <summary>A run starts. <see cref="RunProgress.Role"/> "warmup" marks an unmeasured warm-up launch.</summary>
+    void RunStarted(RunProgress progress);
+    void RunFinished(RunProgress progress, RunOutcome outcome, double? provisionalDeltaPct);
+    void ComparisonDone(ComparisonRecord comparison);
+}
+
+public interface ISessionStore
+{
+    void Save(TuneState state);
+}
