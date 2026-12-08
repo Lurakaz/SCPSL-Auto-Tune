@@ -69,7 +69,7 @@ Press **0** on any screen to go back. **Ctrl+C** stops a running task safely; yo
 | Vulkan stutters at first | Run option **4** (shader warm-up). |
 | DirectX 12 won | It can win benchmarks but feel worse in real matches. Play a few rounds before keeping it. |
 | "Waiting for the PC to settle" or runs "not counted" | Another program is using the CPU. Close browsers, launchers and downloads during the tune. |
-| A tune was interrupted | Option **R** continues it. After a game or driver update you need to start a new one. |
+| A tune was interrupted | Option **R** continues it. After a game, driver or SL Auto-Tune update you may need to start a new one (the tool tells you). |
 | Weird characters on screen | Use the Consolas or Cascadia font, or run with `--ascii`. |
 
 ## Command line
