@@ -70,7 +70,12 @@ public static class TuneSummary
     {
         if (s.NoiseAvgPct is not double a || s.NoiseSamples == 0) return null;
         var est = new NoiseEstimate(a, s.NoiseLow1Pct ?? 0, s.NoiseSamples);
-        var o = new DecisionOptions { NoiseAvgPct = a, NoiseLow1Pct = s.NoiseLow1Pct, ConfirmMarginalWins = s.NoiseScaled };
+        // A quiet PC lowers the thresholds once earlier comparisons have shown it (their noise is close to the session's).
+        var o = new DecisionOptions
+        {
+            NoiseAvgPct = a, NoiseLow1Pct = s.NoiseLow1Pct, ConfirmMarginalWins = s.NoiseScaled,
+            QuietAvgPct = s.Comparisons.Any(c => c.QuietAvgPct != null) ? a : null,
+        };
         double minGain = o.MinGainPct * o.AvgScale;
         string value = string.Create(Ci, $"runs of the same settings varied by about {a:0.0}%") +
                        (s.NoiseLow1Pct is double l ? string.Create(Ci, $" (1% lows {l:0.0}%)") : "");

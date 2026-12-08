@@ -138,7 +138,8 @@ public sealed record DecisionOptions
     /// <see cref="NoiseReferenceAvgPct"/> (1% lows: <see cref="NoiseReferenceLow1Pct"/>), and a noisy PC needs a
     /// correspondingly clearer difference. Simulated (Gaussian noise, the 4th comparison of a session): false winners
     /// 16% -> 7% at 2% noise and 22% -> 7% at 3%; quick tunes found the known best in 97% instead of 91% (2%) and 95%
-    /// instead of 85% (3%); at 1% noise or less nothing changes measurably.
+    /// instead of 85% (3%). Below the reference noise the average-FPS thresholds go down instead, from the earlier
+    /// comparisons only (see <see cref="QuietAvgPct"/> and <see cref="MinAvgScale"/>).
     /// </summary>
     public double? NoiseAvgPct { get; init; }
     public double? NoiseLow1Pct { get; init; }
@@ -148,8 +149,42 @@ public sealed record DecisionOptions
     /// <summary>How many observations the assumed 1% noise is worth in the session estimate.</summary>
     public double NoisePriorWeight { get; init; } = SessionNoise.PriorWeight;
 
-    /// <summary>How much the average-FPS thresholds are raised for this noise (1 = not at all).</summary>
-    public double AvgScale => ConfirmMarginalWins && NoiseAvgPct is double a && a > NoiseReferenceAvgPct ? a / NoiseReferenceAvgPct : 1.0;
+    /// <summary>
+    /// The session's per-run noise (average FPS, percent) measured on the comparisons BEFORE this one, or null when
+    /// they rest on too few observations. Only this lowers the thresholds (see <see cref="MinAvgScale"/>): the
+    /// comparison's own runs can only raise them, since a comparison that happens to look consistent must not lower the
+    /// bar it is judged by.
+    /// </summary>
+    public double? QuietAvgPct { get; init; }
+
+    /// <summary>
+    /// The lowest the average-FPS thresholds go on a PC whose runs vary less than <see cref="NoiseReferenceAvgPct"/>
+    /// (1 = never lowered). Scaling them with the measured noise keeps the false-winner rate at or below where it is at
+    /// the reference noise, so on a quiet PC smaller real differences are decided instead of kept as ties. Measured on
+    /// a real tune with its one disturbed run left out: 0.5% per run. Simulated at 0.5% noise (8th comparison of a
+    /// session): a real +1.25% gain found in 69% of comparisons instead of 20%, +1.5% in 87% instead of 41%, identical
+    /// configs a winner in 0.9% instead of 0.0%; quick tunes with two planted gains of +1.0% and +1.2% found each in
+    /// 47-62% instead of 8-14% and adopted no value without a gain. At 1% noise almost nothing changes (false winners
+    /// 2.5% -> 3.1%).
+    /// </summary>
+    public double MinAvgScale { get; init; } = 0.6;
+
+    /// <summary>
+    /// How much the average-FPS thresholds are scaled for this noise: above 1 on a noisy PC (from every run so far,
+    /// <see cref="NoiseAvgPct"/>), below 1 on a quiet one (from earlier comparisons only, <see cref="QuietAvgPct"/>,
+    /// and never below what this comparison's own runs show), else 1.
+    /// </summary>
+    public double AvgScale
+    {
+        get
+        {
+            if (!ConfirmMarginalWins || NoiseReferenceAvgPct <= 0) return 1.0;
+            if (NoiseAvgPct is double a && a > NoiseReferenceAvgPct) return a / NoiseReferenceAvgPct;
+            if (QuietAvgPct is not double q || q <= 0 || q >= NoiseReferenceAvgPct) return 1.0;
+            double sigma = Math.Max(q, NoiseAvgPct ?? 0);
+            return Math.Clamp(sigma / NoiseReferenceAvgPct, Math.Min(1.0, MinAvgScale), 1.0);
+        }
+    }
     /// <summary>How much the 1% low thresholds are raised for this noise (1 = not at all).</summary>
     public double LowScale => ConfirmMarginalWins && NoiseLow1Pct is double l && l > NoiseReferenceLow1Pct ? l / NoiseReferenceLow1Pct : 1.0;
 
@@ -179,13 +214,14 @@ public static class DecisionRule
         double meanLow01 = rounds.Average(r => r.DLow01Pct);
         int required = n <= 2 ? n : n - 1;
 
-        // The spec's thresholds, raised in proportion when this PC's runs vary more than ~1% (see DecisionOptions).
+        // The spec's thresholds, scaled in proportion when this PC's runs vary more than ~1% (or less: see DecisionOptions).
         double sa = o.AvgScale, sl = o.LowScale;
         double minGain = o.MinGainPct * sa, confirmAvg = o.ConfirmBelowPct * sa;
         double extraLow = o.ExtraRoundLowPct * sa, extraHigh = o.ExtraRoundHighPct * sa;
         double maxLowLoss = o.MaxLow1LossPct * sl, lowsWin = o.LowsWinPct * sl, confirmLow = o.LowsConfirmBelowPct * sl;
         double lowsAvgFloor = o.LowsWinAvgFloorPct * sa;
-        string noisy = sa > 1 ? string.Create(CultureInfo.InvariantCulture, $"; runs vary by about {o.NoiseAvgPct:0.0}% on this PC") : "";
+        string noisy = sa > 1 ? string.Create(CultureInfo.InvariantCulture, $"; runs vary by about {o.NoiseAvgPct:0.0}% on this PC")
+            : sa < 1 ? string.Create(CultureInfo.InvariantCulture, $"; runs vary only about {Math.Max(o.QuietAvgPct ?? 0, o.NoiseAvgPct ?? 0):0.0}% on this PC") : "";
         string noisyLow = sl > 1 ? string.Create(CultureInfo.InvariantCulture, $"; 1% lows vary by about {o.NoiseLow1Pct:0.0}% per run on this PC") : "";
 
         int faster = rounds.Count(r => r.DAvgPct > 0);

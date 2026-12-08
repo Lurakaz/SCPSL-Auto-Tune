@@ -6,6 +6,7 @@ using SLAutoTune.Core.Config;
 using SLAutoTune.Core.Metrics;
 using SLAutoTune.Core.Model;
 using SLAutoTune.Core.Search;
+using SLAutoTune.Core.Stats;
 using SLAutoTune.Core.Util;
 using SLAutoTune.Game;
 using SLAutoTune.Platform;
@@ -134,6 +135,7 @@ public sealed class BenchRunner : IRunExecutor
             cpu.Begin();
             gpu = new GpuBusySampler(client.Pid);
             gpu.Begin();
+            var background = BackgroundCpu.Take();
             if (capture.DxgiPresentsForTarget == 0)
             {
                 if (capture.EnableKernelFallback())
@@ -154,6 +156,11 @@ public sealed class BenchRunner : IRunExecutor
             o.FocusPct = focus.End();
             var cpuRes = cpu.End(client.MainThreadId);
             o.GpuBusyPct = gpu.End();
+            if (background != null && BackgroundCpu.Take() is { } backgroundEnd && BackgroundCpu.Between(background, backgroundEnd, Ours) is { } other)
+            {
+                o.BackgroundCores = Math.Round(other.Cores, 2);
+                o.BackgroundTop = other.TopText;
+            }
             o.MainThreadCpuPct = cpuRes.MainThreadPct;
             o.ProcessCpuCores = cpuRes.ProcessCores;
             if (BenchScene.EndProblem(me, _c.Scenario.Bots) is string gone) return Fail(o, gone);
@@ -173,6 +180,7 @@ public sealed class BenchRunner : IRunExecutor
             var ft = FrameMath.FrameTimesInWindow(presents, start, end);
             var stats = FrameStats.Compute(ft);
             o.Stats = stats;
+            o.FramesPerSecond = Disturbance.FramesPerSecond(presents, start, end);
             o.MeasureMidUtc = (ms.Utc ?? DateTime.UtcNow).AddSeconds((end - start) / 2);
             File.WriteAllText(Path.Combine(runDir, "frames.csv"), FrameMath.ToCsv(presents, start, end));
 
@@ -238,6 +246,100 @@ public sealed class BenchRunner : IRunExecutor
             }
             catch { }
         }
+    }
+
+    // ---- a quiet PC before each run --------------------------------------------------------------------
+
+    /// <summary>Other programs may use this many CPU cores before a run starts (raised if the PC never gets quieter).</summary>
+    public const double QuietLimitCores = 0.75;
+    public static readonly TimeSpan QuietMaxWait = TimeSpan.FromMinutes(2);
+    public static readonly TimeSpan CrashReportMaxWait = TimeSpan.FromMinutes(3);
+    private double _quietLimit = QuietLimitCores;
+
+    private static readonly Func<int, string, bool> Ours = BackgroundCpu.Benchmark(Environment.ProcessId);
+
+    /// <summary>
+    /// Before a launch: waits while Windows writes a crash report (after a crashed run), then while other programs use
+    /// more than <see cref="QuietLimitCores"/> CPU cores (a scan, an update, a download), each for a limited time. A
+    /// run started on a busy PC measures that PC, not the settings. If the PC stays busy, that becomes its normal for
+    /// the rest of the session, so the tune does not wait before every run.
+    /// </summary>
+    public async Task WaitForQuietPcAsync(CancellationToken ct)
+    {
+        try
+        {
+            await WaitQuietAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Waiting is a courtesy to the measurement: it never stops a tune.
+            _c.Ui.Detail("quiet-PC check skipped: " + ex.Message);
+        }
+    }
+
+    private async Task WaitQuietAsync(CancellationToken ct)
+    {
+        // Each wait is its own status line (also when the output is redirected, where a line is only written on a new key).
+        string key = "wait-" + (++_waits).ToString(CultureInfo.InvariantCulture);
+        var sw = Stopwatch.StartNew();
+        bool waited = false;
+        while (CrashReporters() is { Count: > 0 } reporters && sw.Elapsed < CrashReportMaxWait)
+        {
+            _c.Ui.Status($"Waiting for Windows to finish a crash report before the next run  {(int)sw.Elapsed.TotalMinutes}:{sw.Elapsed.Seconds:00}", key + "-crash");
+            waited = true;
+            await Task.Delay(2000, ct);
+        }
+        if (waited && CrashReporters() is { Count: > 0 } still)
+        {
+            // Probably a crash dialog waiting for a click: never wait for these again.
+            foreach (var pid in still) _ignoredReporters.Add(pid);
+            _c.Ui.Warn("Windows' crash reporting (WerFault) is still open, perhaps a crash dialog; continuing.");
+        }
+
+        var usage = await MeasureBackgroundAsync(TimeSpan.FromSeconds(1.5), ct);
+        if (usage == null || usage.Cores <= _quietLimit) return;
+        double lowest = usage.Cores;
+        sw.Restart();
+        while (usage != null && usage.Cores > _quietLimit && sw.Elapsed < QuietMaxWait)
+        {
+            string who = usage.TopText.Length > 0 ? $" ({usage.TopText})" : "";
+            _c.Ui.Status(string.Create(CultureInfo.InvariantCulture,
+                $"Waiting for the PC to settle before the next run: other programs use {usage.Cores:0.0} CPU cores{who}  {(int)sw.Elapsed.TotalMinutes}:{sw.Elapsed.Seconds:00}"), key + "-cpu");
+            usage = await MeasureBackgroundAsync(TimeSpan.FromSeconds(3), ct);
+            if (usage != null) lowest = Math.Min(lowest, usage.Cores);
+        }
+        if (usage != null && usage.Cores > _quietLimit)
+        {
+            _quietLimit = Math.Max(_quietLimit, lowest + 0.5);
+            string who = usage.TopText.Length > 0 ? $" ({usage.TopText})" : "";
+            _c.Ui.Warn(string.Create(CultureInfo.InvariantCulture,
+                $"Other programs kept using about {lowest:0.0} CPU cores{who}, so the runs go on with that. Closing them makes the results steadier."));
+        }
+    }
+
+    private readonly HashSet<int> _ignoredReporters = new();
+    private int _waits;
+
+    private static async Task<BackgroundCpu.Usage?> MeasureBackgroundAsync(TimeSpan span, CancellationToken ct)
+    {
+        var a = BackgroundCpu.Take();
+        if (a == null) return null;
+        await Task.Delay(span, ct);
+        var b = BackgroundCpu.Take();
+        return b == null ? null : BackgroundCpu.Between(a, b, Ours);
+    }
+
+    /// <summary>Process ids of Windows' crash reporting at work (WerFault), except ones already waited out.</summary>
+    private List<int> CrashReporters()
+    {
+        var pids = new List<int>();
+        foreach (var name in new[] { "WerFault", "WerFaultSecure" })
+            foreach (var p in Process.GetProcessesByName(name))
+            {
+                if (!_ignoredReporters.Contains(p.Id)) pids.Add(p.Id);
+                p.Dispose();
+            }
+        return pids;
     }
 
     /// <summary>Null while the PC is in the power state the session started in (mains or battery, battery saver).</summary>

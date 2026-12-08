@@ -700,7 +700,14 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             if (replace) Out.Write("\r");
             int pad = replace ? _inlineLen : 0;
             var spans = new List<Span>();
-            if (!o.Ok)
+            if (!o.Ok && o.Disturbed && o.Stats != null)
+            {
+                // Measured fine, but slowed down by something outside the game: shown, not counted.
+                var (dm, dr) = RunParts(G.Hollow, p);
+                spans.Add(S(dm + dr, Neutral));
+                spans.Add(S(string.Create(Ci, $"  {o.Stats.AvgFps,6:0.0} FPS  not counted"), Neutral));
+            }
+            else if (!o.Ok)
             {
                 var (fm, fr) = RunParts(G.Fail, p);
                 spans.Add(S(fm + fr, Bad));

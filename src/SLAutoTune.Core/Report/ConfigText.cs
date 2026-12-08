@@ -222,7 +222,7 @@ public static class ConfigText
         }
         if (n == 0) return "no valid rounds";
         // The thresholds the decision used: the fixed ones, scaled by the noise it was decided with (when the session recorded it).
-        var o = new DecisionOptions { NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct };
+        var o = new DecisionOptions { NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct, QuietAvgPct = rec.QuietAvgPct };
         double minGain = o.MinGainPct * o.AvgScale, maxLowLoss = o.MaxLow1LossPct * o.LowScale, lowsWin = o.LowsWinPct * o.LowScale;
         string Of(int k) => k == n ? (n == 2 ? "both rounds" : $"all {n} rounds") : $"{k} of {n} rounds";
         bool lowsRule = d.Reason.StartsWith("1% low", StringComparison.Ordinal);

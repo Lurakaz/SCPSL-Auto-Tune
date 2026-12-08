@@ -36,7 +36,8 @@ public static class ParamsCommand
         }, new[] { false, false, false, false, false });
         ui.Wrapped("    ", "A new value is kept only if it is clearly faster (at least 1.5% on average and faster in both rounds) or clearly " +
                            "smoother (1% lows at least 4% better); close calls get a third round. On a PC whose runs vary by more than " +
-                           "about 1% these thresholds grow in proportion, so noise is not mistaken for a gain. The final check keeps a " +
+                           "about 1% these thresholds grow in proportion, so noise is not mistaken for a gain; on a quieter PC they " +
+                           "shrink (to as little as +0.9%), so smaller real gains count. The final check keeps a " +
                            "safer config if the result does not beat Northwood's stock config.", Dim);
         ui.Wrapped("    ", "Threading mode 2 (render thread) only runs with graphics jobs off: with gfx-enable-gfx-jobs=1 Unity runs it as " +
                            "mode 3. The full tune therefore tests 2 with graphics jobs off.", Dim);

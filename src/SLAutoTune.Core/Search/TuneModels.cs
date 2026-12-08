@@ -97,6 +97,25 @@ public sealed class RunOutcome
     public string VerifiedApi { get; set; } = "";
     public string VerifiedThreadingMode { get; set; } = "";
     public List<string> Notes { get; set; } = new();
+    /// <summary>Frames in each second of the measurement (the run's course, see <see cref="Disturbance"/>).</summary>
+    public int[]? FramesPerSecond { get; set; }
+    /// <summary>
+    /// CPU time other programs used during the measurement, in cores (everything except the game, the benchmark server
+    /// and this tool; Windows' own work for the game, such as composing its frames, is part of it). Null if unknown.
+    /// </summary>
+    public double? BackgroundCores { get; set; }
+    /// <summary>The programs that used the most of <see cref="BackgroundCores"/> ("MsMpEng 1.1, chrome 0.3").</summary>
+    public string? BackgroundTop { get; set; }
+    /// <summary>
+    /// How much of the disturbance limits the run's worst stretch used, before the session's own calibration (set by the
+    /// tuner when the run could be compared; see <see cref="Disturbance.Calibration"/>).
+    /// </summary>
+    public double? CourseRatio { get; set; }
+    /// <summary>
+    /// The run measured fine but something outside the game slowed it down (set by the tuner): not counted, measured
+    /// again. <see cref="FailReason"/> says what.
+    /// </summary>
+    public bool Disturbed { get; set; }
 }
 
 public sealed class RunRecord
@@ -122,6 +141,14 @@ public sealed class RunRecord
     public string CaptureSource { get; set; } = "";
     public string RunDir { get; set; } = "";
     public string ContinuityToken { get; set; } = "";
+    /// <summary>Frames in each second of the measurement (null in older sessions).</summary>
+    public int[]? FramesPerSecond { get; set; }
+    /// <summary>CPU cores other programs used during the measurement (null in older sessions or when unknown).</summary>
+    public double? BackgroundCores { get; set; }
+    /// <summary>Measured, but slowed down by something outside the game, so not counted (see <see cref="RunOutcome.Disturbed"/>).</summary>
+    public bool Disturbed { get; set; }
+    /// <summary>See <see cref="RunOutcome.CourseRatio"/> (null when the run could not be compared, and in older sessions).</summary>
+    public double? CourseRatio { get; set; }
 }
 
 public sealed class CandidateResult
@@ -159,6 +186,11 @@ public sealed class ComparisonRecord
     /// <summary>The session's per-run noise (percent) when this comparison was decided (null in older sessions).</summary>
     public double? NoiseAvgPct { get; set; }
     public double? NoiseLow1Pct { get; set; }
+    /// <summary>
+    /// The noise of the comparisons before this one when it lowered the thresholds (a quiet PC, see
+    /// <see cref="DecisionOptions.QuietAvgPct"/>); null when they were not lowered, and in older sessions.
+    /// </summary>
+    public double? QuietAvgPct { get; set; }
 }
 
 public sealed class TuneState
@@ -285,6 +317,12 @@ public interface IRunExecutor
 
     /// <summary>Plays the warm-up scenario once so the driver's shader cache holds every pipeline.</summary>
     Task<bool> ShaderWarmupAsync(TuneConfig config, CancellationToken ct);
+
+    /// <summary>
+    /// Called before every launch, before the run is announced: waits (a limited time) while other programs keep the PC
+    /// busy, such as Windows writing a crash report after a crashed run. Nothing to wait for by default.
+    /// </summary>
+    Task WaitForQuietPcAsync(CancellationToken ct) => Task.CompletedTask;
 }
 
 public sealed record RunProgress(

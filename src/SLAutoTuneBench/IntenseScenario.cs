@@ -24,8 +24,8 @@ namespace SLAutoTuneBench
     /// alternating, so no body lands on another), 6 hold the other station. A frag goes off every 5 s and right after
     /// it the period's 7 items drop and 3 walkers die; every item is frozen in place 3 s after the frag and every body
     /// 4 s after it, so the next frag can never move an item or a body (the game skips frozen ones). Doors, flashbangs,
-    /// lights, CASSIE, teslas, elevators and the warhead alarm add load. The map's own random loot is removed and kept
-    /// out; dropped items are capped at 40 and bodies at 16.
+    /// lights, CASSIE (without the game's random glitches), teslas, elevators and the warhead alarm add load. The map's
+    /// own random loot is removed and kept out; dropped items are capped at 40 and bodies at 16.
     /// </para>
     /// <para>
     /// What the game would roll per round is fixed before "ready": every door is closed (the game can open doors at
@@ -389,7 +389,7 @@ namespace SLAutoTuneBench
                 Status.Write("scene-spots", $"{l.Label} {l.Canonical}");
                 if (l.Shift > 0) Status.Write("warn", string.Format(CultureInfo.InvariantCulture, "{0} station moved {1:0.00} m to the nearest open floor", l.Label, l.Shift));
             }
-            Status.Write("scene", $"v=2 hcz={_hczName} holiday={_holiday} {_hczL.Counts()} {_surfL.Counts()} fp={_fingerprint}");
+            Status.Write("scene", $"v=3 hcz={_hczName} holiday={_holiday} {_hczL.Counts()} {_surfL.Counts()} fp={_fingerprint}");
             if (_sceneProblem != null) Status.Write("scene-error", _sceneProblem);
         }
 
@@ -506,7 +506,8 @@ namespace SLAutoTuneBench
             if (_flash.Due(t)) Flash();
             if (_lights.Due(t)) ZoneBlackout();
             if (_flicker.Due(t)) RoomFlicker();
-            if (_cassie.Due(t)) Safe.Run("cassie", () => Announcer.Message("pitch_1 attention all personnel", "", true, 0f, 1f));
+            // Glitch scale 0: with any other value the game adds random glitches and stutters to every announcement.
+            if (_cassie.Due(t)) Safe.Run("cassie", () => Announcer.Message("pitch_1 attention all personnel", "", true, 0f, 0f));
             if (_tesla.Due(t)) Safe.Run("tesla", () => { foreach (var x in Tesla.List.ToList()) x.Trigger(); });
             if (_elevators.Due(t)) Safe.Run("elevators", () => { foreach (var e in Elevator.List.ToList()) if (e.IsReady) e.SendToNextFloor(); });
             if (_guard.Due(t)) MapGuard.ClearLoot(IsOurs);

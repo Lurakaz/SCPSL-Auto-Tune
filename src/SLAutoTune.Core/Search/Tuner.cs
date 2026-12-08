@@ -836,7 +836,11 @@ public sealed class Tuner
         bool scaled = _o.Decision.ConfirmMarginalWins;
         rec.NoiseAvgPct = scaled ? noise.AvgPct : null;
         rec.NoiseLow1Pct = scaled ? noise.Low1Pct : null;
-        var options = _o.Decision with { NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct };
+        // Lower thresholds on a quiet PC only from the comparisons before this one (see DecisionOptions.QuietAvgPct).
+        var earlier = _o.FixedNoise ?? MeasureNoiseBefore(_s, rec, _o.Decision.NoisePriorWeight);
+        double? quiet = scaled && (_o.FixedNoise != null || earlier.Samples >= MinQuietSamples) ? earlier.AvgPct : null;
+        var options = _o.Decision with { NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct, QuietAvgPct = quiet };
+        rec.QuietAvgPct = options.AvgScale < 1 ? quiet : null;
         double ma = SessionNoise.Margin95(deltas, basePts, noise.AvgPct), ml = SessionNoise.Margin95(deltas, basePts, noise.Low1Pct);
         return new CandidateResult
         {
@@ -862,6 +866,18 @@ public sealed class Tuner
         var obs = new List<SessionNoise.Observation>();
         foreach (var rec in s.Comparisons.Where(c => !ReferenceEquals(c, current)).Append(current))
             if (rec != null) obs.AddRange(NoiseObservations(s, rec));
+        return SessionNoise.Estimate(obs, priorWeight);
+    }
+
+    /// <summary>Observations the earlier comparisons must give before a quiet PC lowers the thresholds.</summary>
+    public const int MinQuietSamples = 6;
+
+    /// <summary>The noise of the comparisons finished before <paramref name="current"/> (without its runs).</summary>
+    public static NoiseEstimate MeasureNoiseBefore(TuneState s, ComparisonRecord current, double priorWeight = SessionNoise.PriorWeight)
+    {
+        var obs = new List<SessionNoise.Observation>();
+        foreach (var rec in s.Comparisons.Where(c => !ReferenceEquals(c, current)))
+            obs.AddRange(NoiseObservations(s, rec));
         return SessionNoise.Estimate(obs, priorWeight);
     }
 
@@ -915,6 +931,7 @@ public sealed class Tuner
             string? why = null;
             for (int attempt = 1; attempt <= MaxAttempts; attempt++)
             {
+                await _exec.WaitForQuietPcAsync(ct);
                 var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Throwaway, Phase = "warmup", Role = "throwaway", Attempt = attempt };
                 int done = _s.Runs.Count(r => r.Counted);
                 var progress = new RunProgress("warmup", 0, 0, cfg, "warmup", 0, 0, attempt, Eta())
@@ -953,9 +970,17 @@ public sealed class Tuner
     private string _lastDropWhy = "";
 
     /// <summary>
+    /// How many times one run is measured again because something outside the game slowed it down (see
+    /// <see cref="DisturbedWhy"/>). The next one is counted, with a note: the PC stays busy, and the tune must go on.
+    /// </summary>
+    public const int MaxDisturbedRepeats = 2;
+
+    /// <summary>
     /// One counted run. A failed run is retried after a short pause: a candidate the comparison may drop gets two
     /// tries, everything else three. A candidate the game does not run as requested, or that pins the frame rate, is
     /// dropped at once; a failure of the environment (capped frame rate with the baseline, files) stops the tune.
+    /// A run that measured fine but was slowed down by something outside the game is not counted and is measured again
+    /// (at most <see cref="MaxDisturbedRepeats"/> times); that uses none of the tries, since the settings did nothing wrong.
     /// </summary>
     private async Task<RunRecord?> RunCountedAsync(TuneConfig config, string phase, string comparisonId, string role, int round,
         ComparisonRecord rec, CancellationToken ct, bool tolerateFailure = false, int? rounds = null)
@@ -963,12 +988,16 @@ public sealed class Tuner
         string? lastReason = null;
         bool droppable = tolerateFailure && role == "candidate";
         int maxAttempts = droppable ? 2 : MaxAttempts;
+        int repeats = 0;
+        DisturbanceFinding? lastDip = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Measure, Phase = phase, Role = role, Attempt = attempt };
+            await _exec.WaitForQuietPcAsync(ct);
+            int tries = attempt + repeats;
+            var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Measure, Phase = phase, Role = role, Attempt = tries };
             int done = _s.Runs.Count(r => r.Counted);
-            var progress = new RunProgress(phase, _blockIndex + 1, _blockTotal, config, role, round, rounds ?? _o.Rounds, attempt, Eta())
+            var progress = new RunProgress(phase, _blockIndex + 1, _blockTotal, config, role, round, rounds ?? _o.Rounds, tries, Eta())
             {
                 OverallDone = done,
                 OverallTotal = done + Math.Max(1, _blockTotal - _blockIndex) + _futureRunsEstimate,
@@ -976,6 +1005,22 @@ public sealed class Tuner
             };
             _ui.RunStarted(progress);
             var outcome = await _exec.RunAsync(config, req, ct);
+            if (outcome.Ok && outcome.Stats != null)
+            {
+                var (why, dip) = DisturbedWhy(config, outcome, lastDip);
+                if (why != null && repeats < MaxDisturbedRepeats)
+                {
+                    outcome.Ok = false;
+                    outcome.Disturbed = true;
+                    outcome.FailReason = why;
+                    lastDip = dip;
+                }
+                else if (why != null)
+                {
+                    outcome.Notes.Add($"counted although {why}: the {Ordinal(repeats + 1)} run of these settings in a row that was " +
+                                      "slowed down, so the PC stays busy. Close other programs if this keeps happening");
+                }
+            }
             var record = AddRecord(config, req, outcome, counted: outcome.Ok, comparisonId);
             double? provisional = null;
             if (outcome.Ok && role == "candidate")
@@ -990,6 +1035,14 @@ public sealed class Tuner
                 rec.RunIndexes.Add(record.Index);
                 _blockIndex++;
                 return record;
+            }
+            if (outcome.Disturbed)
+            {
+                repeats++;
+                attempt--;   // measured again without using up a try
+                _ui.Warn($"Run not counted: {outcome.FailReason}. Measuring it again.");
+                await CooldownAsync(ct);
+                continue;
             }
             lastReason = outcome.FailReason;
             // A pinned frame rate with a candidate only (the baseline run before it was not pinned) comes from that
@@ -1049,12 +1102,88 @@ public sealed class Tuner
             CaptureSource = o.CaptureSource,
             RunDir = o.RunDir,
             ContinuityToken = _continuity,
+            FramesPerSecond = o.FramesPerSecond,
+            BackgroundCores = o.BackgroundCores is double bg ? Math.Round(bg, 2) : null,
+            Disturbed = o.Disturbed,
+            CourseRatio = o.CourseRatio is double cr ? Math.Round(cr, 3) : null,
         };
         if (req.Purpose == RunPurpose.Throwaway) r.Valid = false;
         _s.Runs.Add(r);
         Save();
         return r;
     }
+
+    // ---- disturbed runs ----------------------------------------------------------------------------
+
+    /// <summary>Other programs may use this much more CPU than in the runs just before (cores; at least 6% of the CPU's threads).</summary>
+    public const double BackgroundStepCores = 0.75;
+
+    /// <summary>
+    /// Why a run that measured fine says nothing about its settings, or null. Two independent signs:
+    /// <list type="bullet">
+    /// <item>its frame rate fell clearly below the usual course of the same settings' earlier runs for a while (see
+    /// <see cref="Disturbance"/>), unless the previous try of this run (<paramref name="previousDip"/>) dipped at the same
+    /// moment: a dip that comes back at the same moment comes with the settings, not from the PC;</item>
+    /// <item>other programs used clearly more CPU during its measurement than during the last runs with the same graphics
+    /// API (a scan, an update, Windows' crash reporting...). A load that stays is the PC's new normal after two runs.</item>
+    /// </list>
+    /// </summary>
+    private (string? Why, DisturbanceFinding? Dip) DisturbedWhy(TuneConfig config, RunOutcome o, DisturbanceFinding? previousDip)
+    {
+        string top = string.IsNullOrWhiteSpace(o.BackgroundTop) ? "" : $" (busiest: {o.BackgroundTop})";
+        // The course of these settings' earlier runs; for new settings, of other settings with the same graphics API.
+        var counted = _s.Runs.Where(r => r.Valid && r.Counted && r.FramesPerSecond is { Length: > 0 }).ToList();
+        var same = counted.Where(r => r.ConfigHash == config.Hash).TakeLast(Disturbance.MaxReferences).Select(r => (IReadOnlyList<int>)r.FramesPerSecond!).ToList();
+        var other = counted.Where(r => r.ConfigHash != config.Hash && r.Config.Api == config.Api).TakeLast(Disturbance.MaxReferences)
+                           .Select(r => (IReadOnlyList<int>)r.FramesPerSecond!).ToList();
+        // A PC whose frame rate wobbles more than the reference PC's gets wider limits (from its own counted runs).
+        double calibration = Disturbance.Calibration(counted.Where(r => r.CourseRatio is double).Select(r => r.CourseRatio!.Value));
+        bool own = same.Count > 0;
+        double factor = own ? 1.0 : Disturbance.OtherSettingsFactor;
+        var assessed = own ? Disturbance.Assess(o.FramesPerSecond, same, factor)
+            : other.Count > 0 ? Disturbance.Assess(o.FramesPerSecond, other, factor)
+            : null;
+        o.CourseRatio = assessed?.Ratio;
+        var dip = assessed is { } a && a.Ratio > calibration ? a.Worst with { OtherSettings = !own } : null;
+        if (dip != null)
+        {
+            if (previousDip != null && dip.SameMomentAs(previousDip))
+            {
+                o.Notes.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"the frame rate dipped {dip.DeficitPct:0}% at {dip.StartSec}-{dip.EndSec} s, at the same moment as in the previous try of " +
+                    $"these settings: the dip comes with them, so the run is counted"));
+                return (null, dip);
+            }
+            string with = (dip.References == 1 ? "the earlier run" : $"{dip.References} earlier runs") +
+                          (dip.OtherSettings ? " of other settings with this graphics API" : " of these settings");
+            return (string.Create(CultureInfo.InvariantCulture,
+                $"something slowed it down: the frame rate was {dip.DeficitPct:0}% below its usual course for {dip.LengthSec} s " +
+                $"({dip.StartSec}-{dip.EndSec} s into the measurement, compared with {with}){top}"), dip);
+        }
+        if (o.BackgroundCores is double bg)
+        {
+            var before = _s.Runs.Where(r => r.Stats != null && r.BackgroundCores is double && r.Config.Api == config.Api && r.Role != "throwaway")
+                                .TakeLast(3).Select(r => r.BackgroundCores!.Value).ToList();
+            if (before.Count >= 2)
+            {
+                double usual = Median(before);
+                double step = Math.Max(BackgroundStepCores, 0.06 * Math.Max(1, P.Cpu.Threads));
+                if (bg > usual + step)
+                    return (string.Create(CultureInfo.InvariantCulture,
+                        $"other programs used {bg:0.0} CPU cores during the measurement, against {usual:0.0} in the runs before it{top}"), null);
+            }
+        }
+        return (null, null);
+    }
+
+    private static double Median(IReadOnlyList<double> values)
+    {
+        var v = values.OrderBy(x => x).ToList();
+        int m = v.Count / 2;
+        return v.Count % 2 == 1 ? v[m] : (v[m - 1] + v[m]) / 2.0;
+    }
+
+    private static string Ordinal(int n) => n switch { 1 => "first", 2 => "second", 3 => "third", 4 => "fourth", _ => n + "th" };
 
     private void Checkpoint(TuneConfig best, string phase)
     {

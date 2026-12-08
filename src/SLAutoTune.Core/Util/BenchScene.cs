@@ -9,10 +9,11 @@ public static class BenchScene
 {
     /// <summary>
     /// Version of the benchmark scene. Raised whenever the scene changes, so a tune is only resumed with the scene it
-    /// started with. 0 and 1 are earlier test scenes; 2 is the current one (the MicroHID room and the helipad yard, every
-    /// spot a checked floor spot, items and bodies frozen between frags).
+    /// started with. 0 and 1 are earlier test scenes; 2 brought the MicroHID room and the helipad yard (every spot a
+    /// checked floor spot, items and bodies frozen between frags); 3 is the current one: the same, with CASSIE's
+    /// announcements free of the game's random glitches, so the scene has nothing random left.
     /// </summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     /// <summary>Null when the scenario's "ready" line shows the full scene; else why not.</summary>
     /// <param name="sessionHcz">The HCZ room of the session's earlier runs (null for the first run).</param>

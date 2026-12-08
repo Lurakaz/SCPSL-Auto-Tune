@@ -7,7 +7,7 @@
     <NuGetAudit>false</NuGetAudit>
     <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <DebugType>embedded</DebugType>
     <!-- Source paths in the embedded PDBs are mapped, so a build from any folder gives identical binaries. -->
     <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>

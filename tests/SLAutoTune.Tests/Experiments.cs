@@ -63,8 +63,82 @@ public static class Experiments
         return (100.0 * best / n, regret / n, minutes / n);
     }
 
+    /// <summary>
+    /// Quiet-PC thresholds ('--experiment quiet [trials]'): false winners and detection of small real gains at low noise,
+    /// with the average-FPS thresholds lowered from earlier comparisons' noise (MinAvgScale 0.6) or not (1.0).
+    /// </summary>
+    public static void Quiet(int trials)
+    {
+        var off = new DecisionOptions { MinAvgScale = 1.0 };
+        var on = new DecisionOptions();
+        Console.WriteLine($"{trials} trials per cell; 'off' = thresholds never lowered, 'on' = lowered on a quiet PC (floor {on.MinAvgScale})");
+        Console.WriteLine("noise  | A/A 4th cmp off/on | A/A 8th cmp off/on | +1.0% found (8th) | +1.25% found (8th) | +1.5% found (8th)");
+        foreach (var sd in new[] { 0.4, 0.5, 0.75, 1.0, 1.25 })
+        {
+            var noise = Gauss(sd);
+            double a4o = Rate(noise, off, 1.0, 3, trials, 70000), a4n = Rate(noise, on, 1.0, 3, trials, 70000);
+            double a8o = Rate(noise, off, 1.0, 7, trials, 71000), a8n = Rate(noise, on, 1.0, 7, trials, 71000);
+            double g1o = Rate(noise, off, 1.010, 7, trials / 2, 72000), g1n = Rate(noise, on, 1.010, 7, trials / 2, 72000);
+            double g2o = Rate(noise, off, 1.0125, 7, trials / 2, 73000), g2n = Rate(noise, on, 1.0125, 7, trials / 2, 73000);
+            double g3o = Rate(noise, off, 1.015, 7, trials / 2, 74000), g3n = Rate(noise, on, 1.015, 7, trials / 2, 74000);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"{sd,5:0.00}% | {a4o,6:0.0} -> {a4n,5:0.0}    | {a8o,6:0.0} -> {a8n,5:0.0}    | {g1o,6:0.0} -> {g1n,5:0.0}    | {g2o,6:0.0} -> {g2n,5:0.0}     | {g3o,6:0.0} -> {g3n,5:0.0}"));
+        }
+        Console.WriteLine();
+        Console.WriteLine("quick Vulkan tunes with two small real gains planted (background workers 4: +1.2%, spin 2 ms: +1.0%):");
+        Console.WriteLine("noise  | both found off/on | bg4 found off/on | spin2ms found off/on | a no-gain value adopted off/on | runs off/on");
+        foreach (var sd in new[] { 0.5, 0.75, 1.0 })
+        {
+            var noise = Gauss(sd);
+            var r0 = PlantedTunes(noise, off, trials / 8, 80000);
+            var r1 = PlantedTunes(noise, on, trials / 8, 80000);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"{sd,5:0.00}% | {r0.Both,6:0.0} -> {r1.Both,5:0.0}   | {r0.Bg,6:0.0} -> {r1.Bg,5:0.0}  | {r0.Spin,6:0.0} -> {r1.Spin,5:0.0}      | {r0.Wrong,6:0.0} -> {r1.Wrong,5:0.0}                 | {r0.Runs:0} -> {r1.Runs:0}"));
+        }
+    }
+
+    /// <summary>The reference PC with two small real gains: 4 background workers +1.2%, 2 ms spin wait +1.0%.</summary>
+    public static (double, double, double) PlantedTruth(TuneConfig c)
+    {
+        var (a, l, l01) = SimulationTests.ReferenceTruth(c);
+        double g = (c.BackgroundWorkers == 4 ? 1.012 : 1.0) * (c.SpinTimeNs == 2_000_000 ? 1.010 : 1.0);
+        return (a * g, l * g, l01 * g);
+    }
+
+    /// <summary>Percent of quick tunes that adopted the planted gains, or a value without a gain; mean measured runs.</summary>
+    public static (double Both, double Bg, double Spin, double Wrong, double Runs) PlantedTunes(NoiseModel noise, DecisionOptions d, int n, int seed0)
+    {
+        int both = 0, bg = 0, spin = 0, wrong = 0;
+        double runs = 0;
+        var prior = PriorRules.For(GraphicsApi.Vulkan, ProfileTests.Ryzen7600X()).Config;
+        for (int i = 0; i < n; i++)
+        {
+            var exec = new SimExecutor(PlantedTruth, noise, seed0 + i);
+            var state = new TuneState { SessionId = "p", Profile = ProfileTests.Ryzen7600X() };
+            var res = new Tuner(Opts(d) with { Api = ApiChoice.Vulkan, AssumeYes = true }, state, exec, new SilentUi(), new NullStore())
+                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            var f = res.Final;
+            bool b = f.BackgroundWorkers == 4, s = f.SpinTimeNs == 2_000_000;
+            if (b) bg++;
+            if (s) spin++;
+            if (b && s) both++;
+            // Anything else that differs from the rule-based config has no real gain (or a loss) in this truth.
+            bool other = f.Api != prior.Api || f.Workers != prior.Workers || f.ThreadingMode != prior.ThreadingMode || f.GfxJobs != prior.GfxJobs ||
+                         f.JobsSync != prior.JobsSync || (f.BackgroundWorkers != 4 && f.BackgroundWorkers != prior.BackgroundWorkers) ||
+                         (f.SpinTimeNs != 2_000_000 && f.SpinTimeNs != prior.SpinTimeNs) || f.Extras != prior.Extras;
+            if (other) wrong++;
+            runs += exec.MeasuredRuns;
+        }
+        return (100.0 * both / n, 100.0 * bg / n, 100.0 * spin / n, 100.0 * wrong / n, runs / n);
+    }
+
     public static void Run(string[] args)
     {
+        if (args.Length > 1 && args[1] == "quiet")
+        {
+            Quiet(args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 2000);
+            return;
+        }
         double k = args.Length > 1 ? double.Parse(args[1], CultureInfo.InvariantCulture) : SessionNoise.PriorWeight;
         double zc = args.Length > 2 ? double.Parse(args[2], CultureInfo.InvariantCulture) : new DecisionOptions().NoiseReferenceAvgPct;
         double zw = args.Length > 3 ? double.Parse(args[3], CultureInfo.InvariantCulture) : new DecisionOptions().NoiseReferenceLow1Pct;

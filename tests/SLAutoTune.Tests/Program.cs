@@ -4,13 +4,20 @@ if (args.Length >= 2 && args[0] == "--write-session")
 {
     // Writes a simulated finished session (for testing the report/apply commands of the real exe).
     // Third argument: "quick" (default: quick Vulkan tune), "extras" (quick DX11 tune where the flip model wins +3%),
-    // "full" (full tune: Vulkan vs DX12 vs DX11), "bench" (an A/B test) or "apitest" (the graphics API test).
+    // "full" (full tune: Vulkan vs DX12 vs DX11), "bench" (an A/B test), "apitest" (the graphics API test) or
+    // "disturbed" (a quiet PC with disturbed runs that are measured again).
     string kind = args.Length > 2 ? args[2] : "quick";
     var C = SLAutoTune.Core.Config.GraphicsApi.Vulkan;
     var p = ProfileTests.Ryzen7600X();
     var state = new SLAutoTune.Core.Search.TuneState { SessionId = "simulated-" + kind, SessionDir = args[1], Profile = p, ToolVersion = "1.0.0", SceneVersion = SLAutoTune.Core.Util.BenchScene.Version, CreatedUtc = DateTime.UtcNow };
     var exec = new SimExecutor(kind == "extras" ? ExtrasTests.Truth(ExtrasTests.RealEffects) : SimulationTests.ReferenceTruth,
-        kind == "noisy" ? Experiments.Gauss(2.2) : SimulationTests.Gauss1, 42);
+        kind == "noisy" ? Experiments.Gauss(2.2) : kind == "disturbed" ? Experiments.Gauss(0.5) : SimulationTests.Gauss1, 42)
+    {
+        // "disturbed": a quiet PC (0.5%) where every 7th launch is slowed down for 5 s and one run has a CPU burst.
+        Traces = kind == "disturbed",
+        DipOnLaunch = kind == "disturbed" ? k => k % 7 == 0 ? (5 + (k * 11) % 45, 5, 0.25) : null : null,
+        BackgroundOnLaunch = kind == "disturbed" ? k => k == 12 ? 1.9 : 0.2 + 0.01 * (k % 5) : null,
+    };
     var options = new SLAutoTune.Core.Search.TuneOptions
     {
         ShaderCacheWarm = true,
@@ -67,6 +74,7 @@ Console.WriteLine("SL Auto-Tune core tests");
 FileFormatTests.All();
 ProfileTests.All();
 StatsTests.All();
+DisturbanceTests.All();
 MiscTests.All();
 SimulationTests.All();
 LadderTests.All();

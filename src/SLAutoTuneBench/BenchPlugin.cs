@@ -20,7 +20,7 @@ namespace SLAutoTuneBench
         public override string Name => "SLAutoTuneBench";
         public override string Description => "SL Auto-Tune in-game benchmark scenario (passive unless SLAT_DIR is set).";
         public override string Author => "SL Auto-Tune";
-        public override Version Version => new Version(1, 3, 0);
+        public override Version Version => new Version(1, 4, 0);
         public override Version RequiredApiVersion => new Version(1, 0, 0);
 
         private GameObject _host;
@@ -41,7 +41,7 @@ namespace SLAutoTuneBench
                 UnityEngine.Object.DontDestroyOnLoad(_host);
                 _host.AddComponent<BenchDriver>();
             });
-            Status.Write("plugin-ok", "v1.3.0 scenario=" + Settings.Scenario + " bots=" + Settings.Bots);
+            Status.Write("plugin-ok", "v1.4.0 scenario=" + Settings.Scenario + " bots=" + Settings.Bots);
             Logger.Info("[SLAutoTuneBench] active, status -> " + Settings.Dir);
         }
 

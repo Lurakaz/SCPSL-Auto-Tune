@@ -32,14 +32,28 @@ public sealed class SimExecutor : IRunExecutor
     public Func<TuneConfig, bool>? CapWhen { get; init; }
     /// <summary>Every launch, in order.</summary>
     public List<(TuneConfig Config, RunPurpose Purpose)> Launched { get; } = new();
+    /// <summary>Measured runs carry a per-second course (the real scene's shape at the run's average, 2% noise per second).</summary>
+    public bool Traces { get; init; }
+    /// <summary>Noise of the course per second (fraction; the reference PC: about 0.02).</summary>
+    public double TraceNoise { get; init; } = 0.02;
+    /// <summary>A dip in the course of launch n (1-based, every launch counted): start second, length, drop (fraction).</summary>
+    public Func<int, (int Start, int Length, double Drop)?>? DipOnLaunch { get; init; }
+    /// <summary>CPU cores other programs use during launch n (null: not reported).</summary>
+    public Func<int, double?>? BackgroundOnLaunch { get; init; }
+    /// <summary>Calls of <see cref="WaitForQuietPcAsync"/>.</summary>
+    public int QuietChecks { get; private set; }
+    private Random? _traceRng;
     /// <summary>Unmeasured launches (the first launch of each graphics API).</summary>
     public int ThrowawayLaunches { get; private set; }
+
+    private readonly int _seed;
 
     public SimExecutor(Func<TuneConfig, (double, double, double)> truth, NoiseModel noise, int seed)
     {
         _truth = truth;
         _noise = noise;
         _rng = new Random(seed);
+        _seed = seed;
     }
 
     public double ElapsedMinutes => _minutes;
@@ -80,6 +94,14 @@ public sealed class SimExecutor : IRunExecutor
             Low1Fps = l * drift * (1 + 0.5 * common + N(_noise.LowSd)),
             Low01Fps = l01 * drift * (1 + 0.5 * common + N(_noise.Low01Sd)),
         };
+        int[]? trace = null;
+        if (Traces && request.Purpose == RunPurpose.Measure)
+        {
+            _traceRng ??= new Random(_seed ^ 0x5A5A);
+            trace = DisturbanceTests.Course(stats.AvgFps, _traceRng, TraceNoise);
+            if (DipOnLaunch?.Invoke(Launches) is var (ds, dl, dd))
+                for (int k = ds; k < ds + dl && k < trace.Length; k++) trace[k] = (int)Math.Round(trace[k] * (1 - dd));
+        }
         return Task.FromResult(new RunOutcome
         {
             Ok = true,
@@ -90,7 +112,15 @@ public sealed class SimExecutor : IRunExecutor
             StartUtc = start,
             EndUtc = start.AddMinutes(len),
             MeasureMidUtc = mid,
+            FramesPerSecond = trace,
+            BackgroundCores = request.Purpose == RunPurpose.Measure ? BackgroundOnLaunch?.Invoke(Launches) : null,
         });
+    }
+
+    public Task WaitForQuietPcAsync(CancellationToken ct)
+    {
+        QuietChecks++;
+        return Task.CompletedTask;
     }
 
     public Task<bool> ShaderWarmupAsync(TuneConfig config, CancellationToken ct)
@@ -219,6 +249,53 @@ public static class SimulationTests
                 $"        identical configs, 4th comparison of a session: false winners {fpFixed:0.0}% -> {fp:0.0}%; quick tunes on the known best {tunesFixed.Best:0}% -> {tunes.Best:0}% (fixed -> noise-scaled thresholds)"));
             T.True(fp <= 9.0 && fp < 0.6 * fpFixed, $"false winners {fp:0.0}% (fixed thresholds: {fpFixed:0.0}%)");
             T.True(tunes.Best >= 93 && tunes.Best > tunesFixed.Best, $"known best in {tunes.Best:0}% of tunes (fixed thresholds: {tunesFixed.Best:0}%)");
+        });
+
+        T.Run("a quiet PC (0.5% per run): thresholds go down from earlier comparisons, so smaller real gains are found", () =>
+        {
+            var quiet = Experiments.Gauss(0.5);
+            var off = new DecisionOptions { MinAvgScale = 1.0 };
+            var on = new DecisionOptions();
+            int n = 800;
+            int aaOn = 0, gOn = 0, gOff = 0, sameFirst = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (Experiments.Trial(quiet, on, 1.0, 3, 90000 + i) == Verdict.Win) aaOn++;
+                if (i < n / 2)
+                {
+                    if (Experiments.Trial(quiet, on, 1.0125, 7, 91000 + i) == Verdict.Win) gOn++;
+                    if (Experiments.Trial(quiet, off, 1.0125, 7, 91000 + i) == Verdict.Win) gOff++;
+                }
+                if (i < 300 && Experiments.Trial(quiet, on, 1.0125, 0, 92000 + i) == Experiments.Trial(quiet, off, 1.0125, 0, 92000 + i)) sameFirst++;
+            }
+            double fp = 100.0 * aaOn / n, found = 200.0 * gOn / n, foundOff = 200.0 * gOff / n;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"        identical configs (4th comparison): false winners {fp:0.0}%; a real +1.25% gain (8th comparison) found in {foundOff:0}% -> {found:0}%"));
+            T.True(fp <= 2.5, $"false winners {fp:0.0}% at 0.5% noise");
+            T.True(found >= 50 && found >= 2 * foundOff, $"+1.25% found in {found:0}% (thresholds not lowered: {foundOff:0}%)");
+            T.Eq(300, sameFirst, "the first comparison of a session decides as before (no earlier data to lower them)");
+
+            var tOn = Experiments.PlantedTunes(quiet, on, 60, 93000);
+            var tOff = Experiments.PlantedTunes(quiet, off, 60, 93000);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"        quick tunes with planted +1.2% / +1.0% gains: found {tOff.Bg:0}% / {tOff.Spin:0}% -> {tOn.Bg:0}% / {tOn.Spin:0}%, a value without a gain adopted in {tOn.Wrong:0}%"));
+            T.True(tOn.Bg >= 40 && tOn.Bg > tOff.Bg + 20 && tOn.Spin > tOff.Spin + 15, "quick tunes find small real gains far more often");
+            T.True(tOn.Wrong <= 5, $"values without a gain adopted in {tOn.Wrong:0}% of tunes");
+        });
+
+        T.Run("lowered thresholds keep false winners low at 1% noise and with warm-up drift", () =>
+        {
+            var on = new DecisionOptions();
+            int n = 600, w1 = 0, wd = 0;
+            var drift = Experiments.Gauss(0.5) with { Drift = t => 1.0 - 0.03 * Math.Exp(-t / 10.0) };
+            for (int i = 0; i < n; i++)
+            {
+                if (Experiments.Trial(Experiments.Gauss(1.0), on, 1.0, 7, 94000 + i) == Verdict.Win) w1++;
+                if (Experiments.Trial(drift, on, 1.0, 7, 95000 + i) == Verdict.Win) wd++;
+            }
+            double f1 = 100.0 * w1 / n, fd = 100.0 * wd / n;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        8th comparison, identical configs: false winners {f1:0.0}% (1% noise), {fd:0.0}% (0.5% noise + 3% warm-up drift)"));
+            T.True(f1 <= 5 && fd <= 5, "at most 5%");
         });
 
         T.Run("the session noise estimate follows the real noise and is in the report", () =>

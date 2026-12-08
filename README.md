@@ -68,6 +68,7 @@ Press **0** on any screen to go back. **Ctrl+C** stops a running task safely; yo
 | "no frames captured" on Vulkan (NVIDIA) | NVIDIA Control Panel → Manage 3D settings → *Vulkan/OpenGL present method* → *Prefer layered on DXGI swapchain*. |
 | Vulkan stutters at first | Run option **4** (shader warm-up). |
 | DirectX 12 won | It can win benchmarks but feel worse in real matches. Play a few rounds before keeping it. |
+| "Waiting for the PC to settle" or runs "not counted" | Another program is using the CPU. Close browsers, launchers and downloads during the tune. |
 | A tune was interrupted | Option **R** continues it. After a game or driver update you need to start a new one. |
 | Weird characters on screen | Use the Consolas or Cascadia font, or run with `--ascii`. |
 
@@ -90,7 +91,11 @@ slauto-tune params --all        every boot.config setting and what the tool does
 Each benchmark run is a 60-second scripted fight in a fixed map with bots, grenades and effects, so every run is
 the same. To compare two settings, the tool alternates them (A, B, A, B, A) and only accepts a change if it wins
 clearly in every round. If your PC's results vary a lot, it automatically demands a bigger difference before it
-believes a win. So random noise doesn't get picked as "faster".
+believes a win; if they vary very little, smaller differences count. So random noise doesn't get picked as "faster".
+
+Because the scene is identical every time, the frame rate rises and falls the same way second by second in every
+run. A run where it suddenly drops (another program, a virus scan or Windows' crash reporting took the CPU) is not
+counted and is measured again, and before each run the tool waits until other programs leave the CPU alone.
 
 It tunes job worker threads, the threading mode, graphics job sync, background workers, spin-wait time, job
 batching and (on DirectX 11) the flip model. At the end it checks the result against the game's default settings,

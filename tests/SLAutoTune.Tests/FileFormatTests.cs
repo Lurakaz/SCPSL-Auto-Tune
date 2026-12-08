@@ -238,7 +238,7 @@ public static class FileFormatTests
             T.Eq("guard", guard.Event, "guard event");
             T.Eq("14/14", guard.Arg("windows"), "guard windows");
             T.Eq(4, guard.IntArg("waves-paused"), "guard waves");
-            T.Eq(2, BenchScene.Version, "current scene version");
+            T.Eq(3, BenchScene.Version, "current scene version");
         });
 
         T.Run("resume: same major version, the same benchmark scene, the same game build and GPU driver only", () =>
@@ -252,6 +252,7 @@ public static class FileFormatTests
             SLAutoTune.Core.Search.TuneState S(string v, int scene) => new() { ToolVersion = v, SceneVersion = scene, Profile = P("20761234", "566.36") };
             T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", BenchScene.Version), "1.0.0"), "same");
             T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", BenchScene.Version), "1.0.7"), "a later patch with the same scene");
+            T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Scene, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", 2), "1.1.0"), "scene 2 had CASSIE's random glitches (1.0.0)");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Scene, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", 1), "1.0.0"), "scene 1 measured SCP-106's room");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Scene, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", 0), "1.0.0"), "scene 0 measured SCP-079's room");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Version, SLAutoTune.Core.Search.ResumeRules.Check(S("2.0.0", BenchScene.Version), "1.0.0"), "another major version");
