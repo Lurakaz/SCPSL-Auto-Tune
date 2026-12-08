@@ -336,6 +336,27 @@ public static class DisturbanceTests
             T.True(r1.FramesPerSecond != null && r1.FramesPerSecond.SequenceEqual(r0.FramesPerSecond!), "round trip: the course");
         });
 
+        T.Run("the benchmark server's CPU: recorded per run, summed up in the report, kept in session.json", () =>
+        {
+            foreach (var (cores, matters) in new[] { (1.4, true), (0.3, false) })
+            {
+                var (state, _, _) = Compare(new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 39) { Traces = true, ServerCores = cores });
+                T.True(state.Runs.Where(r => r.Counted).All(r => r.ServerCores == cores), "every counted run recorded it");
+                var line = SLAutoTune.Core.Report.TuneSummary.Server(state);
+                T.True(line != null && Math.Abs(line.Value.Cores - cores) < 1e-9, "median of the runs");
+                T.True(line!.Value.Text.Contains("worker threads may do slightly better", StringComparison.Ordinal) == matters,
+                    $"{cores} cores of 12 threads: {(matters ? "can matter" : "too little to matter")}");
+                string text = SLAutoTune.Core.Report.ReportBuilder.Text(state);
+                T.True(text.Contains("Server   The local benchmark server used about", StringComparison.Ordinal), "summary line");
+                T.True(text.Contains(" server  status", StringComparison.Ordinal), "run table column");
+                T.True(SLAutoTune.Core.Report.ReportBuilder.Html(state).Contains(">server</th>", StringComparison.Ordinal), "html column");
+                var back = SLAutoTune.Core.Util.Json.Deserialize<TuneState>(SLAutoTune.Core.Util.Json.Serialize(state))!;
+                T.True(back.Runs.Where(r => r.Counted).All(r => r.ServerCores == cores), "round trip");
+            }
+            var none = Compare(new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 40)).Item1;
+            T.True(SLAutoTune.Core.Report.TuneSummary.Server(none) == null, "not recorded: no line");
+        });
+
         T.Run("calibration: limits widen on a PC whose frame rate wobbles more, never narrow", () =>
         {
             T.Eq(1.0, Disturbance.Calibration(new[] { 0.9, 0.9, 0.9, 0.9 }), "fewer than five runs: the reference limits");

@@ -114,8 +114,12 @@ public sealed class SimExecutor : IRunExecutor
             MeasureMidUtc = mid,
             FramesPerSecond = trace,
             BackgroundCores = request.Purpose == RunPurpose.Measure ? BackgroundOnLaunch?.Invoke(Launches) : null,
+            ServerCores = request.Purpose == RunPurpose.Measure ? ServerCores : null,
         });
     }
+
+    /// <summary>CPU cores the simulated benchmark server uses in each measured run (null: not recorded).</summary>
+    public double? ServerCores { get; init; }
 
     public Task WaitForQuietPcAsync(CancellationToken ct)
     {

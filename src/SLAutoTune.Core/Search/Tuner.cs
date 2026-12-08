@@ -1104,6 +1104,7 @@ public sealed class Tuner
             ContinuityToken = _continuity,
             FramesPerSecond = o.FramesPerSecond,
             BackgroundCores = o.BackgroundCores is double bg ? Math.Round(bg, 2) : null,
+            ServerCores = o.ServerCores is double sc ? Math.Round(sc, 2) : null,
             Disturbed = o.Disturbed,
             CourseRatio = o.CourseRatio is double cr ? Math.Round(cr, 3) : null,
         };

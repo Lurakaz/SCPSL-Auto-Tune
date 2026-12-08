@@ -106,6 +106,28 @@ public static class TuneSummary
         return ($"neither clearly ({nums})", Tone.Info);
     }
 
+    /// <summary>
+    /// The CPU the local benchmark server used in the measured runs (median over every counted run that recorded it),
+    /// as a share of the PC's threads. In a real match the server runs elsewhere, so the game has that CPU to itself;
+    /// a large share can favour settings that leave cores free. Null when fewer than three runs recorded it.
+    /// </summary>
+    public static (string Text, double Cores, double Share)? Server(TuneState s)
+    {
+        var runs = s.Runs.Where(r => r.Valid && r.Counted && r.ServerCores is double).ToList();
+        if (runs.Count < 3) return null;
+        double cores = Median(runs.Select(r => r.ServerCores!.Value));
+        int threads = Math.Max(1, s.Profile.Cpu.Threads);
+        double share = cores / threads;
+        string text = string.Create(Ci, $"the local benchmark server used about {cores:0.0} CPU cores per run ({share * 100:0}% of {threads} threads)") +
+                      (share >= ServerShareNote
+                          ? "; in real matches the server is elsewhere, so settings with more worker threads may do slightly better there than measured"
+                          : "; too little to change which settings win");
+        return (text, cores, share);
+    }
+
+    /// <summary>The share of the PC's threads the benchmark server must use before the report says it can matter.</summary>
+    public const double ServerShareNote = 0.08;
+
     private static double Median(IEnumerable<double> values)
     {
         var v = values.OrderBy(x => x).ToList();

@@ -107,6 +107,11 @@ public sealed class RunOutcome
     /// <summary>The programs that used the most of <see cref="BackgroundCores"/> ("MsMpEng 1.1, chrome 0.3").</summary>
     public string? BackgroundTop { get; set; }
     /// <summary>
+    /// CPU time the local benchmark server (LocalAdmin and its SCPSL.exe) used during the measurement, in cores. In a
+    /// real match the server runs elsewhere, so this is CPU the game competes for only in the benchmark. Null if unknown.
+    /// </summary>
+    public double? ServerCores { get; set; }
+    /// <summary>
     /// How much of the disturbance limits the run's worst stretch used, before the session's own calibration (set by the
     /// tuner when the run could be compared; see <see cref="Disturbance.Calibration"/>).
     /// </summary>
@@ -145,6 +150,8 @@ public sealed class RunRecord
     public int[]? FramesPerSecond { get; set; }
     /// <summary>CPU cores other programs used during the measurement (null in older sessions or when unknown).</summary>
     public double? BackgroundCores { get; set; }
+    /// <summary>CPU cores the local benchmark server used during the measurement (see <see cref="RunOutcome.ServerCores"/>).</summary>
+    public double? ServerCores { get; set; }
     /// <summary>Measured, but slowed down by something outside the game, so not counted (see <see cref="RunOutcome.Disturbed"/>).</summary>
     public bool Disturbed { get; set; }
     /// <summary>See <see cref="RunOutcome.CourseRatio"/> (null when the run could not be compared, and in older sessions).</summary>

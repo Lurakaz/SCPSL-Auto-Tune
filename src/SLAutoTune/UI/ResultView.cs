@@ -46,6 +46,8 @@ public static class ResultView
         }
         if (TuneSummary.Noise(s) is { } noise)
             rows.Add(new[] { S("Noise    ", Dim), S(Cap(noise.Value) + "; ", Text), S(noise.Meaning, ToneColor(noise.Tone)) });
+        if (TuneSummary.Server(s) is { } server)
+            rows.Add(new[] { S("Server   ", Dim), S(Cap(server.Text), Text) });
         if (TuneSummary.Bottleneck(s) is { } limit)
             rows.Add(new[] { S("Limit    ", Dim), S(Cap(limit.Text), Text) });
         else if (s.Best != null)

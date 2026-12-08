@@ -128,6 +128,23 @@ public static unsafe class BackgroundCpu
         return new Usage(Math.Max(0, busy - own) / wall, wall, top);
     }
 
+    /// <summary>CPU the processes <paramref name="which"/> picks used between the two snapshots, in cores (null if too short).</summary>
+    public static double? CoresOf(Snapshot a, Snapshot b, Func<int, string, bool> which)
+    {
+        double wall = (b.Stamp - a.Stamp) / (double)Stopwatch.Frequency;
+        if (wall < 0.2) return null;
+        double used = 0;
+        foreach (var (pid, (name, cpu1)) in b.Processes)
+            if (pid != 0 && which(pid, name) && a.Processes.TryGetValue(pid, out var before) && before.Name == name)
+                used += Math.Max(0, cpu1 - before.CpuSec);
+        return used / wall;
+    }
+
+    /// <summary>The local benchmark server: LocalAdmin and every SCPSL.exe except the game client.</summary>
+    public static Func<int, string, bool> Server(int clientPid) => (pid, name) =>
+        string.Equals(name, "LocalAdmin.exe", StringComparison.OrdinalIgnoreCase) ||
+        (pid != clientPid && string.Equals(name, "SCPSL.exe", StringComparison.OrdinalIgnoreCase));
+
     private static string Display(string image)
         => image.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? image[..^4] : image;
 

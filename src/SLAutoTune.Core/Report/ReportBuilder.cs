@@ -65,6 +65,7 @@ public static class ReportBuilder
             sb.AppendLine($"Game     {g.Directory}{(extra.Length > 0 ? $" ({extra})" : "")}");
         }
         if (TuneSummary.Noise(s) is { } noise) sb.AppendLine($"Noise    {Capital(noise.Value)}: {noise.Meaning}");
+        if (TuneSummary.Server(s) is { } server) sb.AppendLine($"Server   {Capital(server.Text)}");
         if (TuneSummary.Bottleneck(s) is { } limit) sb.AppendLine($"Limit    {Capital(limit.Text)}");
         sb.AppendLine();
 
@@ -224,15 +225,16 @@ public static class ReportBuilder
     {
         if (s.Runs.Count == 0) return;
         Section(sb, "DETAILS: EVERY RUN");
-        sb.AppendLine("  #    step                      role        config                    avg FPS  1% low  0.1% low  >50ms  focus  main-thr   GPU  other CPU  status");
+        sb.AppendLine("  #    step                      role        config                    avg FPS  1% low  0.1% low  >50ms  focus  main-thr   GPU  other CPU  server  status");
         foreach (var r in s.Runs)
         {
             var st = r.Stats;
             string status = RunStatus(r);
             sb.AppendLine(string.Create(Ci,
-                $"  {r.Index,-4} {ConfigText.PhaseName(r.Phase),-25} {r.Role,-11} {r.Config.ShortName,-25} {(st == null ? "-" : st.AvgFps.ToString("0.0", Ci)),7} {(st == null ? "-" : st.Low1Fps.ToString("0.0", Ci)),7} {(st == null ? "-" : st.Low01Fps.ToString("0.0", Ci)),9} {(st == null ? "-" : st.Over50Ms.ToString(Ci)),6} {r.FocusPct,5:0}% {(r.MainThreadCpuPct is double m ? m.ToString("0", Ci) + "%" : "-"),9} {(r.GpuBusyPct is double g ? g.ToString("0", Ci) + "%" : "-"),5} {(r.BackgroundCores is double b ? b.ToString("0.0", Ci) : "-"),10}  {status}"));
+                $"  {r.Index,-4} {ConfigText.PhaseName(r.Phase),-25} {r.Role,-11} {r.Config.ShortName,-25} {(st == null ? "-" : st.AvgFps.ToString("0.0", Ci)),7} {(st == null ? "-" : st.Low1Fps.ToString("0.0", Ci)),7} {(st == null ? "-" : st.Low01Fps.ToString("0.0", Ci)),9} {(st == null ? "-" : st.Over50Ms.ToString(Ci)),6} {r.FocusPct,5:0}% {(r.MainThreadCpuPct is double m ? m.ToString("0", Ci) + "%" : "-"),9} {(r.GpuBusyPct is double g ? g.ToString("0", Ci) + "%" : "-"),5} {(r.BackgroundCores is double b ? b.ToString("0.0", Ci) : "-"),10} {(r.ServerCores is double sv ? sv.ToString("0.0", Ci) : "-"),7}  {status}"));
         }
         sb.AppendLine("  other CPU: cores other programs used during the measurement (Windows' own work for the game included).");
+        sb.AppendLine("  server: cores the local benchmark server used (in a real match it runs on another machine).");
         sb.AppendLine();
     }
 
@@ -334,6 +336,8 @@ public static class ReportBuilder
         if (TuneSummary.Noise(s) is { } noise)
             sb.Append("<div class=\"meta\">").Append(E(Capital(noise.Value))).Append(": <span class=\"")
               .Append(noise.Tone == Tone.Good ? "up" : noise.Tone == Tone.Bad ? "down" : "dim").Append("\">").Append(E(noise.Meaning)).Append("</span></div>");
+        if (TuneSummary.Server(s) is { } server)
+            sb.Append("<div class=\"meta\">").Append(E(Capital(server.Text))).Append("</div>");
         if (TuneSummary.Bottleneck(s) is { } limit)
             sb.Append("<div class=\"meta\">Frame rate limited by ").Append(E(limit.Text)).Append("</div>");
 
@@ -401,7 +405,7 @@ public static class ReportBuilder
         }
         if (s.Runs.Count > 0)
         {
-            sb.Append("<details><summary>Every run (").Append(s.Runs.Count).Append(")</summary><div class=\"card\"><table><tr><th>#</th><th>Step</th><th>Role</th><th>Config</th><th>avg</th><th>1% low</th><th>0.1% low</th><th>p99 ms</th><th>&gt;50 ms</th><th>focus</th><th title=\"CPU cores other programs used during the measurement\">other CPU</th><th>status</th></tr>");
+            sb.Append("<details><summary>Every run (").Append(s.Runs.Count).Append(")</summary><div class=\"card\"><table><tr><th>#</th><th>Step</th><th>Role</th><th>Config</th><th>avg</th><th>1% low</th><th>0.1% low</th><th>p99 ms</th><th>&gt;50 ms</th><th>focus</th><th title=\"CPU cores other programs used during the measurement\">other CPU</th><th title=\"CPU cores the local benchmark server used during the measurement\">server</th><th>status</th></tr>");
             foreach (var r in s.Runs)
             {
                 var st = r.Stats;
@@ -410,7 +414,8 @@ public static class ReportBuilder
                   .Append("</td><td class=\"n\">").Append(st?.Low1Fps.ToString("0.0", Ci) ?? "-").Append("</td><td class=\"n\">").Append(st?.Low01Fps.ToString("0.0", Ci) ?? "-")
                   .Append("</td><td class=\"n\">").Append(st?.P99Ms.ToString("0.0", Ci) ?? "-").Append("</td><td class=\"n\">").Append(st?.Over50Ms.ToString(Ci) ?? "-")
                   .Append("</td><td class=\"n\">").Append(r.FocusPct.ToString("0", Ci)).Append("%</td><td class=\"n\">")
-                  .Append(r.BackgroundCores is double bg ? bg.ToString("0.0", Ci) : "-").Append("</td><td>")
+                  .Append(r.BackgroundCores is double bg ? bg.ToString("0.0", Ci) : "-").Append("</td><td class=\"n\">")
+                  .Append(r.ServerCores is double sv ? sv.ToString("0.0", Ci) : "-").Append("</td><td>")
                   .Append(r.Role == "throwaway" ? "<span class=\"dim\">warm-up</span>" : r.Valid ? "ok"
                       : "<span class=\"" + (r.Disturbed ? "dim" : "down") + "\">" + E(RunStatus(r)) + "</span>").Append("</td></tr>");
             }

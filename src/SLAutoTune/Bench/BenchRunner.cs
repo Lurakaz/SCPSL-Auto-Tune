@@ -156,10 +156,15 @@ public sealed class BenchRunner : IRunExecutor
             o.FocusPct = focus.End();
             var cpuRes = cpu.End(client.MainThreadId);
             o.GpuBusyPct = gpu.End();
-            if (background != null && BackgroundCpu.Take() is { } backgroundEnd && BackgroundCpu.Between(background, backgroundEnd, Ours) is { } other)
+            if (background != null && BackgroundCpu.Take() is { } backgroundEnd)
             {
-                o.BackgroundCores = Math.Round(other.Cores, 2);
-                o.BackgroundTop = other.TopText;
+                if (BackgroundCpu.Between(background, backgroundEnd, Ours) is { } other)
+                {
+                    o.BackgroundCores = Math.Round(other.Cores, 2);
+                    o.BackgroundTop = other.TopText;
+                }
+                if (BackgroundCpu.CoresOf(background, backgroundEnd, BackgroundCpu.Server(client.Pid)) is double server)
+                    o.ServerCores = Math.Round(server, 2);
             }
             o.MainThreadCpuPct = cpuRes.MainThreadPct;
             o.ProcessCpuCores = cpuRes.ProcessCores;
