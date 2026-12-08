@@ -4,8 +4,9 @@ if (args.Length >= 2 && args[0] == "--write-session")
 {
     // Writes a simulated finished session (for testing the report/apply commands of the real exe).
     // Third argument: "quick" (default: quick Vulkan tune), "extras" (quick DX11 tune where the flip model wins +3%),
-    // "full" (full tune: Vulkan vs DX12 vs DX11), "bench" (an A/B test), "apitest" (the graphics API test) or
-    // "disturbed" (a quiet PC with disturbed runs that are measured again).
+    // "full" (full tune: Vulkan vs DX12 vs DX11), "bench" (an A/B test), "apitest" (the graphics API test),
+    // "disturbed" (a quiet PC with disturbed runs that are measured again) or "startup" (launches that fail before the
+    // benchmark starts: one by one, and a spell that leaves a setting not measured).
     string kind = args.Length > 2 ? args[2] : "quick";
     var C = SLAutoTune.Core.Config.GraphicsApi.Vulkan;
     var p = ProfileTests.Ryzen7600X();
@@ -16,7 +17,10 @@ if (args.Length >= 2 && args[0] == "--write-session")
         // "disturbed": a quiet PC (0.5%) where every 7th launch is slowed down for 5 s and one run has a CPU burst.
         Traces = kind == "disturbed",
         DipOnLaunch = kind == "disturbed" ? k => k % 7 == 0 ? (5 + (k * 11) % 45, 5, 0.25) : null : null,
-        BackgroundOnLaunch = kind == "disturbed" ? k => k == 12 ? 1.9 : 0.2 + 0.01 * (k % 5) : null,
+        BackgroundOnLaunch = kind == "disturbed" ? k => k == 12 ? 1.9 : 0.2 + 0.01 * (k % 5) : kind == "startup" ? _ => 0.24 : null,
+        ServerCores = kind is "disturbed" or "startup" ? 0.63 : null,
+        GameCores = kind is "disturbed" or "startup" ? 2.3 : null,
+        StartupFailOnLaunch = kind == "startup" ? k => k is 6 or 11 or (>= 15 and <= 21) : null,
     };
     var options = new SLAutoTune.Core.Search.TuneOptions
     {
@@ -75,6 +79,7 @@ FileFormatTests.All();
 ProfileTests.All();
 StatsTests.All();
 DisturbanceTests.All();
+StartupFailureTests.All();
 MiscTests.All();
 SimulationTests.All();
 LadderTests.All();

@@ -32,10 +32,19 @@ public static class PriorRules
             workersWhy = $"{sizingText} minus 2 (at least {MinWorkers}) on {api.DisplayName()}. On the reference PC (6 cores) 4 measured best " +
                          "and Unity's automatic count was 5% slower.";
         }
-        else
+        else if (cpu.SizingThreads > sizing)
         {
             workers = Math.Max(MinWorkers, (int)Math.Round(sizing / 3.0, MidpointRounding.AwayFromZero));
-            workersWhy = $"a third of the {sizingText}, rounded (at least {MinWorkers}) on DirectX 11. On the reference PC (6 cores) 2 measured best.";
+            workersWhy = $"a third of the {sizingText}, rounded (at least {MinWorkers}) on DirectX 11. On the reference PC (6 cores, SMT) " +
+                         "2 measured best, on an 8-core CPU with SMT 3 (2 and 4 were slower).";
+        }
+        else
+        {
+            // Without SMT every worker has a core of its own: two 8-core CPUs with SMT off measured 4 and 5 workers
+            // faster than 3 (+1.1%; +0.8% and +2.6%).
+            workers = Math.Max(MinWorkers, (int)Math.Round(sizing / 2.0, MidpointRounding.AwayFromZero));
+            workersWhy = $"half of the {sizingText}, rounded (at least {MinWorkers}) on DirectX 11 without SMT (hyper-threading): " +
+                         "each worker gets a core of its own. On two 8-core CPUs with SMT off, 4 and 5 workers measured faster than 3.";
         }
         workers = Math.Min(workers, MaxWorkers(p));
         reasons.Add($"job-worker-count {workers}: {workersWhy}");

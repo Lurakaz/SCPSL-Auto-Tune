@@ -465,6 +465,7 @@ public sealed class Tuner
                 var row = res.Candidates.FirstOrDefault(x => x.ConfigHash == cr.Config.Hash);
                 if (row == null) continue;
                 row.FailReason = cr.FailReason;
+                row.EnvironmentFailure = cr.EnvironmentFailure;
                 var r1 = cr.Rounds.FirstOrDefault();
                 if (r1 != null)
                 {
@@ -481,7 +482,9 @@ public sealed class Tuner
                 if (res.Candidates.All(x => x.FailReason != null))
                 {
                     res.Outcome = ExtraOutcome.Failed;
-                    res.Note = "the game failed with this setting: " + res.Candidates.First().FailReason;
+                    var first = res.Candidates.First();
+                    res.Note = (first.EnvironmentFailure ? "not measured: " : "the game failed with this setting: ") + first.FailReason;
+                    if (res.Candidates.All(x => x.EnvironmentFailure)) res.Outcome = ExtraOutcome.NotMeasured;
                 }
                 else if (res.Candidates.Where(x => x.FailReason == null).All(x => x.ScreenAvgPct <= -_o.Decision.MinGainPct))
                 {
@@ -506,7 +509,11 @@ public sealed class Tuner
                 row.ConfirmVerdict = cr.FailReason != null ? null : cr.Decision.Verdict;
                 row.ConfirmAvgPct = cr.Decision.MeanAvgPct;
                 row.ConfirmLow1Pct = cr.Decision.MeanLow1Pct;
-                row.FailReason ??= cr.FailReason;
+                if (row.FailReason == null && cr.FailReason != null)
+                {
+                    row.FailReason = cr.FailReason;
+                    row.EnvironmentFailure = cr.EnvironmentFailure;
+                }
             }
             if (conf.Winner != null)
             {
@@ -657,6 +664,7 @@ public sealed class Tuner
         _blockIndex = 0;
         _blockTotal = 1 + nRounds * cands.Count * 2;
         var failed = new Dictionary<string, string>();
+        var notMeasured = new HashSet<string>();   // dropped only because the game kept failing to start on this PC
         var unusable = await EnsureReadyAsync(baseline, cands, ct);
         if (unusable.TryGetValue(baseline.Api, out var baseWhy))
             throw new TuneAbortedException($"the game could not run {baseline.ShortName} on {baseline.Api.DisplayName()}: {baseWhy}");
@@ -694,6 +702,7 @@ public sealed class Tuner
                 if (run == null)
                 {
                     failed[c.Hash] = _lastFailReason ?? "failed";
+                    if (_lastDropEnvironment) notMeasured.Add(c.Hash);
                     _blockTotal = Math.Max(_blockIndex, _blockTotal - (2 * (nRounds - round) + 2));
                     _ui.Warn(DroppedMessage(baseline, c));
                     continue;
@@ -704,7 +713,7 @@ public sealed class Tuner
 
         foreach (var c in cands)
             rec.Candidates.Add(failed.TryGetValue(c.Hash, out var why)
-                ? Failed(rec, baseline, c, why, invertDecision)
+                ? Failed(rec, baseline, c, why, invertDecision, notMeasured.Contains(c.Hash))
                 : Evaluate(rec, baseline, c, invertDecision));
 
         if (nRounds == 1)
@@ -731,6 +740,7 @@ public sealed class Tuner
                 if (run == null)
                 {
                     failed[c.Config.Hash] = _lastFailReason ?? "failed";
+                    if (_lastDropEnvironment) notMeasured.Add(c.Config.Hash);
                     _ui.Warn(DroppedMessage(baseline, c.Config));
                     continue;
                 }
@@ -739,7 +749,7 @@ public sealed class Tuner
             for (int i = 0; i < rec.Candidates.Count; i++)
             {
                 var c = rec.Candidates[i];
-                if (failed.TryGetValue(c.Config.Hash, out var why2)) rec.Candidates[i] = Failed(rec, baseline, c.Config, why2, invertDecision);
+                if (failed.TryGetValue(c.Config.Hash, out var why2)) rec.Candidates[i] = Failed(rec, baseline, c.Config, why2, invertDecision, notMeasured.Contains(c.Config.Hash));
                 else if (c.Decision.Verdict == Verdict.NeedExtraRound) rec.Candidates[i] = Evaluate(rec, baseline, c.Config, invertDecision);
             }
         }
@@ -798,13 +808,15 @@ public sealed class Tuner
     }
 
     private string DroppedMessage(TuneConfig baseline, TuneConfig c)
-        => $"{ConfigText.Change(baseline, c, brief: true)}: dropped, {_lastDropWhy}. The tune continues without it.";
+        => $"{ConfigText.Change(baseline, c, brief: true)}: {(_lastDropEnvironment ? "" : "dropped, ")}{_lastDropWhy}. The tune continues without it.";
 
-    private CandidateResult Failed(ComparisonRecord rec, TuneConfig baseline, TuneConfig cand, string reason, bool invertDecision)
+    private CandidateResult Failed(ComparisonRecord rec, TuneConfig baseline, TuneConfig cand, string reason, bool invertDecision, bool notMeasured = false)
     {
         var partial = Evaluate(rec, baseline, cand, invertDecision);
         partial.FailReason = reason;
-        partial.Decision = new DecisionResult(Verdict.Tie, "failed: " + reason, partial.Decision.MeanAvgPct, partial.Decision.MeanLow1Pct, partial.Decision.MeanLow01Pct);
+        partial.EnvironmentFailure = notMeasured;
+        partial.Decision = new DecisionResult(Verdict.Tie, (notMeasured ? "not measured: " : "failed: ") + reason,
+            partial.Decision.MeanAvgPct, partial.Decision.MeanLow1Pct, partial.Decision.MeanLow01Pct);
         return partial;
     }
 
@@ -929,12 +941,13 @@ public sealed class Tuner
         {
             if (_launched.Contains(cfg.Api)) continue;
             string? why = null;
+            int startupRetries = 0;
             for (int attempt = 1; attempt <= MaxAttempts; attempt++)
             {
                 await _exec.WaitForQuietPcAsync(ct);
-                var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Throwaway, Phase = "warmup", Role = "throwaway", Attempt = attempt };
+                var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Throwaway, Phase = "warmup", Role = "throwaway", Attempt = attempt + startupRetries };
                 int done = _s.Runs.Count(r => r.Counted);
-                var progress = new RunProgress("warmup", 0, 0, cfg, "warmup", 0, 0, attempt, Eta())
+                var progress = new RunProgress("warmup", 0, 0, cfg, "warmup", 0, 0, attempt + startupRetries, Eta())
                 {
                     OverallDone = done,
                     OverallTotal = done + Math.Max(1, _blockTotal - _blockIndex) + _futureRunsEstimate,
@@ -947,6 +960,13 @@ public sealed class Tuner
                 why = o.FailReason ?? "warm-up launch failed";
                 if (o.Fatal) throw new TuneAbortedException(why);
                 if (o.Rejected) break;   // another API or mode ran: launching again will not change that
+                if (o.StartupFailure && startupRetries < MaxStartupRetries && StartupFailuresAreTheEnvironment())
+                {
+                    startupRetries++;
+                    attempt--;
+                    await StartupRetryAsync(startupRetries, "The warm-up launch", why, ct);
+                    continue;
+                }
                 if (attempt < MaxAttempts)
                 {
                     _ui.Warn($"Warm-up launch failed ({why}); retrying ({attempt + 1} of {MaxAttempts}).");
@@ -976,11 +996,80 @@ public sealed class Tuner
     public const int MaxDisturbedRepeats = 2;
 
     /// <summary>
+    /// Extra tries for a run whose game failed before the benchmark started (<see cref="RunOutcome.StartupFailure"/>:
+    /// it closed or crashed while starting or loading the map, or did not join in time) once the session has seen
+    /// that with settings that run fine. Such failures are the PC's, Steam's or the login servers', not the setting's:
+    /// in three real tunes 6-15% of launches failed that way, in spells (5 in a row) and one by one, and two tries per
+    /// candidate dropped settings that had already measured fine and stopped a tune. Each retry waits longer
+    /// (<see cref="StartupPause"/>), since the failures come in spells: with the tries, a run outlasts 7 failed launches
+    /// in a row and about 4 minutes of waiting.
+    /// </summary>
+    public const int MaxStartupRetries = 4;
+
+    /// <summary>The wait before startup retry n (1-based): 15, 30, 60, 120 s with the default 5 s cooldown.</summary>
+    private TimeSpan StartupPause(int retry) => TimeSpan.FromSeconds(_o.RetryCooldownSeconds * 3 * (1 << Math.Clamp(retry - 1, 0, 4)));
+
+    /// <summary>Says why a launch that failed before the benchmark started is tried again, then waits <see cref="StartupPause"/>.</summary>
+    private async Task StartupRetryAsync(int retry, string what, string? reason, CancellationToken ct)
+    {
+        var pause = StartupPause(retry);
+        _ui.Warn($"{what} failed before the benchmark started ({reason}). The game does that on this PC with settings that run fine " +
+                 "too, so this doesn't count against the setting; trying again" + (pause > TimeSpan.Zero ? $" in {pause.TotalSeconds:0} s." : "."));
+        if (pause > TimeSpan.Zero) await Task.Delay(pause, ct);
+    }
+
+    /// <summary>The launch got the game going: it measured, or failed only after the benchmark scene was ready.</summary>
+    private static bool LaunchedFine(RunRecord r) => r.FailReason == null || r.Stats != null || r.Disturbed;
+
+    /// <summary>
+    /// True once the game has failed before the benchmark started with settings that also ran fine in this session:
+    /// startup failures are then the environment's and count against no setting.
+    /// </summary>
+    private bool StartupFailuresAreTheEnvironment()
+    {
+        var fine = _s.Runs.Where(LaunchedFine).Select(r => r.ConfigHash).ToHashSet();
+        return _s.Runs.Any(r => r.StartupFailure && fine.Contains(r.ConfigHash));
+    }
+
+    /// <summary>
+    /// One unmeasured launch with settings that are known to run (the comparison's baseline), after a candidate
+    /// failed to start twice before anything else had: a setting the game cannot start with fails alone, a spell of
+    /// failed launches fails this too. Returns true when it failed.
+    /// </summary>
+    private async Task<bool> ControlLaunchFailsAsync(TuneConfig control, string phase, string comparisonId, CancellationToken ct)
+    {
+        _ui.Note($"checking that the game still starts with the settings that ran before ({control.ShortName}), " +
+                 "to tell a setting the game cannot start with from a spell of failed launches");
+        await CooldownAsync(ct);
+        await _exec.WaitForQuietPcAsync(ct);
+        var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Throwaway, Phase = phase, Role = "control", Attempt = 1 };
+        int done = _s.Runs.Count(r => r.Counted);
+        var progress = new RunProgress(phase, 0, 0, control, "control", 0, 0, 1, Eta())
+        {
+            OverallDone = done,
+            OverallTotal = done + Math.Max(1, _blockTotal - _blockIndex) + _futureRunsEstimate,
+        };
+        _ui.RunStarted(progress);
+        var o = await _exec.RunAsync(control, req, ct);
+        AddRecord(control, req, o, counted: false, comparisonId);
+        _ui.RunFinished(progress, o, null);
+        if (o.Fatal) throw new TuneAbortedException(o.FailReason ?? "run failed");
+        return !o.Ok;
+    }
+
+    /// <summary>Set with <see cref="_lastDropWhy"/>: the candidate was dropped because the game kept failing to start on this PC.</summary>
+    private bool _lastDropEnvironment;
+
+    /// <summary>
     /// One counted run. A failed run is retried after a short pause: a candidate the comparison may drop gets two
     /// tries, everything else three. A candidate the game does not run as requested, or that pins the frame rate, is
     /// dropped at once; a failure of the environment (capped frame rate with the baseline, files) stops the tune.
     /// A run that measured fine but was slowed down by something outside the game is not counted and is measured again
     /// (at most <see cref="MaxDisturbedRepeats"/> times); that uses none of the tries, since the settings did nothing wrong.
+    /// Neither does a launch that failed before the benchmark started once the session has seen that with settings that
+    /// run fine (at most <see cref="MaxStartupRetries"/> times, see <see cref="StartupFailuresAreTheEnvironment"/>); a
+    /// candidate that fails to start twice before that is only dropped if the game still starts without it
+    /// (<see cref="ControlLaunchFailsAsync"/>).
     /// </summary>
     private async Task<RunRecord?> RunCountedAsync(TuneConfig config, string phase, string comparisonId, string role, int round,
         ComparisonRecord rec, CancellationToken ct, bool tolerateFailure = false, int? rounds = null)
@@ -988,13 +1077,14 @@ public sealed class Tuner
         string? lastReason = null;
         bool droppable = tolerateFailure && role == "candidate";
         int maxAttempts = droppable ? 2 : MaxAttempts;
-        int repeats = 0;
+        int repeats = 0, startupRetries = 0;
+        bool lastStartup = false, controlled = false;
         DisturbanceFinding? lastDip = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             await _exec.WaitForQuietPcAsync(ct);
-            int tries = attempt + repeats;
+            int tries = attempt + repeats + startupRetries;
             var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Measure, Phase = phase, Role = role, Attempt = tries };
             int done = _s.Runs.Count(r => r.Counted);
             var progress = new RunProgress(phase, _blockIndex + 1, _blockTotal, config, role, round, rounds ?? _o.Rounds, tries, Eta())
@@ -1056,9 +1146,36 @@ public sealed class Tuner
                     _lastDropWhy = outcome.Capped
                         ? "the frame rate was pinned with this setting but not without it"
                         : $"the game did not run this setting as requested ({lastReason})";
+                    _lastDropEnvironment = false;
                     return null;
                 }
                 throw new TuneAbortedException(lastReason ?? "the game did not run the config as requested");
+            }
+            lastStartup = outcome.StartupFailure;
+            if (outcome.StartupFailure && startupRetries < MaxStartupRetries)
+            {
+                bool environment = StartupFailuresAreTheEnvironment();
+                if (!environment && droppable && attempt == maxAttempts && !controlled)
+                {
+                    controlled = true;
+                    environment = await ControlLaunchFailsAsync(rec.Baseline, phase, comparisonId, ct);
+                    if (!environment)
+                    {
+                        // The game starts without it: one last try, so a launch that fails now and then is not
+                        // taken for a setting the game cannot start with (twice in a row: 2% at a 15% failure rate).
+                        maxAttempts++;
+                        _ui.Warn("The game started fine without this setting; one last try with it.");
+                        await CooldownAsync(ct);
+                        continue;
+                    }
+                }
+                if (environment)
+                {
+                    startupRetries++;
+                    attempt--;   // not held against the setting
+                    await StartupRetryAsync(startupRetries, "The run", lastReason, ct);
+                    continue;
+                }
             }
             if (attempt < maxAttempts)
             {
@@ -1066,13 +1183,23 @@ public sealed class Tuner
                 await CooldownAsync(ct);
             }
         }
+        int failures = maxAttempts + startupRetries;
+        bool spell = lastStartup && StartupFailuresAreTheEnvironment();
         if (droppable)
         {
-            _lastFailReason = lastReason;
-            _lastDropWhy = $"the game failed twice with this setting ({lastReason})";
+            _lastFailReason = spell ? $"the game failed to start {failures} times in a row ({lastReason}), " +
+                                      "also with settings that run fine, so this says nothing about the setting"
+                                    : lastReason;
+            _lastDropEnvironment = spell;
+            _lastDropWhy = spell
+                ? $"not measured: the game failed to start {failures} times in a row ({lastReason}), and it does that on this PC " +
+                  "with settings that run fine too, so this says nothing about the setting"
+                : $"the game failed {(failures == 2 ? "twice" : $"{failures} times")} with this setting ({lastReason})" +
+                  (controlled ? " but started fine without it" : "");
             return null;
         }
-        throw new TuneAbortedException($"the run failed {maxAttempts} times in a row: {lastReason}");
+        throw new TuneAbortedException($"the run failed {failures} times in a row: {lastReason}" +
+            (spell ? ". The game keeps failing to start on this PC right now (also with settings that ran fine); option R resumes the tune later" : ""));
     }
 
     private RunRecord AddRecord(TuneConfig config, RunRequest req, RunOutcome o, bool counted, string comparisonId)
@@ -1107,8 +1234,16 @@ public sealed class Tuner
             ServerCores = o.ServerCores is double sc ? Math.Round(sc, 2) : null,
             Disturbed = o.Disturbed,
             CourseRatio = o.CourseRatio is double cr ? Math.Round(cr, 3) : null,
+            StartupFailure = o.StartupFailure,
         };
         if (req.Purpose == RunPurpose.Throwaway) r.Valid = false;
+        // The versions the benchmark actually ran: detection reads the Player.log of the last time the game was played,
+        // which can be from another build (a beta branch played before switching back).
+        if (_s.Profile.Game is { } game)
+        {
+            if (o.GameVersion.Length > 0) game.GameVersion = o.GameVersion;
+            if (o.UnityVersion.Length > 0) game.UnityVersion = o.UnityVersion;
+        }
         _s.Runs.Add(r);
         Save();
         return r;

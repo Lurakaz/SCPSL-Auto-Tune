@@ -15,6 +15,8 @@ public sealed record PlayerLogInfo
     public string GameVersion { get; init; } = "";
     public bool JoinedServer { get; init; }
     public int RoundRestarts { get; init; }
+    /// <summary>How far the client got towards joining the benchmark server.</summary>
+    public JoinStage Stage { get; init; }
 
     public GraphicsApi? Api => Device switch
     {
@@ -25,8 +27,64 @@ public sealed record PlayerLogInfo
     };
 }
 
+/// <summary>
+/// How far an SCP:SL client got towards joining a server, from its Player.log: it connects, loads the map, then logs in
+/// (the server checks the login with SCP:SL's central servers) and is let in.
+/// </summary>
+public enum JoinStage
+{
+    /// <summary>Not connecting yet (starting up, main menu).</summary>
+    Starting,
+    /// <summary>Connected to the server, loading the map.</summary>
+    LoadingMap,
+    /// <summary>Map loaded, logging in.</summary>
+    LoggingIn,
+    /// <summary>The server let it in.</summary>
+    Joined,
+}
+
 public static partial class PlayerLogParser
 {
+    /// <summary>Player.log lines that mark each <see cref="JoinStage"/> (SCP:SL 14.2).</summary>
+    private const string ConnectingMarker = "Connection IP set to ";
+    private static readonly string[] MapLoadedMarkers = { "Loaded scene 'Facility'", "SceneLoaded 2. Facility" };
+    private const string JoinedMarker = "You have been authenticated";
+
+    /// <summary>Where the client was, in words ("while loading the map").</summary>
+    public static string StageText(JoinStage stage) => stage switch
+    {
+        JoinStage.Starting => "while starting",
+        JoinStage.LoadingMap => "while loading the map",
+        JoinStage.LoggingIn => "while logging in to the benchmark server",
+        _ => "after joining the benchmark server",
+    };
+
+    /// <summary>
+    /// What a process exit code says (Windows status codes of a crash, or a plain exit), e.g. "exit code 0xC0000005,
+    /// an access violation".
+    /// </summary>
+    public static string ExitCodeText(int code)
+    {
+        string? what = unchecked((uint)code) switch
+        {
+            0 => "the game ended itself",
+            1 => "the game ended itself or another program ended it",
+            0xC0000005 => "an access violation",
+            0xC0000409 => "a fail-fast (a fatal error check in the game or a driver)",
+            0xC0000374 => "heap corruption",
+            0xC00000FD => "a stack overflow",
+            0xC000001D => "an illegal instruction",
+            0xC0000096 => "a privileged instruction",
+            0xC0000420 => "an assertion failure",
+            0xE06D7363 => "an unhandled C++ exception",
+            0x40010004 => "another program ended it",
+            0xC000013A => "it was closed with Ctrl+C",
+            _ => null,
+        };
+        string hex = code is >= 0 and < 256 ? code.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"0x{unchecked((uint)code):X8}";
+        return what == null ? $"exit code {hex}" : $"exit code {hex}, {what}";
+    }
+
     /// <summary>Unity's internal names for gfx-threading-mode values 0..6.</summary>
     public static readonly IReadOnlyDictionary<string, int> ThreadingModes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
     {
@@ -89,8 +147,15 @@ public static partial class PlayerLogParser
         string d3dFallback = "";
         bool vulkanSeen = false, joined = false;
         int restarts = 0;
+        var stage = JoinStage.Starting;
         foreach (var line in lines)
         {
+            if (stage < JoinStage.LoadingMap && line.Contains(ConnectingMarker, StringComparison.Ordinal))
+                stage = JoinStage.LoadingMap;
+            if (stage < JoinStage.LoggingIn && MapLoadedMarkers.Any(m => line.Contains(m, StringComparison.Ordinal)))
+                stage = JoinStage.LoggingIn;
+            if (stage < JoinStage.Joined && line.Contains(JoinedMarker, StringComparison.Ordinal))
+                stage = JoinStage.Joined;
             if (device.Length == 0)
             {
                 var m = ForcingRx().Match(line);
@@ -139,6 +204,7 @@ public static partial class PlayerLogParser
             GameVersion = game,
             JoinedServer = joined,
             RoundRestarts = restarts,
+            Stage = stage,
         };
     }
 

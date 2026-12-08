@@ -107,26 +107,30 @@ public static class TuneSummary
     }
 
     /// <summary>
-    /// The CPU the local benchmark server used in the measured runs (median over every counted run that recorded it),
-    /// as a share of the PC's threads. In a real match the server runs elsewhere, so the game has that CPU to itself;
-    /// a large share can favour settings that leave cores free. Null when fewer than three runs recorded it.
+    /// The CPU the local benchmark server used in the measured runs, and whether it took CPU time from the game (medians
+    /// over the counted runs that recorded the game's, the server's and other programs' CPU use). It did only if the
+    /// three together left less than a core idle, or less than twice what the server used. In a real match the server
+    /// runs on another machine, so a server that competed for the CPU can favour settings that leave cores free. Null
+    /// when fewer than three runs recorded it.
     /// </summary>
-    public static (string Text, double Cores, double Share)? Server(TuneState s)
+    public static (string Text, double Cores, bool Competes)? Server(TuneState s)
     {
-        var runs = s.Runs.Where(r => r.Valid && r.Counted && r.ServerCores is double).ToList();
+        var runs = s.Runs.Where(r => r.Valid && r.Counted && r.ServerCores is double && r.ProcessCpuCores is double && r.BackgroundCores is double).ToList();
         if (runs.Count < 3) return null;
-        double cores = Median(runs.Select(r => r.ServerCores!.Value));
-        int threads = Math.Max(1, s.Profile.Cpu.Threads);
-        double share = cores / threads;
-        string text = string.Create(Ci, $"the local benchmark server used about {cores:0.0} CPU cores per run ({share * 100:0}% of {threads} threads)") +
-                      (share >= ServerShareNote
-                          ? "; in real matches the server is elsewhere, so settings with more worker threads may do slightly better there than measured"
-                          : "; too little to change which settings win");
-        return (text, cores, share);
+        double server = Median(runs.Select(r => r.ServerCores!.Value));
+        double game = Median(runs.Select(r => r.ProcessCpuCores!.Value));
+        double other = Median(runs.Select(r => r.BackgroundCores!.Value));
+        int cores = Math.Max(1, s.Profile.Cpu.PhysicalCores);
+        double idle = cores - game - server - other;
+        bool competes = idle < Math.Max(1.0, 2 * server);
+        string text = string.Create(Ci, $"the local benchmark server used about {server:0.0} CPU cores per run; with the game's {game:0.0} " +
+                                        $"and other programs' {other:0.0}, about {Math.Max(0, idle):0.0} of the {cores} cores stayed idle") +
+                      (competes
+                          ? ", so the server took CPU time from the game. In real matches the server is elsewhere, so settings with more " +
+                            "worker threads may do slightly better there than measured"
+                          : ", so it did not take CPU time from the game");
+        return (text, server, competes);
     }
-
-    /// <summary>The share of the PC's threads the benchmark server must use before the report says it can matter.</summary>
-    public const double ServerShareNote = 0.08;
 
     private static double Median(IEnumerable<double> values)
     {
@@ -243,7 +247,8 @@ public static class TuneSummary
         {
             foreach (var c in r.Candidates)
             {
-                string d = c.FailReason != null ? "dropped (the game could not run it)"
+                string d = c.FailReason != null
+                    ? c.EnvironmentFailure ? "not measured (the game kept failing to start, also with other settings)" : "dropped (the game could not run it)"
                     : lows ? $"{Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows"
                     : Pct(c.Decision.MeanAvgPct);
                 details.Add($"{label(c.Config)} vs {value(r.Baseline)}: {d}");
@@ -261,7 +266,7 @@ public static class TuneSummary
         var nums = new List<string>();
         foreach (var c in r.Candidates)
         {
-            if (c.FailReason != null) { nums.Add("failed: " + c.FailReason); continue; }
+            if (c.FailReason != null) { nums.Add((c.EnvironmentFailure ? "not measured: " : "failed: ") + c.FailReason); continue; }
             if (c.ScreenAvgPct is double sa) nums.Add($"quick check {Pct(sa)} avg, {Pct(c.ScreenLow1Pct ?? 0)} 1% lows");
             if (c.ConfirmAvgPct is double ca) nums.Add($"full comparison {Pct(ca)} avg, {Pct(c.ConfirmLow1Pct ?? 0)} 1% lows");
         }
@@ -275,6 +280,7 @@ public static class TuneSummary
             ExtraOutcome.Loss => ("unchanged (slower)", Tone.Neutral),
             ExtraOutcome.Failed => ("unchanged (the game failed with it)", Tone.Bad),
             ExtraOutcome.Skipped => ("not tested", Tone.Info),
+            ExtraOutcome.NotMeasured => ("unchanged (not measured: the game kept failing to start)", Tone.Neutral),
             _ => ("not run", Tone.Info),
         };
         string details = nums.Count > 0 ? string.Join("; ", nums) : r.Note;

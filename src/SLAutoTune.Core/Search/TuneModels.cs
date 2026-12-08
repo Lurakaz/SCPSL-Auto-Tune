@@ -121,6 +121,15 @@ public sealed class RunOutcome
     /// again. <see cref="FailReason"/> says what.
     /// </summary>
     public bool Disturbed { get; set; }
+    /// <summary>
+    /// The run failed before the benchmark scene was ready: the game closed or crashed while starting, loading the map
+    /// or joining, or it did not join in time. On some PCs that happens now and then with any settings (see
+    /// <see cref="Tuner"/>), so it is not held against a setting that otherwise runs.
+    /// </summary>
+    public bool StartupFailure { get; set; }
+    /// <summary>The game and Unity versions the run's own Player.log reports (empty when it did not say).</summary>
+    public string GameVersion { get; set; } = "";
+    public string UnityVersion { get; set; } = "";
 }
 
 public sealed class RunRecord
@@ -156,6 +165,8 @@ public sealed class RunRecord
     public bool Disturbed { get; set; }
     /// <summary>See <see cref="RunOutcome.CourseRatio"/> (null when the run could not be compared, and in older sessions).</summary>
     public double? CourseRatio { get; set; }
+    /// <summary>See <see cref="RunOutcome.StartupFailure"/> (false in older sessions).</summary>
+    public bool StartupFailure { get; set; }
 }
 
 public sealed class CandidateResult
@@ -171,6 +182,11 @@ public sealed class CandidateResult
     public bool DecisionIsInverted { get; set; }
     /// <summary>Set when the game failed with this candidate (fine-tuning checks only); never adopted.</summary>
     public string? FailReason { get; set; }
+    /// <summary>
+    /// The candidate could not be measured because the game kept failing to start on this PC, also with settings that
+    /// run fine: not a verdict on the setting (with <see cref="FailReason"/>).
+    /// </summary>
+    public bool EnvironmentFailure { get; set; }
     /// <summary>
     /// 95% margin (plus or minus, percent) of the mean average-FPS and 1% low deltas, from the session's noise and the
     /// runs this candidate was compared with (null in older sessions).
@@ -281,6 +297,8 @@ public enum ExtraOutcome
     Skipped,
     /// <summary>Won alone, but the combined check of all adopted settings did not hold up, so it was dropped.</summary>
     Reverted,
+    /// <summary>Could not be measured: the game kept failing to start on this PC, also with settings that run fine.</summary>
+    NotMeasured,
 }
 
 /// <summary>What the fine-tuning step found for one check.</summary>
@@ -309,6 +327,8 @@ public sealed class ExtraCandidateResult
     public double? ConfirmAvgPct { get; set; }
     public double? ConfirmLow1Pct { get; set; }
     public string? FailReason { get; set; }
+    /// <summary>See <see cref="CandidateResult.EnvironmentFailure"/>.</summary>
+    public bool EnvironmentFailure { get; set; }
 }
 
 public sealed record TuneResult(TuneConfig Final, string Reason, double? VsStockPct, double? VsPriorPct);
