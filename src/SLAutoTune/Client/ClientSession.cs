@@ -32,6 +32,19 @@ public sealed class ClientSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The exit code of the client this session launched, once it has exited (null while it runs, or when the game
+    /// re-launched itself and the code of the newer process cannot be read).
+    /// </summary>
+    public int? ExitCode
+    {
+        get
+        {
+            try { return _process is { HasExited: true } p ? p.ExitCode : null; }
+            catch { return null; }
+        }
+    }
+
     public static ClientSession Start(GameInstall game, string playerLog, int port, GraphicsApi api, string? gcLog)
     {
         var s = new ClientSession(game);

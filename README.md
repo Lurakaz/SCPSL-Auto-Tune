@@ -65,6 +65,7 @@ Press **0** on any screen to go back. **Ctrl+C** stops a running task safely; yo
 | "frame rate is pinned" | Turn off VSync and any FPS limit, in the game, in the NVIDIA/AMD control panel and in RivaTuner. |
 | Runs keep failing because of focus | Don't click other windows. Turn off notifications and overlays during the tune. |
 | The game crashes during runs | Close programs that hook into games (OBS game capture, Discord overlay, RivaTuner, ReShade). The tool names them. |
+| Runs fail before the benchmark starts ("did not join", "closed while loading the map") | Usually Steam, SCP:SL's login servers or the PC, not the setting. The tool waits and tries again without holding it against the setting, and only drops a setting if the game starts fine without it. The report says where the game stopped and its exit code. |
 | "no frames captured" on Vulkan (NVIDIA) | NVIDIA Control Panel → Manage 3D settings → *Vulkan/OpenGL present method* → *Prefer layered on DXGI swapchain*. |
 | Vulkan stutters at first | Run option **4** (shader warm-up). |
 | DirectX 12 won | It can win benchmarks but feel worse in real matches. Play a few rounds before keeping it. |

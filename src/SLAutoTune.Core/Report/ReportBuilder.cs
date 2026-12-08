@@ -238,12 +238,18 @@ public static class ReportBuilder
         sb.AppendLine();
     }
 
-    /// <summary>"ok", "warm-up (not counted)", "not counted: something slowed it down..." or "FAILED: ...".</summary>
-    private static string RunStatus(RunRecord r) =>
-        r.Role == "throwaway" ? "warm-up (not counted)"
-        : r.Valid ? "ok"
-        : r.Disturbed ? "not counted: " + r.FailReason
-        : "FAILED: " + r.FailReason;
+    /// <summary>
+    /// "ok", "warm-up (not counted)", "check launch: the game started (not counted)", "not counted: something slowed it
+    /// down..." or "FAILED: ..." (also for a warm-up or check launch that failed).
+    /// </summary>
+    private static string RunStatus(RunRecord r) => r.Role switch
+    {
+        "throwaway" => r.FailReason == null ? "warm-up (not counted)" : "warm-up FAILED: " + r.FailReason,
+        "control" => r.FailReason == null ? "check launch: the game started (not counted)" : "check launch FAILED: " + r.FailReason,
+        _ => r.Valid ? "ok"
+            : r.Disturbed ? "not counted: " + r.FailReason
+            : "FAILED: " + r.FailReason,
+    };
 
     private static void Section(StringBuilder sb, string title)
     {
@@ -301,6 +307,7 @@ public static class ReportBuilder
         ExtraOutcome.Failed => "FAILED",
         ExtraOutcome.Skipped => "skipped",
         ExtraOutcome.Reverted => "dropped",
+        ExtraOutcome.NotMeasured => "not measured",
         _ => "not run",
     };
 
@@ -416,8 +423,8 @@ public static class ReportBuilder
                   .Append("</td><td class=\"n\">").Append(r.FocusPct.ToString("0", Ci)).Append("%</td><td class=\"n\">")
                   .Append(r.BackgroundCores is double bg ? bg.ToString("0.0", Ci) : "-").Append("</td><td class=\"n\">")
                   .Append(r.ServerCores is double sv ? sv.ToString("0.0", Ci) : "-").Append("</td><td>")
-                  .Append(r.Role == "throwaway" ? "<span class=\"dim\">warm-up</span>" : r.Valid ? "ok"
-                      : "<span class=\"" + (r.Disturbed ? "dim" : "down") + "\">" + E(RunStatus(r)) + "</span>").Append("</td></tr>");
+                  .Append(r.Valid ? "ok"
+                      : "<span class=\"" + (r.Disturbed || r.FailReason == null ? "dim" : "down") + "\">" + E(RunStatus(r)) + "</span>").Append("</td></tr>");
             }
             sb.Append("</table></div></details>");
         }

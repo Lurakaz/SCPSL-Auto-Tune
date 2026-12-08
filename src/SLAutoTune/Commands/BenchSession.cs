@@ -199,7 +199,7 @@ public sealed class BenchSession
                     MeasureSec = App.Args.GetInt("measure", 60),
                     WarmupSec = App.Args.GetInt("warmup-seconds", 20),
                 },
-                GcLog = !App.Args.Has("no-gc-log"),
+                GcLog = App.Args.Has("gc-log"),
                 Power = power,
                 JoinTimeout = TimeSpan.FromSeconds(App.Args.GetInt("join-timeout", 60)),
             };

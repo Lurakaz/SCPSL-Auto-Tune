@@ -15,7 +15,7 @@ public sealed class Args
     private static readonly HashSet<string> FlagOptions = new(StringComparer.OrdinalIgnoreCase)
     {
         "yes", "y", "json", "quick", "full", "verbose", "v", "resume", "fresh", "no-apply", "strict-spec-rule",
-        "skip-shader-warmup", "no-gc-log", "backup-cache", "restore-cache", "game-settings", "no-game-settings",
+        "skip-shader-warmup", "gc-log", "no-gc-log", "backup-cache", "restore-cache", "game-settings", "no-game-settings",
         "keep-harmful", "remove-harmful", "exact", "no-pause", "help", "h", "version", "i-understand",
         "all", "no-color", "ascii", "full-text", "basic-color", "bold", "italic", "reset",
     };

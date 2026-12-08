@@ -24,7 +24,11 @@ public sealed class BenchContext
     public bool RemoveHarmfulKeys { get; set; }
     /// <summary>Extra keys an earlier apply left in the snapshot, mapped to the user's own value (see ExtraLedger).</summary>
     public IReadOnlyDictionary<string, string?> ExtrasRevert { get; init; } = new Dictionary<string, string?>();
-    public bool GcLog { get; init; } = true;
+    /// <summary>
+    /// Write the game's garbage-collector log (GC_PRINT_STATS) to each run's folder. Off unless --gc-log: nothing reads
+    /// it, and it makes the collector write a file from inside the measured game (which ends the process if a write fails).
+    /// </summary>
+    public bool GcLog { get; init; }
     public double MinFocusPct { get; init; } = 98;
     public TimeSpan JoinTimeout { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan WindowTimeout { get; init; } = TimeSpan.FromSeconds(150);

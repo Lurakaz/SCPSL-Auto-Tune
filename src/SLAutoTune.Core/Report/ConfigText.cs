@@ -181,7 +181,7 @@ public static class ConfigText
     /// </summary>
     public static (string Word, Tone Tone) Verdict(ComparisonRecord rec, CandidateResult c)
     {
-        if (c.FailReason != null) return ("FAILED", Tone.Bad);
+        if (c.FailReason != null) return c.EnvironmentFailure ? ("NOT MEASURED", Tone.Neutral) : ("FAILED", Tone.Bad);
         if (rec.Phase == "extras-screen")
         {
             if (c.Decision.Reason.StartsWith("promising", StringComparison.Ordinal)) return ("PROMISING", Tone.Good);
@@ -211,7 +211,7 @@ public static class ConfigText
     /// </summary>
     public static string Reason(ComparisonRecord rec, CandidateResult c)
     {
-        if (c.FailReason != null) return "the game failed with this setting: " + c.FailReason;
+        if (c.FailReason != null) return c.EnvironmentFailure ? c.FailReason : "the game failed with this setting: " + c.FailReason;
         var d = c.Decision;
         int n = c.Rounds.Count;
         if (rec.Phase == "extras-screen")

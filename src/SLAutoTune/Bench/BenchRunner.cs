@@ -75,6 +75,7 @@ public sealed class BenchRunner : IRunExecutor
         FocusSampler? focus = null;
         GpuBusySampler? gpu = null;
         var statusLines = new List<string>();
+        bool sceneReady = false;
         try
         {
             EnsureNoForeignClient();
@@ -101,14 +102,28 @@ public sealed class BenchRunner : IRunExecutor
             }
 
             if (!await client.WaitForWindowAsync(_c.WindowTimeout, ct, pid => capture.AddTargetPid(pid)))
-                return Fail(o, client.HasExited ? ExitReason(cfg, playerLog) : "the game window did not appear");
+                return StartupFail(o, client.HasExited ? ExitReason(cfg, playerLog, client.ExitCode, sceneReady) : "the game window did not appear");
             capture.AddTargetPid(client.Pid);
             client.BringToForeground();
 
             var joined = await tail.WaitForAsync(l => l.Event == "joined", _c.JoinTimeout, ct, OnLine, Abort);
-            if (joined == null) return Fail(o, $"benchmark did not start: the client did not join within {_c.JoinTimeout.TotalSeconds:0} s (known intermittent issue; raise with --join-timeout on slow PCs)");
+            var waited = _c.JoinTimeout;
+            if (joined == null && PlayerLogParser.ParseFile(playerLog).Stage == JoinStage.LoggingIn)
+            {
+                // The map is loaded and only the login is left; the server checks it with SCP:SL's central servers,
+                // which are slow at times. A client that is still getting somewhere gets a little longer.
+                joined = await tail.WaitForAsync(l => l.Event == "joined", LoginGrace, ct, OnLine, Abort);
+                waited += LoginGrace;
+            }
+            if (joined == null)
+            {
+                var stage = PlayerLogParser.ParseFile(playerLog).Stage;
+                return StartupFail(o, $"benchmark did not start: the client did not join within {waited.TotalSeconds:0} s " +
+                                      $"(it was still {StuckText(stage)}; raise the limit with --join-timeout if this PC is just slow)");
+            }
             var ready = await tail.WaitForAsync(l => l.Event == "ready", TimeSpan.FromSeconds(60), ct, OnLine, Abort);
-            if (ready == null) return Fail(o, "the scenario never reported 'ready' (see status.log)");
+            if (ready == null) return StartupFail(o, "the scenario never reported 'ready' (see status.log)");
+            sceneReady = true;
             // Every counted run measures the same scene: all dummies, the same rooms, the same layout.
             if (BenchScene.BuildProblem(ready, statusLines.Select(StatusLine.Parse)) is string build) return Fatal(o, build);
             if (BenchScene.ReadyProblem(ready, _c.Scenario.Bots, _c.SceneHcz, _c.SceneFingerprint) is string scene) return Fail(o, scene);
@@ -120,7 +135,10 @@ public sealed class BenchRunner : IRunExecutor
             }
             // The device lines are at the top of Player.log: a config the game does not run as asked is rejected now
             // instead of after a full measurement.
-            if (CheckRequested(cfg, appliedDoc, PlayerLogParser.ParseFile(playerLog, completeLinesOnly: true), o) is string early)
+            var startLog = PlayerLogParser.ParseFile(playerLog, completeLinesOnly: true);
+            o.GameVersion = startLog.GameVersion;
+            o.UnityVersion = startLog.UnityVersion;
+            if (CheckRequested(cfg, appliedDoc, startLog, o) is string early)
                 return Reject(o, early);
             client.BringToForeground();
             focus = new FocusSampler(() => localClient.Pid);
@@ -218,7 +236,8 @@ public sealed class BenchRunner : IRunExecutor
         }
         catch (RunAbortedException ex)
         {
-            return Fail(o, ex.Message.Contains("exited") ? ExitReason(cfg, playerLog) : ex.Message);
+            o.StartupFailure = !sceneReady;
+            return Fail(o, ex.Message.Contains("exited") ? ExitReason(cfg, playerLog, client?.ExitCode, sceneReady) : ex.Message);
         }
         catch (OperationCanceledException)
         {
@@ -365,6 +384,25 @@ public sealed class BenchRunner : IRunExecutor
         return o;
     }
 
+    /// <summary>A failure before the benchmark scene was ready (see <see cref="RunOutcome.StartupFailure"/>).</summary>
+    private static RunOutcome StartupFail(RunOutcome o, string reason)
+    {
+        o.StartupFailure = true;
+        return Fail(o, reason);
+    }
+
+    /// <summary>Extra wait for a client that has loaded the map and is logging in when the join timeout runs out.</summary>
+    private static readonly TimeSpan LoginGrace = TimeSpan.FromSeconds(30);
+
+    /// <summary>Where a client that did not join in time got stuck, in words.</summary>
+    private static string StuckText(JoinStage stage) => stage switch
+    {
+        JoinStage.Starting => "starting (it never connected to the benchmark server)",
+        JoinStage.LoadingMap => "loading the map",
+        JoinStage.LoggingIn => "logging in (the server checks the login with SCP:SL's central servers)",
+        _ => "joining: the server let it in, but the benchmark plugin did not see it",
+    };
+
     /// <summary>The game ran something other than the requested config: retrying won't help, the tuner drops the candidate.</summary>
     private static RunOutcome Reject(RunOutcome o, string reason)
     {
@@ -396,8 +434,11 @@ public sealed class BenchRunner : IRunExecutor
         return null;
     }
 
-    /// <summary>Why the game is gone: crashed or exited, and which overlay or capture hooks were loaded (from Player.log).</summary>
-    private static string ExitReason(TuneConfig cfg, string playerLog)
+    /// <summary>
+    /// Why the game is gone: crashed (Unity's crash handler wrote to Player.log) or closed without a word, when (from
+    /// how far Player.log got), its exit code, and which overlay or capture hooks were loaded.
+    /// </summary>
+    private static string ExitReason(TuneConfig cfg, string playerLog, int? exitCode, bool sceneReady)
     {
         List<string> lines;
         try
@@ -411,7 +452,9 @@ public sealed class BenchRunner : IRunExecutor
         catch (Exception) { lines = new List<string>(); }
         bool crashed = lines.Any(l => l.StartsWith("Crash!!!", StringComparison.Ordinal));
         var hooks = PlayerLogParser.HookPrograms(lines);
-        string msg = crashed ? "the game crashed during the run" : "the game exited during the run";
+        string when = sceneReady ? "during the run" : PlayerLogParser.StageText(PlayerLogParser.Parse(lines).Stage);
+        string msg = crashed ? $"the game crashed {when}" : $"the game closed {when} without an error message";
+        if (exitCode is int code) msg += $" ({PlayerLogParser.ExitCodeText(code)})";
         if (hooks.Count > 0)
             msg += $" (loaded into the game: {string.Join(", ", hooks)}; overlay and capture hooks are a common cause of crashes, close them if it happens again)";
         else if (crashed && cfg.Api == GraphicsApi.Vulkan)

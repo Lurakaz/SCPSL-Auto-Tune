@@ -376,7 +376,8 @@ public static class ExtrasTests
             var r = state.ExtraResults.First(x => x.Id == "flip");
             T.Eq(ExtraOutcome.Failed, r.Outcome, "marked failed");
             T.True(!res.Final.ExtraSettings.Any(x => x.Key == ExtraKeys.D3D11FlipMode), "never applied");
-            T.Eq(2, state.Runs.Count(x => x.FailReason != null && x.Role != "throwaway"), "measured twice (one retry), then dropped");
+            T.Eq(3, state.Runs.Count(x => x.FailReason != null && x.Role != "throwaway"), "two tries, a check launch without it (fine), one last try, then dropped");
+            T.Eq(1, state.Runs.Count(x => x.Role == "control" && x.FailReason == null), "the check launch started fine");
         });
 
         T.Run("the flip check only runs on DX11; job batching runs on every API", () =>

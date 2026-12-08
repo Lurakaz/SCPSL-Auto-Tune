@@ -76,9 +76,11 @@ public sealed class SimExecutor : IRunExecutor
         var mid = start.AddMinutes(len * 0.6);
         if (request.Purpose == RunPurpose.Measure) MeasuredRuns++;
         if (FailEveryNth > 0 && Launches % FailEveryNth == 0)
-            return Task.FromResult(new RunOutcome { Ok = false, FailReason = "benchmark did not start (simulated no-join)", StartUtc = start, EndUtc = start.AddMinutes(len) });
+            return Task.FromResult(new RunOutcome { Ok = false, StartupFailure = true, FailReason = "benchmark did not start (simulated no-join)", StartUtc = start, EndUtc = start.AddMinutes(len) });
+        if (StartupFailOnLaunch?.Invoke(Launches) == true)
+            return Task.FromResult(new RunOutcome { Ok = false, StartupFailure = MarkStartupFailures, FailReason = "the game closed while loading the map without an error message (simulated)", StartUtc = start, EndUtc = start.AddMinutes(0.5) });
         if (FailWhen != null && FailWhen(config))
-            return Task.FromResult(new RunOutcome { Ok = false, FailReason = "the game exited before its window appeared (simulated)", StartUtc = start, EndUtc = start.AddMinutes(0.5) });
+            return Task.FromResult(new RunOutcome { Ok = false, StartupFailure = true, FailReason = "the game exited before its window appeared (simulated)", StartUtc = start, EndUtc = start.AddMinutes(0.5) });
         if (RejectWhen != null && RejectWhen(config))
             return Task.FromResult(new RunOutcome { Ok = false, Rejected = true, FailReason = "the game ran another mode (simulated)", StartUtc = start, EndUtc = start.AddMinutes(1) });
         if (CapWhen != null && CapWhen(config) && request.Purpose == RunPurpose.Measure)
@@ -115,11 +117,24 @@ public sealed class SimExecutor : IRunExecutor
             FramesPerSecond = trace,
             BackgroundCores = request.Purpose == RunPurpose.Measure ? BackgroundOnLaunch?.Invoke(Launches) : null,
             ServerCores = request.Purpose == RunPurpose.Measure ? ServerCores : null,
+            ProcessCpuCores = request.Purpose == RunPurpose.Measure ? GameCores : null,
+            GameVersion = GameVersion,
         });
     }
 
     /// <summary>CPU cores the simulated benchmark server uses in each measured run (null: not recorded).</summary>
     public double? ServerCores { get; init; }
+    /// <summary>CPU cores the simulated game uses in each measured run (null: not recorded).</summary>
+    public double? GameCores { get; init; }
+    /// <summary>The game version the simulated runs' Player.log reports.</summary>
+    public string GameVersion { get; init; } = "";
+    /// <summary>Launch n (1-based, every launch counted) fails before the benchmark starts, whatever the settings.</summary>
+    public Func<int, bool>? StartupFailOnLaunch { get; init; }
+    /// <summary>
+    /// False: those failures are not marked as startup failures, so the tuner treats them like any failure (the rules
+    /// of version 1.1.0, for comparison).
+    /// </summary>
+    public bool MarkStartupFailures { get; init; } = true;
 
     public Task WaitForQuietPcAsync(CancellationToken ct)
     {
@@ -142,7 +157,8 @@ public sealed class SilentUi : ITunerUi
     public void Section(string title, string detail) { }
     public void Note(string message) => Notes.Add(message);
     public void Outcome(string message) => Notes.Add(message);
-    public void Warn(string message) { }
+    public List<string> Warnings { get; } = new();
+    public void Warn(string message) => Warnings.Add(message);
     public void RunStarted(RunProgress progress) { }
     public void RunFinished(RunProgress progress, RunOutcome outcome, double? provisionalDeltaPct) { }
     public void ComparisonDone(ComparisonRecord comparison) { }
@@ -454,7 +470,7 @@ public static class SimulationTests
             var workers = state.Comparisons.First(c => c.Phase == "workers");
             var w5 = workers.Candidates.Single(c => c.Config.Workers == 5);
             T.True(w5.FailReason != null, "the failing candidate is marked failed");
-            T.Eq(2, exec.Launched.Count(l => l.Config.Workers == 5 && !l.Config.IsStock), "a droppable candidate gets two tries");
+            T.Eq(3, exec.Launched.Count(l => l.Config.Workers == 5 && !l.Config.IsStock), "a candidate that fails to start gets two tries, then one last try after a check launch without it");
             T.True(res.Final.Workers != 5, "never adopted");
         });
 

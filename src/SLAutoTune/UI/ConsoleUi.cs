@@ -575,6 +575,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     private string What(RunProgress p)
     {
         if (p.Role == "warmup") return $"warm-up launch on {p.Config.Api.DisplayName()} (not measured)";
+        if (p.Role == "control") return $"check launch: {p.Config.ShortName} (not measured)";
         string what;
         if (p.Role == "baseline" || p.Baseline == null)
         {
@@ -605,7 +606,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         string what = What(p);
         if (p.Attempt > 1) what += " (retry)";
         if (what.Length > w) what = what[..Math.Max(0, w - G.Ellipsis.Length)] + G.Ellipsis;
-        string index = p.Role == "warmup" ? new string(' ', 5) : $"{p.IndexInBlock,2}/{p.BlockTotal,-2}";
+        string index = p.Role is "warmup" or "control" ? new string(' ', 5) : $"{p.IndexInBlock,2}/{p.BlockTotal,-2}";
         return ($"    {mark} ", $"{index}  {what.PadRight(w)}");
     }
 
@@ -713,7 +714,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
                 spans.Add(S(fm + fr, Bad));
                 spans.Add(S("  FAILED: " + o.FailReason, Bad));
             }
-            else if (p.Role == "warmup")
+            else if (p.Role is "warmup" or "control")
             {
                 var st = o.Stats;
                 var (mark, rest) = RunParts(G.Hollow, p);
