@@ -97,6 +97,12 @@ public static class TuneCommand
         try { apiChoice = ParseApi(a.Get("api")); }
         catch (ArgumentException ex) { ui.Error(ex.Message); return 1; }
         int rounds = Math.Max(2, a.GetInt("rounds", 2));
+        if (a.Has("affinity-check") && a.Has("no-affinity-check"))
+        {
+            ui.Error("--affinity-check and --no-affinity-check cannot be combined.");
+            return 1;
+        }
+        var affinityCheck = a.Has("no-affinity-check") ? AffinityCheck.Off : a.Has("affinity-check") ? AffinityCheck.On : AffinityCheck.Auto;
         var extras = ExtrasSelection.Default;
 
         // Detected before the resume question: a tune measured with another game build or GPU driver is not resumed.
@@ -201,7 +207,7 @@ public static class TuneCommand
         string pipelineKey = ExtraKeys.PipelineKey(k => baseValues.GetValueOrDefault(k));
         bool warm = BenchSession.ShaderCacheWarm(app, profile, game, pipelineKey);
         bool vulkanInvolved = apiChoice == ApiChoice.Vulkan || (apiChoice == ApiChoice.Auto && mode == TuneMode.Full);
-        ShowPlan(ui, mode, apiChoice, chosenHow, currentApi, measured, warm && vulkanInvolved, vulkanInvolved && !a.Has("skip-shader-warmup"), profile, keys);
+        ShowPlan(ui, mode, apiChoice, chosenHow, currentApi, measured, warm && vulkanInvolved, vulkanInvolved && !a.Has("skip-shader-warmup"), profile, keys, affinityCheck);
         BenchSession.WarnAboutHooks(ui);
         ui.ConfirmStart($"{(resumed ? "resume" : "start")} the {mode.ToString().ToLowerInvariant()} tune");
 
@@ -244,6 +250,7 @@ public static class TuneCommand
             Decision = new DecisionOptions { ConfirmMarginalWins = !a.Has("strict-spec-rule") },
             Extras = extras,
             BaseExtraValues = baseValues,
+            AffinityCheck = affinityCheck,
         };
 
         var session = new BenchSession { App = app, Game = game, Profile = profile, SessionDir = sessionDir };
@@ -369,6 +376,7 @@ public static class TuneCommand
             undo = ReportBuilder.UndoCommand,
             aborted = state.Aborted ? state.AbortReason : null,
             fineTuning = state.ExtraResults.Count > 0 ? state.ExtraResults : null,
+            affinity = state.Affinity,
         };
         return rc;
     }
@@ -409,7 +417,7 @@ public static class TuneCommand
 
     /// <summary>What the tune is about to do, how long it takes, and what happens to the game files.</summary>
     private static void ShowPlan(ConsoleUi ui, TuneMode mode, ApiChoice api, string chosenHow, GraphicsApi? current, ApiMeasurement? measured,
-        bool cacheWarm, bool shaderWarmup, SystemProfile profile, IReadOnlySet<string> keys)
+        bool cacheWarm, bool shaderWarmup, SystemProfile profile, IReadOnlySet<string> keys, AffinityCheck affinityCheck)
     {
         bool full = mode == TuneMode.Full;
         bool compare = full && api == ApiChoice.Auto;
@@ -446,7 +454,12 @@ public static class TuneCommand
         if (compare) steps.Add("DX11 flip model (if DirectX 11 wins)");
         else if (final == GraphicsApi.DX11) steps.Add("DX11 flip model");
         steps.Add("final check against Northwood's stock config");
+        var affinity = affinityCheck == AffinityCheck.Off ? null
+            : CpuAffinity.Plan(profile.Cpu, reserveFirstCore: full || affinityCheck == AffinityCheck.On, out _);
+        if (affinity != null)
+            steps.Add($"then, for information, the result on every CPU vs the game kept on {affinity.Title} ({CpuAffinity.Words(affinity.Mask)})");
         string time = full ? "about 2.5-3 hours" : final == GraphicsApi.DX11 ? "about 75-105 minutes" : "about 70-85 minutes";
+        if (affinity != null && !full) time += ", plus about 5-20 minutes for the CPU affinity check";
         var rows = new List<Span[]>
         {
             new[] { S("API       ", Dim), S(apiRow, Strong) },

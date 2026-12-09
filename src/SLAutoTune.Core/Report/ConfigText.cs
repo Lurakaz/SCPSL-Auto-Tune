@@ -37,6 +37,17 @@ public static class ConfigText
 
     /// <summary>One line, e.g. "Vulkan, 4 job workers, threading mode 6 (split graphics jobs), default sync, job batching on".</summary>
     public static string Describe(TuneConfig c)
+        => c.AffinityMask == 0 ? DescribeSettings(c) : DescribeSettings(c) + ", " + AffinityWords(c.AffinityMask);
+
+    /// <summary>
+    /// "the game kept on CPUs 2-11" (brief: "only CPUs 2-11"); for 0, Windows' own scheduling: "the game on every CPU"
+    /// (brief: "every CPU").
+    /// </summary>
+    public static string AffinityWords(ulong mask, bool brief = false)
+        => mask == 0 ? (brief ? "every CPU" : "the game on every CPU")
+            : (brief ? "only " : "the game kept on ") + CpuAffinity.Words(mask);
+
+    private static string DescribeSettings(TuneConfig c)
     {
         var extras = ExtraWords(c.ExtraSettings);
         if (c.IsStock) return $"Northwood's stock boot.config on {c.Api.DisplayName()}" + (extras.Count > 0 ? ", " + string.Join(", ", extras) : "");
@@ -70,10 +81,18 @@ public static class ConfigText
     /// </summary>
     public static string Change(TuneConfig b, TuneConfig c, bool brief = false)
     {
+        string settings = SettingsChange(b, c, brief);
+        if (c.AffinityMask == b.AffinityMask) return settings;
+        string cpus = AffinityWords(c.AffinityMask, brief);
+        return settings == "same settings" ? cpus : settings + ", " + cpus;
+    }
+
+    private static string SettingsChange(TuneConfig b, TuneConfig c, bool brief)
+    {
         if (c.IsStock && !b.IsStock) return "Northwood's stock config";
         if (c.IsCurrent && !b.IsCurrent) return "your boot.config as it is";
         bool bPlain = !b.IsStock && !b.IsCurrent, cPlain = !c.IsStock && !c.IsCurrent;
-        if (!bPlain && cPlain) return brief ? c.ShortName : Describe(c);
+        if (!bPlain && cPlain) return brief ? (c with { AffinityMask = 0 }).ShortName : DescribeSettings(c);
         var parts = new List<string>();
         if (c.Api != b.Api)
         {
@@ -169,11 +188,16 @@ public static class ConfigText
         "extras" => "Fine-tuning (full comparison)",
         "extras-check" => "Fine-tuning (combined check)",
         "confirm" => "Final check",
+        "affinity-screen" => "CPU affinity (quick check)",
+        "affinity" => "CPU affinity",
         "bench" => "A/B test",
         "apitest" => "Graphics API test",
         "warmup" => "Warm-up",
         _ => phase,
     };
+
+    /// <summary>A one-round screen (fine-tuning or CPU affinity quick check): it never decides, it picks what gets a full comparison.</summary>
+    public static bool IsScreen(string phase) => phase is "extras-screen" or "affinity-screen";
 
     /// <summary>
     /// Short verdict for a candidate of a finished comparison. In inverted comparisons (final check, combined check)
@@ -182,7 +206,7 @@ public static class ConfigText
     public static (string Word, Tone Tone) Verdict(ComparisonRecord rec, CandidateResult c)
     {
         if (c.FailReason != null) return c.EnvironmentFailure ? ("NOT MEASURED", Tone.Neutral) : ("FAILED", Tone.Bad);
-        if (rec.Phase == "extras-screen")
+        if (IsScreen(rec.Phase))
         {
             if (c.Decision.Reason.StartsWith("promising", StringComparison.Ordinal)) return ("PROMISING", Tone.Good);
             return c.Decision.MeanAvgPct <= -1.5 ? ("SLOWER", Tone.Bad) : ("NO GAIN", Tone.Neutral);
@@ -214,7 +238,7 @@ public static class ConfigText
         if (c.FailReason != null) return c.EnvironmentFailure ? c.FailReason : "the game failed with this setting: " + c.FailReason;
         var d = c.Decision;
         int n = c.Rounds.Count;
-        if (rec.Phase == "extras-screen")
+        if (IsScreen(rec.Phase))
         {
             return d.Reason.StartsWith("promising", StringComparison.Ordinal)
                 ? "one quick round: promising"
@@ -244,7 +268,8 @@ public static class ConfigText
         int faster = c.Rounds.Count(r => r.DAvgPct > 0);
         int smoother = c.Rounds.Count(r => r.DLow1Pct >= lowsWin);
         int required = n <= 2 ? n : n - 1;
-        string keep = rec.Phase is "bench" or "apitest" ? "" : ": keeps the current setting";
+        // The CPU affinity check changes nothing either way: the tuner says what its result means.
+        string keep = rec.Phase is "bench" or "apitest" or "affinity" ? "" : ": keeps the current setting";
         return d.Verdict switch
         {
             Stats.Verdict.Win when lowsRule => $"smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(smoother)}",

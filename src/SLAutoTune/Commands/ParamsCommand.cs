@@ -33,6 +33,7 @@ public static class ParamsCommand
             Row("Job batching", ManagedKeys.JobBatching, "on vs off", "yes", "yes"),
             Row("DX11 flip model", ExtraKeys.D3D11FlipMode, "game's choice vs flip", "DX11", "if DX11 wins"),
             Row("Final check", "-", "tuned vs stock", "yes", "yes"),
+            Row("CPU affinity", "launch option", "every CPU vs some", "2 CCDs, E-cores", "6+ cores"),
         }, new[] { false, false, false, false, false });
         ui.Wrapped("    ", "A new value is kept only if it is clearly faster (at least 1.5% on average and faster in both rounds) or clearly " +
                            "smoother (1% lows at least 4% better); close calls get a third round. On a PC whose runs vary by more than " +
@@ -51,6 +52,13 @@ public static class ParamsCommand
                            "compares it with 125 µs, 250 µs, 1 ms and 2 ms (steps of x2) and goes on down to 62.5 µs and no spin, or up " +
                            "to 4 ms.", Dim);
         ui.Wrapped("    ", "A setting the game cannot run is dropped and the tune goes on; a crashed run is retried and never counted.", Dim);
+        ui.Wrapped("    ", "CPU affinity (after the final check, for information): the result on every CPU, as Windows schedules it, vs the " +
+                           "game kept on some CPUs: on AMD CPUs with two CCDs the one with the 3D V-Cache (else the first), on Intel CPUs " +
+                           "with E-cores the P-cores, and in the full tune on other CPUs with 6 or more cores every core but the first, " +
+                           "which Windows uses most for its own work. A quick round first, a full comparison if it looks faster. " +
+                           "boot.config cannot set this, so it never changes the result: if it is faster, the result shows a Steam " +
+                           "launch option that does it. --affinity-check runs it in the quick tune on every CPU, --no-affinity-check " +
+                           "skips it.", Dim);
 
         ui.Heading("Always");
         ui.Wrapped("    ", $"Fixed: {ManagedKeys.GfxEnableGfxJobs}=1 (0 only with threading mode 2, which needs graphics jobs off).", Text);
@@ -82,6 +90,7 @@ public static class ParamsCommand
             ("slauto-tune apitest", "Vulkan shader warm-up if needed, then Vulkan, DX12 and DX11 compared"),
             ("slauto-tune bench current \"current,nobatch\"", "A/B of one setting on top of your file"),
             ("slauto-tune bench \"dx11 w2 m3 late\" \"dx11 w2 m3 late flip\"", "A/B of the DX11 flip model"),
+            ("slauto-tune bench current \"current cpus=2-11\"", "A/B of keeping the game on CPUs 2-11"),
         };
         int cw = examples.Max(e => e.Item1.Length) + 3;
         bool oneLine = examples.All(e => 4 + cw + e.Item2.Length <= ui.Width);

@@ -183,7 +183,15 @@ public sealed class Tuner
         }
 
         // ---- final check vs stock and vs the rule-based config ---------------------------------
-        return await ConfirmAsync(best, ct);
+        var result = await ConfirmAsync(best, ct);
+
+        // ---- CPU affinity (informational: never changes the result) ----------------------------
+        await AffinityCheckAsync(result.Final, ct);
+
+        _s.Finished = true;
+        _s.CurrentPhase = "done";
+        Save();
+        return result;
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -349,7 +357,7 @@ public sealed class Tuner
         _ui.Phase("Final check", $"The tuned config ({best.ShortName}) vs " +
                                  $"{string.Join(" and ", cands.Select(c => c.IsStock ? "Northwood's stock config" : "the rule-based starting config (" + c.ShortName + ")"))}, " +
                                  "on fresh runs. If it doesn't clearly beat stock, the safer config is kept.");
-        _futureRunsEstimate = 0;
+        _futureRunsEstimate = AffinityRunsEstimate();
         var rec = await CompareAsync("confirm", "tuned config vs Northwood's stock config" + (cands.Count > 1 ? " and the rule-based starting config" : ""),
             best, cands, ct, decideWinner: false, invertDecision: true);
 
@@ -403,10 +411,169 @@ public sealed class Tuner
         _s.FinalVsStockLow1Pct = final.Hash == best.Hash ? finalOverStock.MeanLow1Pct : null;
         // Only when it was measured: a tuned config that is the rule-based one has nothing to compare with.
         _s.FinalVsPriorPct = final.Hash == best.Hash && priorForApi.Hash != best.Hash ? vsPrior : null;
-        _s.Finished = true;
-        _s.CurrentPhase = "done";
         Save();
         return new TuneResult(final, reason, _s.FinalVsStockPct, _s.FinalVsPriorPct);
+    }
+
+    // ---- CPU affinity ------------------------------------------------------------------------------------
+
+    /// <summary>The CPUs the affinity check measures in this tune, or null (<paramref name="skip"/> says why).</summary>
+    private AffinityOption? AffinityPlan(out string skip)
+    {
+        if (_o.AffinityCheck == AffinityCheck.Off)
+        {
+            skip = "turned off with --no-affinity-check";
+            return null;
+        }
+        // Another program (such as Process Lasso) already limits the game's CPUs in this session's runs: the check would
+        // compare its limit with this one, not with Windows' own scheduling.
+        if (_s.Runs.LastOrDefault(r => r.Counted && r.Valid) is { CpuLimit: string limit })
+        {
+            skip = $"the game could use only CPUs {limit} in this tune's runs (another program, such as Process Lasso, limits it, or " +
+                   "SL Auto-Tune itself was started on those CPUs), so there is no run on every CPU to compare with";
+            return null;
+        }
+        bool reserve = _o.Mode == TuneMode.Full || _o.AffinityCheck == AffinityCheck.On;
+        return CpuAffinity.Plan(P.Cpu, reserve, out skip);
+    }
+
+    /// <summary>
+    /// Rough number of runs the affinity check will need: a quick check, and a full comparison after about half of them
+    /// (half of the quick checks of a setting without an effect look promising at 1% noise).
+    /// </summary>
+    private int AffinityRunsEstimate()
+        => AffinityPlan(out _) == null ? 0 : (int)Math.Ceiling(3 + 0.5 * (2 * _o.Rounds + 1));
+
+    /// <summary>
+    /// After the final check: the result on every CPU, as Windows schedules it, vs the game kept on the CPUs of
+    /// <see cref="CpuAffinity.Plan"/>: a one-round quick check and, if that looks faster, a full comparison.
+    /// Informational: boot.config cannot set the CPUs, so this never changes the result; when the game is faster on
+    /// them, the result shows the Steam launch option that does it. A failure here never stops the tune.
+    /// </summary>
+    private async Task AffinityCheckAsync(TuneConfig final, CancellationToken ct)
+    {
+        var plan = AffinityPlan(out string skip);
+        if (plan == null)
+        {
+            _s.Affinity = new AffinityResult { Outcome = AffinityOutcome.Skipped, Note = skip };
+            _ui.Phase("CPU affinity", "skipped: " + skip);
+            Save();
+            return;
+        }
+        var cand = final with { AffinityMask = plan.Mask };
+        var res = new AffinityResult
+        {
+            Kind = plan.Kind,
+            Title = plan.Title,
+            Why = plan.Why,
+            Cpus = plan.Cpus,
+            Mask = plan.Hex,
+            LaunchOption = plan.LaunchOption,
+            BaselineHash = final.Hash,
+            ConfigHash = cand.Hash,
+            Outcome = AffinityOutcome.Pending,
+        };
+        _s.Affinity = res;
+        Save();
+        _ui.Phase("CPU affinity", $"The result on every CPU, as Windows schedules it, vs the game kept on {plan.Title} " +
+                                  $"({CpuAffinity.Words(plan.Mask)}): {plan.Why}. One quick round first; if it looks faster, a full " +
+                                  $"{_o.Rounds}-round comparison. boot.config cannot set this, so it changes nothing by itself: if it is faster, " +
+                                  "the result shows a Steam launch option that does it.");
+        var ids = new List<string>();
+        string title = $"the result on every CPU vs on {plan.Title} ({CpuAffinity.Words(plan.Mask)})";
+        try
+        {
+            _futureRunsEstimate = (int)Math.Ceiling(0.5 * (2 * _o.Rounds + 1));
+            var screen = await CompareAsync("affinity-screen", title, final, new[] { cand }, ct,
+                decideWinner: false, rounds: 1, tolerateCandidateFailures: true);
+            ids.Add(screen.Id);
+            var sc = screen.Candidates[0];
+            var r1 = sc.Rounds.FirstOrDefault();
+            if (r1 != null)
+            {
+                res.ScreenAvgPct = r1.DAvgPct;
+                res.ScreenLow1Pct = r1.DLow1Pct;
+            }
+            if (sc.FailReason != null)
+            {
+                AffinityFailed(res, sc);
+            }
+            else if (r1 == null)
+            {
+                res.Outcome = AffinityOutcome.NotMeasured;
+                res.Note = "not measured: the quick check has no valid round";
+            }
+            else if (!IsPromising(r1))
+            {
+                bool slower = r1.DAvgPct <= -_o.Decision.MinGainPct;
+                res.Outcome = slower ? AffinityOutcome.Slower : AffinityOutcome.NoGain;
+                res.Note = slower ? "slower in the quick check" : "no gain in the quick check";
+            }
+            else
+            {
+                _futureRunsEstimate = 0;
+                var conf = await CompareAsync("affinity", title, final, new[] { cand }, ct, decideWinner: false,
+                    tolerateCandidateFailures: true);
+                ids.Add(conf.Id);
+                var cc = conf.Candidates[0];
+                if (cc.FailReason != null)
+                {
+                    AffinityFailed(res, cc);
+                }
+                else
+                {
+                    res.ConfirmAvgPct = cc.Decision.MeanAvgPct;
+                    res.ConfirmLow1Pct = cc.Decision.MeanLow1Pct;
+                    res.ConfirmMarginAvgPct = cc.MarginAvgPct;
+                    res.Outcome = cc.Decision.Verdict switch
+                    {
+                        Verdict.Win => AffinityOutcome.Faster,
+                        Verdict.Loss => AffinityOutcome.Slower,
+                        _ => AffinityOutcome.NotConfirmed,
+                    };
+                    res.Note = ConfigText.Explain(conf, cc);
+                }
+                conf.Summary = res.Outcome == AffinityOutcome.Faster
+                    ? $"the game kept on {plan.Title} ({CpuAffinity.Words(plan.Mask)}): {res.Note}"
+                    : $"the game stays on every CPU: {res.Note}";
+            }
+        }
+        catch (TuneAbortedException ex)
+        {
+            res.Outcome = AffinityOutcome.NotMeasured;
+            res.FailReason = ex.Message;
+            res.Note = "not measured: " + ex.Message;
+            _ui.Warn($"The CPU affinity check stopped ({ex.Message}). It never changes the result, so the tune is complete without it.");
+        }
+
+        // Runs on "every CPU" that another program had limited compare two limits, not Windows' own scheduling.
+        var limited = _s.Runs.FirstOrDefault(r => ids.Contains(r.ComparisonId) && r.ConfigHash == final.Hash && r.CpuLimit != null);
+        if (limited != null && res.Outcome != AffinityOutcome.NotMeasured)
+        {
+            res.Outcome = AffinityOutcome.NotMeasured;
+            res.Note = $"not measured: the game could use only CPUs {limited.CpuLimit} in the runs that should have used every CPU " +
+                       "(another program, such as Process Lasso, limits it)";
+        }
+
+        _ui.Outcome(res.Outcome switch
+        {
+            AffinityOutcome.Faster => $"the game kept on {plan.Title} ({CpuAffinity.Words(plan.Mask)}): {res.Note}. The boot.config result stays as " +
+                                      "it is; the Steam launch option that keeps the game on these CPUs is shown with the result",
+            AffinityOutcome.Failed or AffinityOutcome.NotMeasured => res.Note,
+            _ => $"the game stays on every CPU: {res.Note}",
+        });
+        Save();
+    }
+
+    /// <summary>
+    /// The candidate kept on the CPUs was dropped in <paramref name="c"/>: the game failed with it, or could not be kept
+    /// on them (<see cref="AffinityOutcome.Failed"/>), or kept failing to start with any settings (not measured).
+    /// </summary>
+    private static void AffinityFailed(AffinityResult res, CandidateResult c)
+    {
+        res.FailReason = c.FailReason;
+        res.Outcome = c.EnvironmentFailure ? AffinityOutcome.NotMeasured : AffinityOutcome.Failed;
+        res.Note = (c.EnvironmentFailure ? "not measured: " : "could not be measured on these CPUs: ") + c.FailReason;
     }
 
     // ---- fine-tuning: job batching, DX11 flip model ---------------------------------------------------
@@ -626,7 +793,8 @@ public sealed class Tuner
         return (int)Math.Ceiling(runs);
     }
 
-    private int ConfirmRunsEstimate() => 2 * _o.Rounds * 2 + 1;
+    /// <summary>Rough number of runs the final check (and the CPU affinity check after it) will need.</summary>
+    private int ConfirmRunsEstimate() => 2 * _o.Rounds * 2 + 1 + AffinityRunsEstimate();
 
     private static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 
@@ -1235,6 +1403,11 @@ public sealed class Tuner
             Disturbed = o.Disturbed,
             CourseRatio = o.CourseRatio is double cr ? Math.Round(cr, 3) : null,
             StartupFailure = o.StartupFailure,
+            ExitCode = o.ExitCode,
+            CrashModule = o.CrashModule,
+            CrashCode = o.CrashCode,
+            CrashSource = o.CrashSource,
+            CpuLimit = o.CpuLimit,
         };
         if (req.Purpose == RunPurpose.Throwaway) r.Valid = false;
         // The versions the benchmark actually ran: detection reads the Player.log of the last time the game was played,
@@ -1358,7 +1531,8 @@ public sealed class Tuner
             ? 2 * r * Neighbours(SpinLadder(_o.Mode), best.SpinTimeNs, ladderRadius).Count : 0;
         int confirm = 2 * r * 2;
         int extras = _o.Extras.IsNone ? 0 : ExtrasRunsEstimate(best, ExtraParameters.All.Where(_o.Extras.Includes).ToList(), 0);
-        string[] order = { "api", "workers", "mode", "sync", "bg", "spin", "extras", "confirm" };
+        int affinity = AffinityRunsEstimate();
+        string[] order = { "api", "workers", "mode", "sync", "bg", "spin", "extras", "confirm", "affinity" };
         int idx = Array.IndexOf(order, phase.StartsWith("workers") ? "workers" : phase);
         int total = 0;
         for (int i = idx + 1; i < order.Length; i++)
@@ -1372,6 +1546,7 @@ public sealed class Tuner
                 "spin" => spin,
                 "extras" => extras,
                 "confirm" => confirm,
+                "affinity" => affinity,
                 _ => 0,
             };
         }

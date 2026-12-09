@@ -8,7 +8,8 @@ namespace SLAutoTune.Core.Config;
 /// "vulkan,w4,m6", "dx11,w2,m3,late", "dx12 w5 m6 sync=wait-for-present", "stock", "stock,vulkan", "current",
 /// "current,nobatch", "dx11 w2 m3 late flip", any "key=value" or "-key", or a path to a boot.config-style
 /// file (optionally "path@vulkan"). Values that are not given come from the rule-based prior for that API
-/// ("current": from the game's boot.config as it is).
+/// ("current": from the game's boot.config as it is). "cpus=2-11" (ranges joined with '+', "cpus=0-7+16-23") or
+/// "aff=FFC" (a hexadecimal mask, as start /affinity takes it) keeps the game on those CPUs.
 /// </summary>
 public static class ConfigSpec
 {
@@ -40,9 +41,11 @@ public static class ConfigSpec
         bool current = tokens.Remove("current");
         if (stock && current) throw new FormatException("'stock' and 'current' cannot be combined");
         GraphicsApi api = defaultApi;
+        ulong affinity = 0;
         foreach (var t in tokens.ToList())
         {
             if (GraphicsApiExtensions.TryParse(t, out var a)) { api = a; tokens.Remove(t); }
+            else if (AffinityToken(t, profile.Cpu) is ulong mask) { affinity = mask; tokens.Remove(t); }
         }
 
         TuneConfig cfg;
@@ -56,8 +59,27 @@ public static class ConfigSpec
 
         var settings = new List<KeySetting>();
         foreach (var t in tokens) settings.AddRange(Token(t, spec));
-        cfg = cfg.WithSettings(settings);
+        cfg = cfg.WithSettings(settings) with { AffinityMask = affinity };
         return Validate(cfg, spec);
+    }
+
+    /// <summary>The mask of a "cpus=2-11" or "aff=FFC" token, or null for any other token.</summary>
+    private static ulong? AffinityToken(string t, CpuInfo cpu)
+    {
+        ulong mask;
+        if (t.StartsWith("cpus=", StringComparison.Ordinal))
+        {
+            if (!CpuAffinity.TryParseList(t["cpus=".Length..], out mask))
+                throw new FormatException($"'{t}': give CPU numbers as Task Manager counts them, e.g. cpus=2-11 or cpus=0-7+16-23");
+        }
+        else if (t.StartsWith("aff=", StringComparison.Ordinal) || t.StartsWith("affinity=", StringComparison.Ordinal))
+        {
+            if (!CpuAffinity.TryParseHex(t[(t.IndexOf('=') + 1)..], out mask))
+                throw new FormatException($"'{t}': give the affinity mask in hexadecimal, as start /affinity takes it, e.g. aff=FFC");
+        }
+        else return null;
+        if (CpuAffinity.Problem(mask, cpu) is string problem) throw new FormatException($"'{t}': {problem}");
+        return mask;
     }
 
     private static TuneConfig Validate(TuneConfig cfg, string spec)

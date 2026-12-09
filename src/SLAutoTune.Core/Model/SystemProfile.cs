@@ -16,6 +16,9 @@ public sealed class L3Domain
     public int Cores { get; set; }
     public int Threads { get; set; }
     public bool IsX3D { get; set; }
+    /// <summary>The processor group and the logical processors sharing this L3 (an affinity mask; 0 in older sessions).</summary>
+    public int Group { get; set; }
+    public ulong Mask { get; set; }
 }
 
 public sealed class CpuInfo
@@ -31,6 +34,17 @@ public sealed class CpuInfo
     public List<L3Domain> L3Domains { get; set; } = new();
     public bool IsMultiCcd => Vendor == CpuVendor.Amd && L3Domains.Count > 1;
     public bool IsX3D { get; set; }
+    /// <summary>
+    /// Processor groups with logical processors: Windows puts at most 64 in one, and an affinity mask covers one group
+    /// (0 when unknown, as in older sessions).
+    /// </summary>
+    public int ProcessorGroups { get; set; }
+    /// <summary>Every logical processor of group 0 as an affinity mask: bit n is CPU n, as Task Manager numbers them (0 when unknown).</summary>
+    public ulong AllMask { get; set; }
+    /// <summary>The logical processors of the performance cores on hybrid CPUs (0 otherwise, or when unknown).</summary>
+    public ulong PerformanceMask { get; set; }
+    /// <summary>The logical processors of the first core, the one with CPU 0 (0 when unknown).</summary>
+    public ulong FirstCoreMask { get; set; }
 
     /// <summary>
     /// Cores the job-worker rules are sized to: P-cores on hybrid, one CCD (the X3D one if any) on

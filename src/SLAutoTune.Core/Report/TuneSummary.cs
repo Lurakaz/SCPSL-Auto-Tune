@@ -2,6 +2,7 @@ using System.Globalization;
 using SLAutoTune.Core.Config;
 using SLAutoTune.Core.Search;
 using SLAutoTune.Core.Stats;
+using SLAutoTune.Core.Util;
 
 namespace SLAutoTune.Core.Report;
 
@@ -104,6 +105,31 @@ public static class TuneSummary
         if (main >= 90)
             return ($"the game's main CPU thread ({nums}): the CPU sets the frame rate, which is what these settings tune", Tone.Info);
         return ($"neither clearly ({nums})", Tone.Info);
+    }
+
+    /// <summary>
+    /// The launches where the game crashed or closed by itself, grouped by what Windows or Unity recorded about it:
+    /// "3 launches: exit code 0xC0000005, an access violation; Windows logged the crash in nvwgf2umx.dll, NVIDIA's
+    /// DirectX 11 driver". Most frequent first; empty when there were none (or the session is older than the records).
+    /// </summary>
+    public static List<string> Crashes(TuneState s)
+    {
+        var groups = s.Runs
+            .Where(r => r.FailReason != null && (r.ExitCode != null || r.CrashModule != null || r.CrashCode != null))
+            .GroupBy(r => (r.ExitCode, r.CrashModule, r.CrashCode, r.CrashSource))
+            .OrderByDescending(g => g.Count())
+            .ThenBy(g => g.Min(r => r.Index));
+        var lines = new List<string>();
+        foreach (var g in groups)
+        {
+            var (exit, module, code, source) = g.Key;
+            var crash = module != null || code != null ? new CrashInfo(source ?? "Windows", module, code) : null;
+            string details = CrashParsing.Details(exit, crash);
+            if (crash == null) details += details.Length > 0 ? "; no crash record from Windows or Unity" : "no exit code or crash record";
+            int n = g.Count();
+            lines.Add($"{n} launch{(n == 1 ? "" : "es")} (run {string.Join(", ", g.Select(r => r.Index.ToString(Ci)))}): {details}");
+        }
+        return lines;
     }
 
     /// <summary>
@@ -213,7 +239,35 @@ public static class TuneSummary
                 beats ? "tuned config wins" : s.Final?.IsStock == true ? "stock kept" : "rule-based config kept",
                 beats ? Tone.Good : Tone.Neutral, string.Join("; ", parts)));
         }
+        if (s.Affinity is { } affinity) rows.Add(AffinityRow(affinity));
         return rows;
+    }
+
+    /// <summary>The CPU affinity check: the result on every CPU vs the game kept on some (informational).</summary>
+    private static StepRow AffinityRow(AffinityResult a)
+    {
+        string tried = a.Kind.Length == 0 ? "-" : $"{a.Title} (CPUs {a.Cpus})";
+        var nums = new List<string>();
+        if (a.ScreenAvgPct is double sa) nums.Add($"quick check {Pct(sa)} avg, {Pct(a.ScreenLow1Pct ?? 0)} 1% lows");
+        if (a.ConfirmAvgPct is double ca) nums.Add($"full comparison {Pct(ca)} avg, {Pct(a.ConfirmLow1Pct ?? 0)} 1% lows");
+        var (result, tone) = a.Outcome switch
+        {
+            AffinityOutcome.Faster => ("faster on those CPUs (Steam launch option)", Tone.Good),
+            AffinityOutcome.NotConfirmed => ("every CPU (not confirmed)", Tone.Neutral),
+            AffinityOutcome.NoGain => ("every CPU (no gain)", Tone.Neutral),
+            AffinityOutcome.Slower => ("every CPU (slower on those)", Tone.Neutral),
+            AffinityOutcome.Failed => ("every CPU (could not be measured on those)", Tone.Bad),
+            AffinityOutcome.NotMeasured => ("not measured", Tone.Neutral),
+            AffinityOutcome.Skipped => ("not tested", Tone.Info),
+            _ => ("not run", Tone.Info),
+        };
+        string details = a.Outcome switch
+        {
+            AffinityOutcome.Faster => string.Join("; ", nums) + ". Steam launch option: " + a.LaunchOption,
+            AffinityOutcome.Failed or AffinityOutcome.NotMeasured or AffinityOutcome.Skipped or AffinityOutcome.Pending => a.Note,
+            _ => nums.Count > 0 ? string.Join("; ", nums) : a.Note,
+        };
+        return new StepRow("CPU affinity", tried, result, tone, details);
     }
 
     private static StepRow ApiRow(TuneState s, ComparisonRecord rec)

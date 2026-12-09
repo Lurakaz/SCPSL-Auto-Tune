@@ -78,7 +78,7 @@ public static class StartupFailureTests
         T.Run("exit codes in words", () =>
         {
             T.Eq("exit code 0xC0000005, an access violation", PlayerLogParser.ExitCodeText(unchecked((int)0xC0000005)), "crash");
-            T.Eq("exit code 0xC0000409, a fail-fast (a fatal error check in the game or a driver)", PlayerLogParser.ExitCodeText(unchecked((int)0xC0000409)), "fail-fast");
+            T.Eq("exit code 0xC0000409, a fail-fast: a fatal error check in the game or a driver stopped it", PlayerLogParser.ExitCodeText(unchecked((int)0xC0000409)), "fail-fast");
             T.Eq("exit code 0, the game ended itself", PlayerLogParser.ExitCodeText(0), "clean exit");
             T.Eq("exit code 7", PlayerLogParser.ExitCodeText(7), "small codes in decimal");
             T.Eq("exit code 0x12345678", PlayerLogParser.ExitCodeText(0x12345678), "unknown codes in hex");
@@ -249,17 +249,26 @@ public static class StartupFailureTests
             T.Eq("6000.4.11f1", state.Profile.Game.UnityVersion, "kept when the runs don't say");
         });
 
-        T.Run("DirectX 11 starting worker count: a third of the cores with SMT, half without", () =>
+        T.Run("DirectX 11 starting worker count: a third of the cores with SMT, the cores minus 3 without", () =>
         {
             SystemProfile Prof(string name, int cores, int perCore) => new()
             {
                 Cpu = ProfileTests.Cpu(name, CpuVendor.Amd, Enumerable.Repeat((perCore, (byte)0), cores).ToArray(), new[] { (0, cores, 96) }),
                 Ram = ProfileTests.Ryzen7600X().Ram,
             };
-            T.Eq(4, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 7 7800X3D 8-Core Processor", 8, 1)).Config.Workers, "8 cores, SMT off");
+            T.Eq(5, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 7 7800X3D 8-Core Processor", 8, 1)).Config.Workers, "8 cores, SMT off");
             T.Eq(3, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 7 5800X3D 8-Core Processor", 8, 2)).Config.Workers, "8 cores with SMT");
             T.Eq(2, PriorRules.For(GraphicsApi.DX11, ProfileTests.Ryzen7600X()).Config.Workers, "the reference PC: 6 cores with SMT");
             T.Eq(3, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 5 7600 6-Core Processor", 6, 1)).Config.Workers, "6 cores, SMT off");
+            T.Eq(2, PriorRules.For(GraphicsApi.DX11, Prof("Intel(R) Core(TM) i5-6500 CPU", 4, 1)).Config.Workers, "4 cores, no SMT: at least 2");
+            SystemProfile Hybrid(int pThreads) => new()
+            {
+                Cpu = ProfileTests.Cpu("13th Gen Intel(R) Core(TM) i9-13900KS", CpuVendor.Intel,
+                    Enumerable.Repeat((pThreads, (byte)1), 8).Concat(Enumerable.Repeat((1, (byte)0), 16)).ToArray(), new[] { (0, 24, 36) }),
+                Ram = ProfileTests.Ryzen7600X().Ram,
+            };
+            T.Eq(5, PriorRules.For(GraphicsApi.DX11, Hybrid(1)).Config.Workers, "i9-13900KS with hyper-threading off: sized to the 8 P-cores");
+            T.Eq(3, PriorRules.For(GraphicsApi.DX11, Hybrid(2)).Config.Workers, "the same CPU with hyper-threading on");
             T.Eq(6, PriorRules.For(GraphicsApi.Vulkan, Prof("AMD Ryzen 7 7800X3D 8-Core Processor", 8, 1)).Config.Workers, "Vulkan unchanged (cores minus 2)");
             T.True(PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 7 7800X3D 8-Core Processor", 8, 1)).Reasons.Any(r => r.Contains("without SMT", StringComparison.Ordinal)), "the reason says why");
         });

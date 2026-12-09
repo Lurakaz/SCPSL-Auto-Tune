@@ -70,7 +70,7 @@ public static partial class PlayerLogParser
             0 => "the game ended itself",
             1 => "the game ended itself or another program ended it",
             0xC0000005 => "an access violation",
-            0xC0000409 => "a fail-fast (a fatal error check in the game or a driver)",
+            0xC0000409 => "a fail-fast: a fatal error check in the game or a driver stopped it",
             0xC0000374 => "heap corruption",
             0xC00000FD => "a stack overflow",
             0xC000001D => "an illegal instruction",
@@ -79,6 +79,12 @@ public static partial class PlayerLogParser
             0xE06D7363 => "an unhandled C++ exception",
             0x40010004 => "another program ended it",
             0xC000013A => "it was closed with Ctrl+C",
+            0xFFFFFFFF => "the game ended itself after an error",
+            0xC0000017 => "out of memory",
+            0xC0000006 => "a read from disk failed",
+            0x80000003 => "a breakpoint (a fatal error check)",
+            0xC0000135 => "a DLL was not found",
+            0xC0000142 => "a DLL failed to start",
             _ => null,
         };
         string hex = code is >= 0 and < 256 ? code.ToString(System.Globalization.CultureInfo.InvariantCulture) : $"0x{unchecked((uint)code):X8}";

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using SLAutoTune.Core.Config;
 using SLAutoTune.Game;
@@ -12,6 +13,8 @@ public sealed class ClientSession : IAsyncDisposable
     private Process? _process;
     private int _pid;
     private DateTime _launchLocal;
+    /// <summary>The CPUs the game is kept on (0: every CPU, Windows decides).</summary>
+    private ulong _affinity;
 
     /// <summary>Clients started by (or after) this launch: never touches a game the user started earlier.</summary>
     private List<GameProcesses.Found> OurClients() =>
@@ -45,7 +48,40 @@ public sealed class ClientSession : IAsyncDisposable
         }
     }
 
-    public static ClientSession Start(GameInstall game, string playerLog, int port, GraphicsApi api, string? gcLog)
+    /// <summary>
+    /// Why the game could not be kept on the CPUs it was started with (see <see cref="Start"/>), or null. Set at the
+    /// start, and again when the game re-launched itself.
+    /// </summary>
+    public string? AffinityError { get; private set; }
+
+    /// <summary>
+    /// The client this session follows is not the one it started: the game re-launched itself (its CPUs, if any, were
+    /// then set only after the new process had started).
+    /// </summary>
+    public bool Relaunched { get; private set; }
+
+    /// <summary>The CPUs the client may run on now (an affinity mask), or null when it is not running or cannot be read.</summary>
+    public ulong? CurrentAffinity
+    {
+        get
+        {
+            try
+            {
+                Refresh();
+                return _process is { HasExited: false } p ? unchecked((ulong)(long)p.ProcessorAffinity) : null;
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <param name="affinity">
+    /// The CPUs to keep the game on (an affinity mask; 0: every CPU). Set right after Windows creates the process,
+    /// before the game has loaded anything, as Windows' start /affinity does (the Steam launch option).
+    /// </param>
+    public static ClientSession Start(GameInstall game, string playerLog, int port, GraphicsApi api, string? gcLog, ulong affinity = 0)
     {
         var s = new ClientSession(game);
         var psi = new ProcessStartInfo(game.ExePath)
@@ -69,8 +105,24 @@ public sealed class ClientSession : IAsyncDisposable
         s._launchLocal = DateTime.Now;
         s._process = Process.Start(psi) ?? throw new InvalidOperationException("Could not start SCPSL.exe");
         s._pid = s._process.Id;
+        s._affinity = affinity;
+        if (affinity != 0) s.AffinityError = SetAffinity(s._process, affinity);
         RestoreGuard.TrackClient(s._pid);
         return s;
+    }
+
+    /// <summary>Keeps <paramref name="p"/> on the CPUs of <paramref name="mask"/>; returns why it could not, or null.</summary>
+    private static string? SetAffinity(Process p, ulong mask)
+    {
+        try
+        {
+            p.ProcessorAffinity = unchecked((IntPtr)(long)mask);
+            return null;
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            return ex.Message;
+        }
     }
 
     /// <summary>The game may re-launch itself; follow the newest client process.</summary>
@@ -85,7 +137,9 @@ public sealed class ClientSession : IAsyncDisposable
                 _process?.Dispose();
                 _process = Process.GetProcessById(newest.Pid);
                 _pid = newest.Pid;
+                Relaunched = true;
                 RestoreGuard.TrackClient(_pid);
+                if (_affinity != 0) AffinityError = SetAffinity(_process, _affinity);
             }
             catch { }
         }
