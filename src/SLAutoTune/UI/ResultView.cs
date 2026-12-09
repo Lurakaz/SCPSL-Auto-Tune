@@ -43,11 +43,16 @@ public static class ResultView
             rows.Add(new[] { S("") });
             rows.Add(new[] { S("Config   ", Dim), S(ConfigText.Describe(s.Final), Strong) });
             rows.Add(new[] { S("Applied  ", Dim), s.Applied ? S("yes: active the next time you start SCP:SL", Good) : S("no (see Next below)", Neutral) });
+            if (s.Affinity is { Outcome: AffinityOutcome.Faster } aff)
+                rows.Add(new[] { S("CPUs     ", Dim), S($"the game kept on {aff.Title} (CPUs {aff.Cpus}): {aff.Note}; a Steam launch option does it (see Next)", Good) });
         }
         if (TuneSummary.Noise(s) is { } noise)
             rows.Add(new[] { S("Noise    ", Dim), S(Cap(noise.Value) + "; ", Text), S(noise.Meaning, ToneColor(noise.Tone)) });
         if (TuneSummary.Server(s) is { } server)
             rows.Add(new[] { S("Server   ", Dim), S(Cap(server.Text), Text) });
+        var crashes = TuneSummary.Crashes(s);
+        for (int i = 0; i < crashes.Count; i++)
+            rows.Add(new[] { S(i == 0 ? "Crashes  " : "         ", Dim), S(crashes[i], Text) });
         if (TuneSummary.Bottleneck(s) is { } limit)
             rows.Add(new[] { S("Limit    ", Dim), S(Cap(limit.Text), Text) });
         else if (s.Best != null)
@@ -79,6 +84,9 @@ public static class ResultView
         var next = new List<string>();
         if (s.Applied) next.Add("Start SCP:SL and play: the new settings are active.");
         else if (s.Final != null) next.Add($"Apply this result: slauto-tune apply --from \"{sessionDir}\"");
+        if (s.Affinity is { Outcome: AffinityOutcome.Faster } faster)
+            next.Add($"Optional: keep the game on {faster.Title} (CPUs {faster.Cpus}), which measured faster. boot.config cannot do that. " +
+                     CpuAffinity.SteamHowTo(faster.LaunchOption));
         if (s.Final is { } f && f.Api.IsModern())
             next.Add($"{f.Api.DisplayName()} compiles shaders the first time it needs them: after GPU driver or game updates, run the shader warm-up (menu 4, 'slauto-tune warmup') so the first matches don't stutter.");
         if (!s.Finished && s.Runs.Any(r => r.Counted) && IsActiveSession(sessionDir))
@@ -110,6 +118,10 @@ public static class ResultView
             ui.Line(S("    Per round   ", Dim), S(string.Join(", ", ab.Rounds.Select(r => ReportBuilder.Pct(r.DAvgPct))), Text),
                 S("  (each B run vs the A runs before and after it)", Dim));
             ui.Line(S("    Verdict     ", Dim), S(ab.Verdict, ToneColor(ab.Tone)));
+            var faster = ab.Verdict == "B IS FASTER" ? ab.B : ab.Verdict == "B IS SLOWER" ? ab.A : null;
+            if (faster is { AffinityMask: not 0 })
+                ui.Wrapped("    ", $"The faster config keeps the game on {CpuAffinity.Words(faster.AffinityMask)}, which boot.config cannot do. " +
+                                   CpuAffinity.SteamHowTo(CpuAffinity.LaunchOption(faster.AffinityMask)), Text);
         }
         var n = TuneSummary.Noise(s);
         ui.Wrapped("    ", (n != null

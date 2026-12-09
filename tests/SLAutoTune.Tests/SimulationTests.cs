@@ -119,8 +119,12 @@ public sealed class SimExecutor : IRunExecutor
             ServerCores = request.Purpose == RunPurpose.Measure ? ServerCores : null,
             ProcessCpuCores = request.Purpose == RunPurpose.Measure ? GameCores : null,
             GameVersion = GameVersion,
+            CpuLimit = config.AffinityMask == 0 ? CpuLimit : null,
         });
     }
+
+    /// <summary>The CPUs another program (such as Process Lasso) keeps the simulated game on ("0-5"; null: every CPU).</summary>
+    public string? CpuLimit { get; init; }
 
     /// <summary>CPU cores the simulated benchmark server uses in each measured run (null: not recorded).</summary>
     public double? ServerCores { get; init; }

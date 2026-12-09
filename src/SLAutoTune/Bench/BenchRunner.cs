@@ -90,8 +90,10 @@ public sealed class BenchRunner : IRunExecutor
             capture = new PresentCapture();
             capture.Start();
 
-            client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, _c.GcLog ? Path.Combine(runDir, "gc.log") : null);
+            client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, _c.GcLog ? Path.Combine(runDir, "gc.log") : null, cfg.AffinityMask);
             _c.CurrentClient = client;
+            if (client.AffinityError is string affinityError)
+                return Reject(o, $"the game could not be kept on {CpuAffinity.Words(cfg.AffinityMask)} ({affinityError})");
             capture.AddTargetPid(client.Pid);
             var localClient = client;
             string? Abort() => localClient.HasExited ? "the game exited during the run" : !_c.Server.IsRunning ? "the benchmark server stopped" : null;
@@ -102,7 +104,7 @@ public sealed class BenchRunner : IRunExecutor
             }
 
             if (!await client.WaitForWindowAsync(_c.WindowTimeout, ct, pid => capture.AddTargetPid(pid)))
-                return StartupFail(o, client.HasExited ? ExitReason(cfg, playerLog, client.ExitCode, sceneReady) : "the game window did not appear");
+                return StartupFail(o, client.HasExited ? await ExitReasonAsync(cfg, playerLog, client, sceneReady, o) : "the game window did not appear");
             capture.AddTargetPid(client.Pid);
             client.BringToForeground();
 
@@ -140,6 +142,8 @@ public sealed class BenchRunner : IRunExecutor
             o.UnityVersion = startLog.UnityVersion;
             if (CheckRequested(cfg, appliedDoc, startLog, o) is string early)
                 return Reject(o, early);
+            if (CpusProblem(cfg, client, o, atStart: true) is string cpus)
+                return Reject(o, cpus);
             client.BringToForeground();
             focus = new FocusSampler(() => localClient.Pid);
 
@@ -188,6 +192,7 @@ public sealed class BenchRunner : IRunExecutor
             o.ProcessCpuCores = cpuRes.ProcessCores;
             if (BenchScene.EndProblem(me, _c.Scenario.Bots) is string gone) return Fail(o, gone);
             if (PowerProblem() is string powerAtEnd) return Fail(o, powerAtEnd);
+            if (CpusProblem(cfg, client, o, atStart: false) is string cpusAtEnd) return Reject(o, cpusAtEnd);
 
             await client.CloseAsync();
             _c.CurrentClient = null;
@@ -237,7 +242,7 @@ public sealed class BenchRunner : IRunExecutor
         catch (RunAbortedException ex)
         {
             o.StartupFailure = !sceneReady;
-            return Fail(o, ex.Message.Contains("exited") ? ExitReason(cfg, playerLog, client?.ExitCode, sceneReady) : ex.Message);
+            return Fail(o, ex.Message.Contains("exited") ? await ExitReasonAsync(cfg, playerLog, client, sceneReady, o) : ex.Message);
         }
         catch (OperationCanceledException)
         {
@@ -413,6 +418,43 @@ public sealed class BenchRunner : IRunExecutor
     }
 
     /// <summary>
+    /// Null when the game runs on the CPUs the config asks for, else why not. A config with CPUs of its own
+    /// (<see cref="TuneConfig.AffinityMask"/>) must have stayed on exactly those, in the process the run started (a game
+    /// that re-launched itself got them only after it had started). On every other run <paramref name="atStart"/> notes
+    /// when another program (such as Process Lasso) keeps the game off some CPUs (<see cref="RunOutcome.CpuLimit"/>).
+    /// </summary>
+    private string? CpusProblem(TuneConfig cfg, ClientSession client, RunOutcome o, bool atStart)
+    {
+        var now = client.CurrentAffinity;
+        if (cfg.AffinityMask != 0)
+        {
+            if (client.Relaunched)
+                return $"the game started itself again, so it could not be kept on {CpuAffinity.Words(cfg.AffinityMask)} from its start";
+            if (client.AffinityError is string error)
+                return $"the game could not be kept on {CpuAffinity.Words(cfg.AffinityMask)} ({error})";
+            if (now is ulong mask && mask != cfg.AffinityMask)
+                return $"the game did not stay on {CpuAffinity.Words(cfg.AffinityMask)}: it could use {CpuAffinity.Words(mask)} (another program, " +
+                       "such as Process Lasso, may set the game's CPUs)";
+            return null;
+        }
+        ulong all = _c.Profile.Cpu.AllMask;
+        if (atStart && now is ulong limit && all != 0 && limit != all && _c.Profile.Cpu.ProcessorGroups == 1)
+        {
+            o.CpuLimit = CpuAffinity.CpuList(limit);
+            if (_cpuLimitNoted != limit)
+            {
+                _cpuLimitNoted = limit;
+                o.Notes.Add($"the game could use only {CpuAffinity.Words(limit)} of {CpuAffinity.Words(all)}: another program (such as Process Lasso) " +
+                            "limits it, or SL Auto-Tune itself was started on those CPUs; the runs measure the game that way");
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The CPU limit of another program that a run's notes already mentioned (said once, not on every run).</summary>
+    private ulong _cpuLimitNoted;
+
+    /// <summary>
     /// Null when Player.log shows the requested graphics API and threading mode, else why not. A mode Unity is known to
     /// substitute (e.g. 3 for 2 while graphics jobs are on) is accepted and noted on the run.
     /// </summary>
@@ -436,9 +478,10 @@ public sealed class BenchRunner : IRunExecutor
 
     /// <summary>
     /// Why the game is gone: crashed (Unity's crash handler wrote to Player.log) or closed without a word, when (from
-    /// how far Player.log got), its exit code, and which overlay or capture hooks were loaded.
+    /// how far Player.log got), its exit code, where it crashed (Unity's crash report, or Windows' event log when the
+    /// game's own handler never ran) and which overlay or capture hooks were loaded. Fills the outcome's crash fields.
     /// </summary>
-    private static string ExitReason(TuneConfig cfg, string playerLog, int? exitCode, bool sceneReady)
+    private static async Task<string> ExitReasonAsync(TuneConfig cfg, string playerLog, ClientSession? client, bool sceneReady, RunOutcome o)
     {
         List<string> lines;
         try
@@ -454,12 +497,61 @@ public sealed class BenchRunner : IRunExecutor
         var hooks = PlayerLogParser.HookPrograms(lines);
         string when = sceneReady ? "during the run" : PlayerLogParser.StageText(PlayerLogParser.Parse(lines).Stage);
         string msg = crashed ? $"the game crashed {when}" : $"the game closed {when} without an error message";
-        if (exitCode is int code) msg += $" ({PlayerLogParser.ExitCodeText(code)})";
+        o.ExitCode = client?.ExitCode;
+        var crash = await CrashInfoAsync(lines, crashed, client, o.ExitCode, o.StartUtc);
+        if (crash != null)
+        {
+            o.CrashModule = crash.Module;
+            o.CrashCode = crash.Code;
+            o.CrashSource = crash.Source;
+        }
+        if (CrashParsing.Details(o.ExitCode, crash) is { Length: > 0 } details) msg += $" ({details})";
         if (hooks.Count > 0)
             msg += $" (loaded into the game: {string.Join(", ", hooks)}; overlay and capture hooks are a common cause of crashes, close them if it happens again)";
         else if (crashed && cfg.Api == GraphicsApi.Vulkan)
             msg += " (a rare Vulkan crash at startup or map load is known)";
         return msg;
+    }
+
+    /// <summary>
+    /// Where the game crashed: Unity's crash report when its crash handler ran, else Windows' record of the crash
+    /// (waited for a few seconds when the exit code is an exception code: Windows writes it while it handles the
+    /// crash), else the first frame of the stack trace in Player.log.
+    /// </summary>
+    private static async Task<CrashInfo?> CrashInfoAsync(List<string> lines, bool crashed, ClientSession? client, int? exitCode, DateTime startUtc)
+    {
+        if (crashed && UnityCrashReport(lines, startUtc) is { } unity) return unity;
+        if (client != null && client.Pid > 0)
+        {
+            // Exception codes (0xC0000005, 0xC0000409, 0xE06D7363 for a C++ exception, 0x80000003 for a breakpoint) end
+            // with a crash Windows records; -1 is the game ending itself, which it does not.
+            uint code = exitCode is int c ? unchecked((uint)c) : 0;
+            bool crashCode = exitCode is null || (code >= 0xC0000000 && code != 0xFFFFFFFF) || code == 0x80000003;
+            var wait = crashCode ? TimeSpan.FromSeconds(6) : TimeSpan.Zero;
+            if (await WindowsEventLog.FindCrashAsync(client.Pid, GameInstall.ExeName, startUtc, wait, CancellationToken.None) is { } windows)
+                return windows;
+        }
+        return crashed ? CrashParsing.FromPlayerLogStack(lines) : null;
+    }
+
+    /// <summary>error.log of the newest crash report (created during this run) in the folder Player.log names.</summary>
+    private static CrashInfo? UnityCrashReport(List<string> lines, DateTime startUtc)
+    {
+        try
+        {
+            var folder = CrashParsing.UnityCrashFolder(lines);
+            if (folder == null || !Directory.Exists(folder)) return null;
+            var dir = new DirectoryInfo(folder).GetDirectories()
+                .Where(d => d.CreationTimeUtc >= startUtc.AddSeconds(-10))
+                .OrderByDescending(d => d.CreationTimeUtc)
+                .FirstOrDefault();
+            string? log = dir == null ? null : Path.Combine(dir.FullName, "error.log");
+            return log != null && File.Exists(log) ? CrashParsing.FromUnityErrorLog(File.ReadAllText(log)) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private static RunOutcome Fatal(RunOutcome o, string reason)

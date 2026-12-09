@@ -16,7 +16,7 @@ return await Entry.MainAsync(args);
 
 internal static class Entry
 {
-    private static readonly string[] AdminFree = { "help", "version", "report", "reports", "params", "ui-demo" };
+    private static readonly string[] AdminFree = { "help", "version", "report", "reports", "params", "ui-demo", "crashes" };
     private static bool _relaunched;
     /// <summary>The user left the menu with Exit: no "Press any key to close" after that.</summary>
     private static bool _menuExited;
@@ -93,7 +93,7 @@ internal static class Entry
         using var mutex = new Mutex(false, @"Global\SLAutoTune-Instance");
         bool owned = false;
         try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
-        if (!owned && cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo"))
+        if (!owned && cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo" or "crashes"))
         {
             app.Ui.Error("Another SL Auto-Tune instance is running.");
             return 1;
@@ -101,7 +101,7 @@ internal static class Entry
         try
         {
             InstallSignalHandlers(app);
-            if (cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo"))
+            if (cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo" or "crashes"))
                 RestoreGuard.RecoverIfNeeded(app.Ui);
 
             int rc = cmd == "menu" ? await MenuAsync(app) : await DispatchAsync(app, cmd);
@@ -149,6 +149,7 @@ internal static class Entry
             "settings" => SettingsCommand.Run(app),
             "params" => ParamsCommand.Run(app),
             "buildname" => BuildNameCommand.Run(app),
+            "crashes" => CrashesCommand.Run(app),
             "ui-demo" => await SLAutoTune.UI.UiDemo.RunAsync(app, ct),
             _ => Unknown(app, cmd),
         };
@@ -173,6 +174,7 @@ internal static class Entry
         ("8", "params", Array.Empty<string>(), "What gets tested", "every tuned setting and why", "INFO"),
         ("9", "restore", Array.Empty<string>(), "Restore original files", "undo everything the tool changed", "UNDO"),
         ("10", "buildname", Array.Empty<string>(), "Build name", "your name in colour where the game shows its build GUID", "EXTRAS"),
+        ("11", "crashes", Array.Empty<string>(), "Game crashes", "what Windows recorded each time SCP:SL crashed", "HELP"),
     };
 
     /// <summary>
@@ -450,16 +452,19 @@ Commands
                                last API test, else the API the game uses). Full: measures Vulkan, DX12 and
                                DX11 first and steps finer. Both tune job workers, threading mode (Vulkan,
                                DX12), graphics-jobs sync (DX11; full: every API), background workers, worker
-                               spin wait, job batching and the DX11 flip model.
+                               spin wait, job batching and the DX11 flip model. Then, for information only, the
+                               result on every CPU vs the game kept on some (one CCD, the P-cores, or every core
+                               but the first); if that is faster, the result shows a Steam launch option for it.
                                A stopped tune continues with --resume (menu R); --fresh starts over.
        [--api auto|vulkan|dx11|dx12] [--resume|--fresh] [--no-apply]
        [--game-settings|--no-game-settings] [--strict-spec-rule] [--skip-shader-warmup]
-       [--remove-harmful|--keep-harmful]
+       [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check]
   apitest                      Vulkan shader warm-up (if needed), then Vulkan, DX12 and DX11 compared, each
        [--rounds N] [--no-apply]  with the settings that suit it; offers to switch to the winner.
   bench <configA> <configB>    Manual interleaved A/B (A B A B A). Config: "vulkan,w4,m6", "dx11,w2,m3,late",
         [--rounds N]           "stock,vulkan", "current", "current,nobatch", "dx11 w2 m3 late flip",
-                               any key=value or -key boot.config reads, or a path to a boot.config file.
+                               any key=value or -key boot.config reads, or a path to a boot.config file;
+                               "cpus=2-11" (or "aff=FFC") keeps the game on those CPUs.
   apply --from <session|last>  Apply the winner of a finished tune.
   restore [--exact]            Put back the original boot.config and the tool's registry.txt changes.
   warmup [--backup-cache|--restore-cache]   Shader warm-up run (~8 min) / NVIDIA GLCache backup.
@@ -477,6 +482,8 @@ Commands
        [--reset]               (boot.config build-guid; colours: a Unity name like red or #rrggbb). --reset puts
                                the game's own GUID back (restore does too).
   windows scan|apply|undo|resume [ids]   Windows optimization module (reversible fixes).
+  crashes [--days N]           The game's crashes Windows recorded (last 14 days): when, the module and the
+                               exception (menu 11). Works without administrator rights.
 
 Options
   --yes                Answer yes to consent prompts.     --json       Print the final summary as JSON.

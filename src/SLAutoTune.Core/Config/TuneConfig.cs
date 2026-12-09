@@ -149,6 +149,14 @@ public sealed record TuneConfig
     /// </summary>
     public string Extras { get; init; } = "";
 
+    /// <summary>
+    /// The logical processors the game is kept on (an affinity mask, bit n = CPU n), or 0 for every one, as Windows
+    /// schedules it by default. Not a boot.config key: the tool sets it when it starts the game for a run (the CPU
+    /// affinity check), and a Steam launch option can do the same (<see cref="CpuAffinity.LaunchOption"/>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ulong AffinityMask { get; init; }
+
     public static TuneConfig Stock(GraphicsApi api) => new()
     {
         Api = api,
@@ -195,7 +203,7 @@ public sealed record TuneConfig
 
     public TuneConfig WithSettings(params KeySetting[] settings) => ExtraParameters.Apply(this, settings);
 
-    /// <summary>Canonical text form, used for hashing and caching. Unchanged for configs without extras.</summary>
+    /// <summary>Canonical text form, used for hashing and caching. Unchanged for configs without extras or an affinity.</summary>
     public string Canonical
     {
         get
@@ -206,7 +214,8 @@ public sealed record TuneConfig
                     ? $"api={Api.Id()};current=1"
                     : string.Create(CultureInfo.InvariantCulture,
                         $"api={Api.Id()};mode={ThreadingMode};w={Workers};bg={BackgroundWorkers};sync={JobsSync ?? "-"};gfxjobs={GfxJobs};spin={SpinTimeNs};batch={JobBatching}");
-            return Extras.Length == 0 ? core : core + ";x=" + Extras;
+            string text = Extras.Length == 0 ? core : core + ";x=" + Extras;
+            return AffinityMask == 0 ? text : text + ";aff=" + CpuAffinity.Hex(AffinityMask);
         }
     }
 
@@ -219,7 +228,10 @@ public sealed record TuneConfig
         }
     }
 
-    /// <summary>Short label for progress lines, e.g. "vulkan w5 m6", "dx11 w2 m3 late flip" or "vulkan w4 m6 nobatch".</summary>
+    /// <summary>
+    /// Short label for progress lines, e.g. "vulkan w5 m6", "dx11 w2 m3 late flip", "vulkan w4 m6 nobatch" or
+    /// "dx11 w5 m3 aff=FFC" (kept on CPUs 2-11).
+    /// </summary>
     public string ShortName
     {
         get
@@ -238,6 +250,7 @@ public sealed record TuneConfig
                 if (JobBatching != 1) sb.Append(JobBatching == 0 ? " nobatch" : " batch" + JobBatching);
             }
             foreach (var t in ExtraTokens.Encode(ExtraSettings)) sb.Append(' ').Append(t);
+            if (AffinityMask != 0) sb.Append(" aff=").Append(CpuAffinity.Hex(AffinityMask));
             return sb.ToString();
         }
     }

@@ -46,6 +46,7 @@ When it's done, the fastest settings are applied automatically. Start the game a
 | **8** What gets tested | Explains each setting the tool changes | |
 | **9** Restore original files | **Undoes everything** the tool changed | seconds |
 | **10** Build name | Puts your name in colour on the game's debug info panel | |
+| **11** Game crashes | What Windows recorded each time SCP:SL crashed: when, and in which file (a GPU driver, the game, ...) | seconds |
 
 Press **0** on any screen to go back. **Ctrl+C** stops a running task safely; your files are put back.
 
@@ -64,7 +65,7 @@ Press **0** on any screen to go back. **Ctrl+C** stops a running task safely; yo
 |---|---|
 | "frame rate is pinned" | Turn off VSync and any FPS limit, in the game, in the NVIDIA/AMD control panel and in RivaTuner. |
 | Runs keep failing because of focus | Don't click other windows. Turn off notifications and overlays during the tune. |
-| The game crashes during runs | Close programs that hook into games (OBS game capture, Discord overlay, RivaTuner, ReShade). The tool names them. |
+| The game crashes during runs | Close programs that hook into games (OBS game capture, Discord overlay, RivaTuner, ReShade). The tool names them, and the report says where each crash happened (option **11** lists older crashes too). |
 | Runs fail before the benchmark starts ("did not join", "closed while loading the map") | Usually Steam, SCP:SL's login servers or the PC, not the setting. The tool waits and tries again without holding it against the setting, and only drops a setting if the game starts fine without it. The report says where the game stopped and its exit code. |
 | "no frames captured" on Vulkan (NVIDIA) | NVIDIA Control Panel → Manage 3D settings → *Vulkan/OpenGL present method* → *Prefer layered on DXGI swapchain*. |
 | Vulkan stutters at first | Run option **4** (shader warm-up). |
@@ -83,6 +84,7 @@ slauto-tune tune --full         full tune
 slauto-tune tune --resume       continue a stopped tune
 slauto-tune apitest             graphics API test
 slauto-tune record              match recording
+slauto-tune crashes             the game's recent crashes and where they happened
 slauto-tune restore             undo everything
 slauto-tune params --all        every boot.config setting and what the tool does with it
 ```
@@ -101,6 +103,10 @@ counted and is measured again, and before each run the tool waits until other pr
 It tunes job worker threads, the threading mode, graphics job sync, background workers, spin-wait time, job
 batching and (on DirectX 11) the flip model. At the end it checks the result against the game's default settings,
 and only applies it if it's actually better.
+
+Then, just for information, it checks whether the game runs faster kept on some of your CPU cores: one CCD on
+Ryzens with two, the P-cores on Intel CPUs with E-cores, and in the full tune every core but the first on other CPUs.
+`boot.config` can't do that, so if it's faster the result gives you a Steam launch option that does it.
 
 ## Building from source
 

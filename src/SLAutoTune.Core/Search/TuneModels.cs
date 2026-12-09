@@ -12,6 +12,18 @@ public enum TuneMode { Quick, Full }
 [JsonConverter(typeof(JsonStringEnumConverter<ApiChoice>))]
 public enum ApiChoice { Auto, Vulkan, DX11, DX12 }
 
+/// <summary>Whether a tune measures the game kept on some of the CPUs (see <see cref="Config.CpuAffinity.Plan"/>).</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<AffinityCheck>))]
+public enum AffinityCheck
+{
+    /// <summary>On CPUs with two CCDs and Intel hybrid CPUs; in the full tune on every CPU with 6 or more cores.</summary>
+    Auto,
+    /// <summary>Also in the quick tune on CPUs with one CCD and no E-cores (--affinity-check).</summary>
+    On,
+    /// <summary>Never (--no-affinity-check).</summary>
+    Off,
+}
+
 [JsonConverter(typeof(JsonStringEnumConverter<RunPurpose>))]
 public enum RunPurpose
 {
@@ -54,6 +66,8 @@ public sealed record TuneOptions
     public double ScreenAvgPct { get; init; } = 0.5;
     /// <summary>...or its 1% low is at least this much better with the average not worse than -1%.</summary>
     public double ScreenLow1Pct { get; init; } = 3.0;
+    /// <summary>The CPU affinity check after the final check (informational: it never changes the result).</summary>
+    public AffinityCheck AffinityCheck { get; init; } = AffinityCheck.Auto;
 }
 
 /// <summary>What the tuner asks the executor to do for one run.</summary>
@@ -130,6 +144,20 @@ public sealed class RunOutcome
     /// <summary>The game and Unity versions the run's own Player.log reports (empty when it did not say).</summary>
     public string GameVersion { get; set; } = "";
     public string UnityVersion { get; set; } = "";
+    /// <summary>The game's exit code when it closed or crashed during the run (null otherwise, or unknown).</summary>
+    public int? ExitCode { get; set; }
+    /// <summary>
+    /// Where the game crashed, as Windows' event log or Unity's crash report recorded it: the module, the exception
+    /// code and which of the two said so (null when neither did).
+    /// </summary>
+    public string? CrashModule { get; set; }
+    public int? CrashCode { get; set; }
+    public string? CrashSource { get; set; }
+    /// <summary>
+    /// The CPUs the game could use when another program had limited it to some of them ("0-7"; such as Process Lasso);
+    /// null when it could use every CPU or the run kept it on CPUs of its own (<see cref="TuneConfig.AffinityMask"/>).
+    /// </summary>
+    public string? CpuLimit { get; set; }
 }
 
 public sealed class RunRecord
@@ -167,6 +195,13 @@ public sealed class RunRecord
     public double? CourseRatio { get; set; }
     /// <summary>See <see cref="RunOutcome.StartupFailure"/> (false in older sessions).</summary>
     public bool StartupFailure { get; set; }
+    /// <summary>See <see cref="RunOutcome.ExitCode"/> and <see cref="RunOutcome.CrashModule"/> (null in older sessions).</summary>
+    public int? ExitCode { get; set; }
+    public string? CrashModule { get; set; }
+    public int? CrashCode { get; set; }
+    public string? CrashSource { get; set; }
+    /// <summary>See <see cref="RunOutcome.CpuLimit"/> (null in older sessions).</summary>
+    public string? CpuLimit { get; set; }
 }
 
 public sealed class CandidateResult
@@ -276,6 +311,58 @@ public sealed class TuneState
     public double? ExtrasGainPct { get; set; }
     public double? ExtrasGainLow1Pct { get; set; }
     public string ExtrasSummary { get; set; } = "";
+
+    /// <summary>The CPU affinity check after the final check (null when the tune did not get there, and in older sessions).</summary>
+    public AffinityResult? Affinity { get; set; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<AffinityOutcome>))]
+public enum AffinityOutcome
+{
+    Pending,
+    /// <summary>Won its full comparison: the Steam launch option is worth using.</summary>
+    Faster,
+    /// <summary>Promising in the quick check, not confirmed by the full comparison.</summary>
+    NotConfirmed,
+    /// <summary>No gain in the quick check, or no clear difference in the full comparison.</summary>
+    NoGain,
+    /// <summary>Slower in the quick check or in the full comparison.</summary>
+    Slower,
+    /// <summary>The game failed with it, or did not stay on the CPUs.</summary>
+    Failed,
+    /// <summary>Could not be measured (the game kept failing to start, or another program limits its CPUs).</summary>
+    NotMeasured,
+    /// <summary>Not run on this CPU or in this tune (see <see cref="AffinityResult.Note"/>).</summary>
+    Skipped,
+}
+
+/// <summary>
+/// What the CPU affinity check found: the tune's result on every CPU (Windows' own scheduling) vs the game kept on
+/// <see cref="Cpus"/>. Informational: boot.config cannot set it, so it never changes the result; when it is faster,
+/// <see cref="LaunchOption"/> does it.
+/// </summary>
+public sealed class AffinityResult
+{
+    /// <summary>"ccd", "p-cores" or "reserve" (see <see cref="Config.CpuAffinity"/>); empty when skipped.</summary>
+    public string Kind { get; set; } = "";
+    /// <summary>"the 3D V-Cache CCD", "the P-cores", "every core but the first".</summary>
+    public string Title { get; set; } = "";
+    public string Why { get; set; } = "";
+    /// <summary>The CPU numbers ("2-11") and the mask in hexadecimal ("FFC").</summary>
+    public string Cpus { get; set; } = "";
+    public string Mask { get; set; } = "";
+    public string LaunchOption { get; set; } = "";
+    /// <summary>The config measured on every CPU (the tune's result) and its hash with the CPUs set.</summary>
+    public string BaselineHash { get; set; } = "";
+    public string ConfigHash { get; set; } = "";
+    public AffinityOutcome Outcome { get; set; }
+    public string Note { get; set; } = "";
+    public double? ScreenAvgPct { get; set; }
+    public double? ScreenLow1Pct { get; set; }
+    public double? ConfirmAvgPct { get; set; }
+    public double? ConfirmLow1Pct { get; set; }
+    public double? ConfirmMarginAvgPct { get; set; }
+    public string? FailReason { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<ExtraOutcome>))]

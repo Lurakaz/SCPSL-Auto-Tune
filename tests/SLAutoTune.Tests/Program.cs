@@ -5,13 +5,14 @@ if (args.Length >= 2 && args[0] == "--write-session")
     // Writes a simulated finished session (for testing the report/apply commands of the real exe).
     // Third argument: "quick" (default: quick Vulkan tune), "extras" (quick DX11 tune where the flip model wins +3%),
     // "full" (full tune: Vulkan vs DX12 vs DX11), "bench" (an A/B test), "apitest" (the graphics API test),
-    // "disturbed" (a quiet PC with disturbed runs that are measured again) or "startup" (launches that fail before the
-    // benchmark starts: one by one, and a spell that leaves a setting not measured).
+    // "disturbed" (a quiet PC with disturbed runs that are measured again), "startup" (launches that fail before the
+    // benchmark starts: one by one, and a spell that leaves a setting not measured) or "affinity" (a quick DX11 tune on
+    // an i9-13900K that is 4% faster on its P-cores).
     string kind = args.Length > 2 ? args[2] : "quick";
     var C = SLAutoTune.Core.Config.GraphicsApi.Vulkan;
-    var p = ProfileTests.Ryzen7600X();
+    var p = kind == "affinity" ? AffinityTests.Prof(AffinityTests.I13900K()) : ProfileTests.Ryzen7600X();
     var state = new SLAutoTune.Core.Search.TuneState { SessionId = "simulated-" + kind, SessionDir = args[1], Profile = p, ToolVersion = "1.0.0", SceneVersion = SLAutoTune.Core.Util.BenchScene.Version, CreatedUtc = DateTime.UtcNow };
-    var exec = new SimExecutor(kind == "extras" ? ExtrasTests.Truth(ExtrasTests.RealEffects) : SimulationTests.ReferenceTruth,
+    var exec = new SimExecutor(kind == "extras" ? ExtrasTests.Truth(ExtrasTests.RealEffects) : kind == "affinity" ? AffinityTests.WithAffinity(1.04) : SimulationTests.ReferenceTruth,
         kind == "noisy" ? Experiments.Gauss(2.2) : kind == "disturbed" ? Experiments.Gauss(0.5) : SimulationTests.Gauss1, 42)
     {
         // "disturbed": a quiet PC (0.5%) where every 7th launch is slowed down for 5 s and one run has a CPU burst.
@@ -27,7 +28,7 @@ if (args.Length >= 2 && args[0] == "--write-session")
         ShaderCacheWarm = true,
         AssumeYes = true,
         Mode = kind == "full" ? SLAutoTune.Core.Search.TuneMode.Full : SLAutoTune.Core.Search.TuneMode.Quick,
-        Api = kind == "extras" ? SLAutoTune.Core.Search.ApiChoice.DX11 : kind == "full" ? SLAutoTune.Core.Search.ApiChoice.Auto : SLAutoTune.Core.Search.ApiChoice.Vulkan,
+        Api = kind is "extras" or "affinity" ? SLAutoTune.Core.Search.ApiChoice.DX11 : kind == "full" ? SLAutoTune.Core.Search.ApiChoice.Auto : SLAutoTune.Core.Search.ApiChoice.Vulkan,
         CurrentApi = SLAutoTune.Core.Config.GraphicsApi.DX11,
         RetryCooldownSeconds = 0,
     };
@@ -80,9 +81,11 @@ ProfileTests.All();
 StatsTests.All();
 DisturbanceTests.All();
 StartupFailureTests.All();
+CrashTests.All();
 MiscTests.All();
 SimulationTests.All();
 LadderTests.All();
 ExtrasTests.All();
+AffinityTests.All();
 BuildNameTests.All();
 return T.Summary();

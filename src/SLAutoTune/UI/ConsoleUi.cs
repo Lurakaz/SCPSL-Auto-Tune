@@ -584,6 +584,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
                 "api" or "apitest" => p.Config.Api.DisplayName() + " (baseline)",
                 "confirm" => "tuned config",
                 "extras-check" => "with the fine-tuning settings",
+                "affinity" or "affinity-screen" => "result, every CPU",
                 "bench" => "A (baseline)",
                 _ => "current settings",
             };
@@ -776,7 +777,8 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         {
             "bench" or "apitest" => "",
             "confirm" or "extras-check" => "",   // the tuner prints the conclusion once it is known
-            "extras-screen" when c.Candidates.Any(x => ConfigText.Verdict(c, x).Word == "PROMISING") => "a full comparison follows",
+            "extras-screen" or "affinity-screen" when c.Candidates.Any(x => ConfigText.Verdict(c, x).Word == "PROMISING") => "a full comparison follows",
+            "affinity" or "affinity-screen" => "",   // informational: the tuner says what it means
             _ when c.Winner != null => "switches to " + ConfigText.Change(c.Baseline, c.Winner),
             _ => "keeps " + (c.Candidates.Select(x => ConfigText.Kept(c.Baseline, x.Config)).FirstOrDefault(k => k != null) ?? "the current setting"),
         };

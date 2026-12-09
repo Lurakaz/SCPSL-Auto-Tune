@@ -74,6 +74,12 @@ public static class CpuTopologyParser
     {
         cpu.PhysicalCores = t.Cores.Count;
         cpu.Threads = t.Cores.Sum(c => c.Threads);
+        // Affinity masks: one processor group (up to 64 logical processors) is all an affinity mask can cover.
+        var group0 = t.Cores.Where(c => c.Group == 0).ToList();
+        cpu.ProcessorGroups = t.Cores.Select(c => c.Group).Distinct().Count();
+        cpu.AllMask = group0.Aggregate(0UL, (m, c) => m | c.Mask);
+        cpu.FirstCoreMask = group0.OrderBy(c => BitOperations.TrailingZeroCount(c.Mask)).FirstOrDefault()?.Mask ?? 0;
+        cpu.PerformanceMask = 0;
         var classes = t.Cores.Select(c => c.EfficiencyClass).Distinct().ToList();
         if (classes.Count > 1)
         {
@@ -81,6 +87,7 @@ public static class CpuTopologyParser
             cpu.IsHybrid = true;
             cpu.PerformanceCores = t.Cores.Count(c => c.EfficiencyClass == top);
             cpu.HybridSource = "efficiency classes";
+            cpu.PerformanceMask = group0.Where(c => c.EfficiencyClass == top).Aggregate(0UL, (m, c) => m | c.Mask);
         }
         else if (cpu.Vendor == CpuVendor.Intel && cpu.Threads > cpu.PhysicalCores && cpu.Threads < cpu.PhysicalCores * 2)
         {
@@ -88,6 +95,7 @@ public static class CpuTopologyParser
             cpu.IsHybrid = true;
             cpu.PerformanceCores = cpu.Threads - cpu.PhysicalCores;
             cpu.HybridSource = "threads - cores";
+            cpu.PerformanceMask = group0.Where(c => c.Threads > 1).Aggregate(0UL, (m, c) => m | c.Mask);
         }
         else
         {
@@ -106,6 +114,8 @@ public static class CpuTopologyParser
                 SizeBytes = c.SizeBytes,
                 Cores = inDomain.Count,
                 Threads = inDomain.Sum(x => x.Threads),
+                Group = c.Group,
+                Mask = c.Mask,
             });
         }
         // X3D (3D V-Cache) is an AMD feature: on multi-CCD parts the cache CCD has the larger L3;

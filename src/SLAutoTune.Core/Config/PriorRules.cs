@@ -40,11 +40,13 @@ public static class PriorRules
         }
         else
         {
-            // Without SMT every worker has a core of its own: two 8-core CPUs with SMT off measured 4 and 5 workers
-            // faster than 3 (+1.1%; +0.8% and +2.6%).
-            workers = Math.Max(MinWorkers, (int)Math.Round(sizing / 2.0, MidpointRounding.AwayFromZero));
-            workersWhy = $"half of the {sizingText}, rounded (at least {MinWorkers}) on DirectX 11 without SMT (hyper-threading): " +
-                         "each worker gets a core of its own. On two 8-core CPUs with SMT off, 4 and 5 workers measured faster than 3.";
+            // Without SMT every worker has a core of its own, so more of them pay off: on three 8-core CPUs with SMT
+            // or hyper-threading off (Ryzen 7 7700, Ryzen 7 7800X3D, i9-13900KS P-cores) 4 workers beat 3 by +0.8,
+            // +1.1 and +2.0%, 5 beat 3 by +2.6 and +3.5%, and 6 was no better than 5 (+0.8%, -0.3%).
+            workers = Math.Max(MinWorkers, sizing - 3);
+            workersWhy = $"the {sizingText} minus 3 (the main thread, the render thread and one for the rest; at least {MinWorkers}) on " +
+                         "DirectX 11 without SMT (hyper-threading): each worker gets a core of its own. On three 8-core CPUs with SMT off, " +
+                         "5 workers measured best (+2.6% and +3.5% over 3; 6 was no better).";
         }
         workers = Math.Min(workers, MaxWorkers(p));
         reasons.Add($"job-worker-count {workers}: {workersWhy}");
@@ -118,8 +120,14 @@ public static class PriorRules
             w.Add($"RAM runs at {p.Ram.ConfiguredSpeed} MT/s but the part number suggests {p.Ram.PartNumberSpeed}. Check EXPO/XMP in the BIOS.");
         }
         if (p.Cpu.IsMultiCcd)
+        {
+            var ccd = CpuAffinity.Plan(p.Cpu, reserveFirstCore: false, out _);
             w.Add($"Multi-CCD CPU ({p.Cpu.L3Domains.Count} L3 domains). Workers are sized to one CCD ({p.Cpu.SizingCores} cores). " +
-                  "Pinning the game to one CCD must be done at launch (boot.config cannot do it).");
+                  (ccd?.Kind == CpuAffinity.KindCcd
+                      ? $"A tune ends by measuring the game kept on {ccd.Title} (CPU affinity): boot.config cannot do that, so if it " +
+                        "is faster, the result gives a Steam launch option that does."
+                      : "Keeping the game on one CCD (CPU affinity) must be done at launch: boot.config cannot do it."));
+        }
         if (p.Os.HvciRunning == true)
             w.Add("Memory Integrity (HVCI) is on: measured -4.5% FPS / -9% 1% low on the reference PC. It is a security trade-off; see 'slauto-tune windows scan'.");
         return w;

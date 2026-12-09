@@ -66,6 +66,8 @@ public static class ReportBuilder
         }
         if (TuneSummary.Noise(s) is { } noise) sb.AppendLine($"Noise    {Capital(noise.Value)}: {noise.Meaning}");
         if (TuneSummary.Server(s) is { } server) sb.AppendLine($"Server   {Capital(server.Text)}");
+        var crashes = TuneSummary.Crashes(s);
+        for (int i = 0; i < crashes.Count; i++) sb.AppendLine((i == 0 ? "Crashes  " : "         ") + crashes[i]);
         if (TuneSummary.Bottleneck(s) is { } limit) sb.AppendLine($"Limit    {Capital(limit.Text)}");
         sb.AppendLine();
 
@@ -162,10 +164,21 @@ public static class ReportBuilder
         if (s.ExtrasGainPct is double eg && s.BeforeExtras != null && s.Final.Hash != s.BeforeExtras.Hash)
             sb.AppendLine($"  Fine-tuning  {Pct(eg)} average FPS" + (s.ExtrasGainLow1Pct is double el ? $", {Pct(el)} 1% lows" : ""));
         AppendWrapped(sb, "  Why          ", "               ", s.FinalReason, 100);
+        if (AffinityAdvice(s) is string advice) AppendWrapped(sb, "  CPU affinity ", "               ", advice, 100);
         sb.AppendLine(s.Applied
             ? $"  Applied      yes (see the changes below). Undo: {UndoCommand}"
             : $"  Applied      no. Apply with: slauto-tune apply --from \"{s.SessionDir}\"");
     }
+
+    /// <summary>
+    /// When the CPU affinity check found the game faster on some CPUs: what it measured and the Steam launch option that
+    /// does it (null otherwise).
+    /// </summary>
+    public static string? AffinityAdvice(TuneState s)
+        => s.Affinity is { Outcome: AffinityOutcome.Faster } a ? AffinityFinding(a) + " boot.config cannot set this. " + CpuAffinity.SteamHowTo(a.LaunchOption) : null;
+
+    /// <summary>"The game kept on the P-cores (CPUs 0-15): faster in both rounds (+2.1% ±1.8 avg, +0.5% ±2.0 1% lows)."</summary>
+    public static string AffinityFinding(AffinityResult a) => $"The game kept on {a.Title} (CPUs {a.Cpus}): {a.Note}.";
 
     private static void AppendAbText(StringBuilder sb, TuneState s)
     {
@@ -345,6 +358,8 @@ public static class ReportBuilder
               .Append(noise.Tone == Tone.Good ? "up" : noise.Tone == Tone.Bad ? "down" : "dim").Append("\">").Append(E(noise.Meaning)).Append("</span></div>");
         if (TuneSummary.Server(s) is { } server)
             sb.Append("<div class=\"meta\">").Append(E(Capital(server.Text))).Append("</div>");
+        foreach (var crash in TuneSummary.Crashes(s))
+            sb.Append("<div class=\"meta\">Crashes: ").Append(E(crash)).Append("</div>");
         if (TuneSummary.Bottleneck(s) is { } limit)
             sb.Append("<div class=\"meta\">Frame rate limited by ").Append(E(limit.Text)).Append("</div>");
 
@@ -356,6 +371,11 @@ public static class ReportBuilder
             sb.Append("<div>Why</div><div>").Append(E(s.FinalReason)).Append("</div>");
             if (s.FinalVsPriorPct is double vp && s.Final.Hash != s.Prior.Hash)
                 sb.Append("<div>vs rule-based</div><div>").Append(Delta(vp)).Append(" average FPS</div>");
+            if (s.Affinity is { Outcome: AffinityOutcome.Faster } aff)
+                sb.Append("<div>CPU affinity</div><div>").Append(E(AffinityFinding(aff))).Append(" boot.config cannot set this; in Steam, right-click SCP: Secret Laboratory &gt; ")
+                  .Append("Properties &gt; General &gt; Launch Options and enter <code>").Append(E(aff.LaunchOption)).Append("</code> (keep any options you already use after ")
+                  .Append("<code>%command%</code>). A console window may flash when the game starts. Clear the launch option to undo it, if the game no longer ")
+                  .Append("starts, and before you change the CPU or turn SMT/Hyper-Threading on or off.</div>");
             sb.Append("<div>Applied</div><div>").Append(s.Applied ? "yes &middot; undo with <code>" + UndoCommand + "</code>" : "no &middot; apply with <code>slauto-tune apply --from \"" + E(s.SessionDir) + "\"</code>").Append("</div></div>");
         }
         else if (kind == "tune" && s.Aborted)

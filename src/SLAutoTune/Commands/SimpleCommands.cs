@@ -60,6 +60,8 @@ public static class ApplyCommand
         app.Ui.Wrapped("  ", $"{ConfigText.Describe(s.Final)} (from {dir})", ConsoleUi.Text);
         if (s.Final.Api == Core.Config.GraphicsApi.DX12) app.Ui.Warn(ConfigText.Dx12Caveat);
         var res = ApplyService.Apply(game, s.Final, app.Ui, keys, removeHarmful: app.Args.Has("remove-harmful"), app.Tool);
+        if (ReportBuilder.AffinityAdvice(s) is string affinity)
+            app.Ui.Wrapped("  ", "Optional: " + affinity, ConsoleUi.Text);
         app.JsonResult = new { applied = s.Final, changes = res.Changes, backup = res.BackupDir, undo = ReportBuilder.UndoCommand };
         return 0;
     }
