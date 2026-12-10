@@ -190,6 +190,8 @@ public static class ConfigText
         "confirm" => "Final check",
         "affinity-screen" => "CPU affinity (quick check)",
         "affinity" => "CPU affinity",
+        "affinity-test" => "CPU affinity test",
+        "affinity-confirm" => "CPU affinity test (second comparison)",
         "bench" => "A/B test",
         "apitest" => "Graphics API test",
         "warmup" => "Warm-up",
@@ -269,7 +271,7 @@ public static class ConfigText
         int smoother = c.Rounds.Count(r => r.DLow1Pct >= lowsWin);
         int required = n <= 2 ? n : n - 1;
         // The CPU affinity check changes nothing either way: the tuner says what its result means.
-        string keep = rec.Phase is "bench" or "apitest" or "affinity" ? "" : ": keeps the current setting";
+        string keep = rec.Phase is "bench" or "apitest" or "affinity" or "affinity-test" or "affinity-confirm" ? "" : ": keeps the current setting";
         return d.Verdict switch
         {
             Stats.Verdict.Win when lowsRule => $"smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(smoother)}",
@@ -283,11 +285,17 @@ public static class ConfigText
             _ when d.MeanAvgPct <= -minGain => "slower on average (not in every round)" + keep,
             _ when d.MeanLow1Pct <= -lowsWin => "about the same average, worse 1% lows" + keep,
             _ when d.MeanLow1Pct >= lowsWin => "better 1% lows, but not clearly enough" + keep,
+            // Better 1% lows by the fixed threshold, but not by the one this PC's noisy 1% lows call for.
+            _ when o.LowScale > 1 && d.MeanLow1Pct >= o.LowsWinPct && c.Rounds.Count(r => r.DLow1Pct >= o.LowsWinPct) >= required &&
+                   d.MeanAvgPct >= o.LowsWinAvgFloorPct * o.AvgScale =>
+                $"smoother, but within this PC's run-to-run noise of the 1% lows (about {NoiseLow(rec)}% per run)" + keep,
             _ => "within run-to-run noise" + keep,
         };
     }
 
     private static string Noise(ComparisonRecord rec) => (rec.NoiseAvgPct ?? 0).ToString("0.0", Ci);
+
+    private static string NoiseLow(ComparisonRecord rec) => (rec.NoiseLow1Pct ?? 0).ToString("0.0", Ci);
 
     /// <summary>The reason with the mean differences, for reports: "faster in both rounds (+2.6% avg, +1.0% 1% lows)".</summary>
     public static string Explain(ComparisonRecord rec, CandidateResult c)
@@ -316,7 +324,7 @@ public static class ConfigText
     /// <summary>What the spec knows about DirectX 12 on the reference PC (spec section 10).</summary>
     public const string Dx12Caveat =
         "On the reference PC DirectX 12 once won the benchmark by 6% but felt worse in real matches. Play a few rounds " +
-        "with it and compare a match recording (menu 5, 'slauto-tune record') with one on your old API before you keep it.";
+        "with it and compare a match recording (menu 6, 'slauto-tune record') with one on your old API before you keep it.";
 
     public static string Pct(double v) => DecisionRule.Fmt(v);
 }

@@ -141,6 +141,7 @@ internal static class Entry
             "restore" => RestoreCommand.Run(app),
             "bench" => await BenchCommand.RunAsync(app, ct),
             "apitest" => await ApiTestCommand.RunAsync(app, ct),
+            "affinity" => await AffinityCommand.RunAsync(app, ct),
             "warmup" => await WarmupCommand.RunAsync(app, ct),
             "report" => ReportCommand.Run(app),
             "reports" => ReportsCommand.Run(app),
@@ -164,17 +165,18 @@ internal static class Entry
     /// <summary>The interactive menu: (key, command, extra args, title, note, group).</summary>
     private static readonly (string Key, string Cmd, string[] Extra, string Title, string Note, string Group)[] MenuItems =
     {
-        ("1", "tune", new[] { "--quick" }, "Quick tune", "~70-105 min  tunes the graphics API you choose", "TUNE"),
-        ("2", "tune", new[] { "--full" }, "Full tune", "~2.5-3 h  Vulkan vs DX12 vs DX11, then a wider search", "TUNE"),
+        ("1", "tune", new[] { "--quick" }, "Quick tune", "~75-125 min  tunes the API you choose, then CPU affinity", "TUNE"),
+        ("2", "tune", new[] { "--full" }, "Full tune", "~2.5-3.5 h  Vulkan vs DX12 vs DX11, wider search, CPU affinity", "TUNE"),
         ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~25-40 min  which API is fastest on your PC", "TEST"),
-        ("4", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min  after GPU driver or game updates", "TEST"),
-        ("5", "record", Array.Empty<string>(), "Match recording", "FPS of a real match on a server you join", "TEST"),
-        ("6", "detect", Array.Empty<string>(), "Detect my PC", "hardware, game files and the starting config", "INFO"),
-        ("7", "reports", Array.Empty<string>(), "Reports", "every tune, test and match recording so far", "INFO"),
-        ("8", "params", Array.Empty<string>(), "What gets tested", "every tuned setting and why", "INFO"),
-        ("9", "restore", Array.Empty<string>(), "Restore original files", "undo everything the tool changed", "UNDO"),
-        ("10", "buildname", Array.Empty<string>(), "Build name", "your name in colour where the game shows its build GUID", "EXTRAS"),
-        ("11", "crashes", Array.Empty<string>(), "Game crashes", "what Windows recorded each time SCP:SL crashed", "HELP"),
+        ("4", "affinity", Array.Empty<string>(), "CPU affinity test", "~30-60 min  is the game faster kept off the first core?", "TEST"),
+        ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min  after GPU driver or game updates", "TEST"),
+        ("6", "record", Array.Empty<string>(), "Match recording", "FPS of a real match on a server you join", "TEST"),
+        ("7", "detect", Array.Empty<string>(), "Detect my PC", "hardware, game files and the starting config", "INFO"),
+        ("8", "reports", Array.Empty<string>(), "Reports", "every tune, test and match recording so far", "INFO"),
+        ("9", "params", Array.Empty<string>(), "What gets tested", "every tuned setting and why", "INFO"),
+        ("10", "restore", Array.Empty<string>(), "Restore original files", "undo everything the tool changed", "UNDO"),
+        ("11", "buildname", Array.Empty<string>(), "Build name", "your name in colour where the game shows its build GUID", "EXTRAS"),
+        ("12", "crashes", Array.Empty<string>(), "Game crashes", "what Windows recorded each time SCP:SL crashed", "HELP"),
     };
 
     /// <summary>
@@ -453,14 +455,22 @@ Commands
                                DX11 first and steps finer. Both tune job workers, threading mode (Vulkan,
                                DX12), graphics-jobs sync (DX11; full: every API), background workers, worker
                                spin wait, job batching and the DX11 flip model. Then, for information only, the
-                               result on every CPU vs the game kept on some (one CCD, the P-cores, or every core
-                               but the first); if that is faster, the result shows a Steam launch option for it.
+                               result on every CPU vs the game kept off the first core (on the rest of one CCD
+                               or of the P-cores, else on every other core; CPUs with 6 or more cores, with
+                               --affinity-check 4 or more, with --no-affinity-check never). If that is faster,
+                               the result shows a Steam launch option for it.
                                A stopped tune continues with --resume (menu R); --fresh starts over.
        [--api auto|vulkan|dx11|dx12] [--resume|--fresh] [--no-apply]
        [--game-settings|--no-game-settings] [--strict-spec-rule] [--skip-shader-warmup]
        [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check]
   apitest                      Vulkan shader warm-up (if needed), then Vulkan, DX12 and DX11 compared, each
        [--rounds N] [--no-apply]  with the settings that suit it; offers to switch to the winner.
+  affinity [cpus ...]          CPU affinity test (menu 4): your settings on every CPU vs the game kept on
+       [--rounds N]            several sets of CPUs, each leaving the first core free (one CCD or the P-cores,
+                               every core but the first, every core but the first two, one thread per core),
+                               3 rounds; a set that wins is measured again. Or name the sets: "affinity 2-15
+                               4-15" (CPU numbers as Task Manager shows them; "2-7+10-15" joins ranges).
+                               Changes nothing; if a set is faster, the result shows a Steam launch option.
   bench <configA> <configB>    Manual interleaved A/B (A B A B A). Config: "vulkan,w4,m6", "dx11,w2,m3,late",
         [--rounds N]           "stock,vulkan", "current", "current,nobatch", "dx11 w2 m3 late flip",
                                any key=value or -key boot.config reads, or a path to a boot.config file;
@@ -468,11 +478,11 @@ Commands
   apply --from <session|last>  Apply the winner of a finished tune.
   restore [--exact]            Put back the original boot.config and the tool's registry.txt changes.
   warmup [--backup-cache|--restore-cache]   Shader warm-up run (~8 min) / NVIDIA GLCache backup.
-  reports                      Every saved report, grouped and newest first; pick one to see it (menu 7).
+  reports                      Every saved report, grouped and newest first; pick one to see it (menu 8).
   report [--session <dir>]     Show the last (or given) result again and rewrite report.txt/.html/.json.
        [--full-text]           Print every comparison and run as well.
   params [--all]               What the tuner tests and why (--all: every boot.config key the game reads).
-  record                       Measure the FPS of a real match on a server you join (menu 5). Loading screens
+  record                       Measure the FPS of a real match on a server you join (menu 6). Loading screens
        [--start join|restart]  and menus (from the game's log) and unfocused time are left out. Starts when
        [--stop round|manual]   you join a server or at the next round restart; stops at the end of the round
        [--minutes N]           or when you press Enter (or the game closes, or after N minutes).
@@ -483,7 +493,7 @@ Commands
                                the game's own GUID back (restore does too).
   windows scan|apply|undo|resume [ids]   Windows optimization module (reversible fixes).
   crashes [--days N]           The game's crashes Windows recorded (last 14 days): when, the module and the
-                               exception (menu 11). Works without administrator rights.
+                               exception (menu 12). Works without administrator rights.
 
 Options
   --yes                Answer yes to consent prompts.     --json       Print the final summary as JSON.

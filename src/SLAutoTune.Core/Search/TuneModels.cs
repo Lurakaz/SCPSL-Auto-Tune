@@ -16,9 +16,9 @@ public enum ApiChoice { Auto, Vulkan, DX11, DX12 }
 [JsonConverter(typeof(JsonStringEnumConverter<AffinityCheck>))]
 public enum AffinityCheck
 {
-    /// <summary>On CPUs with two CCDs and Intel hybrid CPUs; in the full tune on every CPU with 6 or more cores.</summary>
+    /// <summary>Quick and full tunes, on CPUs with two CCDs, Intel hybrid CPUs and every other CPU with 6 or more cores.</summary>
     Auto,
-    /// <summary>Also in the quick tune on CPUs with one CCD and no E-cores (--affinity-check).</summary>
+    /// <summary>Also on CPUs with 4 or 5 cores (--affinity-check).</summary>
     On,
     /// <summary>Never (--no-affinity-check).</summary>
     Off,
@@ -158,6 +158,8 @@ public sealed class RunOutcome
     /// null when it could use every CPU or the run kept it on CPUs of its own (<see cref="TuneConfig.AffinityMask"/>).
     /// </summary>
     public string? CpuLimit { get; set; }
+    /// <summary>Why no crash record was found for a crash, when that is known ("Windows Error Reporting is turned off ...").</summary>
+    public string? CrashNote { get; set; }
 }
 
 public sealed class RunRecord
@@ -202,6 +204,8 @@ public sealed class RunRecord
     public string? CrashSource { get; set; }
     /// <summary>See <see cref="RunOutcome.CpuLimit"/> (null in older sessions).</summary>
     public string? CpuLimit { get; set; }
+    /// <summary>See <see cref="RunOutcome.CrashNote"/>.</summary>
+    public string? CrashNote { get; set; }
 }
 
 public sealed class CandidateResult
@@ -254,7 +258,7 @@ public sealed class ComparisonRecord
 public sealed class TuneState
 {
     public int Version { get; set; } = 1;
-    /// <summary>"tune", "bench" or "apitest" ("" in older sessions: see TuneSummary.KindOf).</summary>
+    /// <summary>"tune", "bench", "apitest" or "affinity" ("" in older sessions: see TuneSummary.KindOf).</summary>
     public string Kind { get; set; } = "";
     public string SessionId { get; set; } = "";
     public string SessionDir { get; set; } = "";
@@ -314,6 +318,9 @@ public sealed class TuneState
 
     /// <summary>The CPU affinity check after the final check (null when the tune did not get there, and in older sessions).</summary>
     public AffinityResult? Affinity { get; set; }
+
+    /// <summary>The CPU affinity test (sessions of kind "affinity"): every CPU set it measured, in order.</summary>
+    public List<AffinityResult> AffinityResults { get; set; } = new();
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<AffinityOutcome>))]
@@ -322,7 +329,10 @@ public enum AffinityOutcome
     Pending,
     /// <summary>Won its full comparison: the Steam launch option is worth using.</summary>
     Faster,
-    /// <summary>Promising in the quick check, not confirmed by the full comparison.</summary>
+    /// <summary>
+    /// Promising in the quick check, not confirmed by the full comparison (the CPU affinity test: faster in its first
+    /// comparison, not in the second).
+    /// </summary>
     NotConfirmed,
     /// <summary>No gain in the quick check, or no clear difference in the full comparison.</summary>
     NoGain,
@@ -337,15 +347,18 @@ public enum AffinityOutcome
 }
 
 /// <summary>
-/// What the CPU affinity check found: the tune's result on every CPU (Windows' own scheduling) vs the game kept on
-/// <see cref="Cpus"/>. Informational: boot.config cannot set it, so it never changes the result; when it is faster,
-/// <see cref="LaunchOption"/> does it.
+/// What the CPU affinity check (or one set of the CPU affinity test) found: the config on every CPU (Windows' own
+/// scheduling) vs the game kept on <see cref="Cpus"/>. Informational: boot.config cannot set it, so it never changes
+/// the result; when it is faster, <see cref="LaunchOption"/> does it.
 /// </summary>
 public sealed class AffinityResult
 {
-    /// <summary>"ccd", "p-cores" or "reserve" (see <see cref="Config.CpuAffinity"/>); empty when skipped.</summary>
+    /// <summary>
+    /// "ccd", "p-cores", "reserve", "reserve-2", "one-per-core" or "custom" (see <see cref="Config.CpuAffinity"/>);
+    /// empty when skipped.
+    /// </summary>
     public string Kind { get; set; } = "";
-    /// <summary>"the 3D V-Cache CCD", "the P-cores", "every core but the first".</summary>
+    /// <summary>"the 3D V-Cache CCD but its first core", "the P-cores but the first", "every core but the first".</summary>
     public string Title { get; set; } = "";
     public string Why { get; set; } = "";
     /// <summary>The CPU numbers ("2-11") and the mask in hexadecimal ("FFC").</summary>
@@ -361,8 +374,17 @@ public sealed class AffinityResult
     public double? ScreenLow1Pct { get; set; }
     public double? ConfirmAvgPct { get; set; }
     public double? ConfirmLow1Pct { get; set; }
+    /// <summary>The 0.1% lows' mean change in the full comparison (percent; null in older sessions).</summary>
+    public double? ConfirmLow01Pct { get; set; }
     public double? ConfirmMarginAvgPct { get; set; }
+    /// <summary>
+    /// Rounds of the full comparison (0: none); in the CPU affinity test, of both comparisons for a set that won the
+    /// first one (the Confirm* means are then over both).
+    /// </summary>
+    public int Rounds { get; set; }
     public string? FailReason { get; set; }
+    /// <summary>The set the CPU affinity test recommends: the fastest of the sets that were clearly faster than every CPU.</summary>
+    public bool Best { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<ExtraOutcome>))]

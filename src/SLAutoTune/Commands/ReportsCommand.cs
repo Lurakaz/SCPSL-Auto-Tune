@@ -10,16 +10,19 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// Every saved report (menu 7 and 'reports'): tunes, graphics API tests, A/B tests and match recordings,
-/// grouped and newest first. Pick one to see it; 0 goes back.
+/// Every saved report (menu 8 and 'reports'): tunes, graphics API tests, CPU affinity tests, A/B tests and match
+/// recordings, grouped and newest first. Pick one to see it; 0 goes back.
 /// </summary>
 public static class ReportsCommand
 {
     public sealed record Entry(string Dir, string Group, DateTime CreatedUtc, string Title, string Headline, Tone Tone,
         string Status, Tone StatusTone, string Version, bool Recording);
 
+    private const string TunesGroup = "Tunes", ApiTestsGroup = "Graphics API tests", AffinityTestsGroup = "CPU affinity tests",
+        AbTestsGroup = "A/B tests", RecordingsGroup = "Match recordings";
+
     /// <summary>Display order of the groups.</summary>
-    public static readonly string[] Groups = { "Tunes", "Graphics API tests", "A/B tests", "Match recordings" };
+    public static readonly string[] Groups = { TunesGroup, ApiTestsGroup, AffinityTestsGroup, AbTestsGroup, RecordingsGroup };
 
     /// <summary>
     /// Session folders in the results folder, in the results folders of earlier sessions (another version's folder)
@@ -93,7 +96,7 @@ public static class ReportsCommand
     private static Entry FromSession(TuneState s, string dir)
     {
         string kind = TuneSummary.KindOf(s);
-        string group = kind switch { "apitest" => Groups[1], "bench" => Groups[2], _ => Groups[0] };
+        string group = kind switch { "apitest" => ApiTestsGroup, "affinity" => AffinityTestsGroup, "bench" => AbTestsGroup, _ => TunesGroup };
         string title = TuneSummary.Title(s);
         if (kind == "tune")
         {
@@ -136,7 +139,7 @@ public static class ReportsCommand
         string name = Path.GetFileName(dir);
         DateTime created = DateTime.TryParseExact(name.Length >= 19 ? name[..19] : name, "yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeLocal, out var t) ? t.ToUniversalTime() : Directory.GetCreationTimeUtc(dir);
-        return new Entry(dir, Groups[3], created, "match recording" + (api.Length > 0 ? ", " + api : ""), text, Tone.Info, "", Tone.Neutral, "", true);
+        return new Entry(dir, RecordingsGroup, created, "match recording" + (api.Length > 0 ? ", " + api : ""), text, Tone.Info, "", Tone.Neutral, "", true);
     }
 
     private static bool IsActive(string dir)
@@ -174,7 +177,7 @@ public static class ReportsCommand
             if (entries.Count == 0)
             {
                 ui.Line();
-                ui.Info("  No reports yet: they appear here after a tune, a graphics API test or an A/B test.");
+                ui.Info("  No reports yet: they appear here after a tune, a test or a match recording.");
                 ui.Line();
                 ui.AskLine(ui.InMenu ? "   Press Enter to go back to the menu: " : "   Press Enter to close: ");
                 if (ui.InMenu) throw new BackToMenuException();

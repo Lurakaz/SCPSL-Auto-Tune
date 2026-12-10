@@ -78,7 +78,8 @@ public static class CpuTopologyParser
         var group0 = t.Cores.Where(c => c.Group == 0).ToList();
         cpu.ProcessorGroups = t.Cores.Select(c => c.Group).Distinct().Count();
         cpu.AllMask = group0.Aggregate(0UL, (m, c) => m | c.Mask);
-        cpu.FirstCoreMask = group0.OrderBy(c => BitOperations.TrailingZeroCount(c.Mask)).FirstOrDefault()?.Mask ?? 0;
+        cpu.CoreMasks = group0.Where(c => c.Mask != 0).OrderBy(c => BitOperations.TrailingZeroCount(c.Mask)).Select(c => c.Mask).ToList();
+        cpu.FirstCoreMask = cpu.CoreMasks.Count > 0 ? cpu.CoreMasks[0] : 0;
         cpu.PerformanceMask = 0;
         var classes = t.Cores.Select(c => c.EfficiencyClass).Distinct().ToList();
         if (classes.Count > 1)
@@ -118,15 +119,17 @@ public static class CpuTopologyParser
                 Mask = c.Mask,
             });
         }
-        // X3D (3D V-Cache) is an AMD feature: on multi-CCD parts the cache CCD has the larger L3;
-        // single-CCD parts are recognised by name only (a big L3 alone also fits Intel/server CPUs).
+        // X3D (3D V-Cache) is an AMD feature: on multi-CCD parts the cache CCD has the larger L3 (96 MB vs 32 MB);
+        // single-CCD parts are recognised by name only (a big L3 alone also fits Intel/server CPUs). Laptop chips
+        // with two kinds of cores (Ryzen AI: 16 MB and 8 MB) have unequal L3s too, so the larger one must be V-Cache
+        // sized (64 MB or more) or the name must say X3D.
         bool amd = cpu.Vendor == CpuVendor.Amd;
         bool nameX3D = amd && cpu.Name.Contains("X3D", StringComparison.OrdinalIgnoreCase);
         if (amd && cpu.L3Domains.Count > 1)
         {
             long max = cpu.L3Domains.Max(d => d.SizeBytes);
             long min = cpu.L3Domains.Min(d => d.SizeBytes);
-            if (max > min)
+            if (max > min && (nameX3D || max >= 64L * 1024 * 1024))
                 foreach (var d in cpu.L3Domains.Where(d => d.SizeBytes == max)) d.IsX3D = true;
         }
         cpu.IsX3D = nameX3D || cpu.L3Domains.Any(d => d.IsX3D);

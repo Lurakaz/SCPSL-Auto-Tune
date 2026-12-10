@@ -45,6 +45,11 @@ public sealed class CpuInfo
     public ulong PerformanceMask { get; set; }
     /// <summary>The logical processors of the first core, the one with CPU 0 (0 when unknown).</summary>
     public ulong FirstCoreMask { get; set; }
+    /// <summary>
+    /// The logical processors of each core of group 0, in CPU order (the first core first; empty when unknown, as in
+    /// sessions before 1.3.0).
+    /// </summary>
+    public List<ulong> CoreMasks { get; set; } = new();
 
     /// <summary>
     /// Cores the job-worker rules are sized to: P-cores on hybrid, one CCD (the X3D one if any) on

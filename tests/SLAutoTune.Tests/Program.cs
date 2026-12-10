@@ -6,9 +6,28 @@ if (args.Length >= 2 && args[0] == "--write-session")
     // Third argument: "quick" (default: quick Vulkan tune), "extras" (quick DX11 tune where the flip model wins +3%),
     // "full" (full tune: Vulkan vs DX12 vs DX11), "bench" (an A/B test), "apitest" (the graphics API test),
     // "disturbed" (a quiet PC with disturbed runs that are measured again), "startup" (launches that fail before the
-    // benchmark starts: one by one, and a spell that leaves a setting not measured) or "affinity" (a quick DX11 tune on
-    // an i9-13900K that is 4% faster on its P-cores).
+    // benchmark starts: one by one, and a spell that leaves a setting not measured), "affinity" (a quick DX11 tune on
+    // an i9-13900K that is 4% faster on its P-cores) or "affinity-test" (the CPU affinity test on a Ryzen 7 7700).
     string kind = args.Length > 2 ? args[2] : "quick";
+    if (kind == "affinity-test")
+    {
+        // The CPU affinity test on a Ryzen 7 7700: CPUs 4-15 are 3.5% faster, CPUs 2-15 only smoother, one thread per core slower.
+        var at = AffinityTests.AffinityTestState(AffinityTests.R7700());
+        at.SessionId = "simulated-affinity-test";
+        at.SessionDir = args[1];
+        at.ToolVersion = "1.0.0";
+        at.SceneVersion = SLAutoTune.Core.Util.BenchScene.Version;
+        at.CreatedUtc = DateTime.UtcNow;
+        var ae = new SimExecutor(AffinityTests.PerMask(new Dictionary<ulong, (double, double, double)>
+        {
+            [0xFFFC] = (1.0, 1.06, 1.4), [0xFFF0] = (1.035, 1.03, 1.1), [0x5554] = (0.95, 0.97, 1.0),
+        }), SimulationTests.Gauss1, 42) { ServerCores = 0.7, GameCores = 2.5 };
+        AffinityTests.RunAffinityTest(at, ae, out _);
+        Directory.CreateDirectory(args[1]);
+        File.WriteAllText(Path.Combine(args[1], "session.json"), SLAutoTune.Core.Util.Json.Serialize(at));
+        Console.WriteLine($"wrote {args[1]}: {kind}, {at.Runs.Count} runs, best {at.AffinityResults.FirstOrDefault(r => r.Best)?.Cpus ?? "-"}");
+        return 0;
+    }
     var C = SLAutoTune.Core.Config.GraphicsApi.Vulkan;
     var p = kind == "affinity" ? AffinityTests.Prof(AffinityTests.I13900K()) : ProfileTests.Ryzen7600X();
     var state = new SLAutoTune.Core.Search.TuneState { SessionId = "simulated-" + kind, SessionDir = args[1], Profile = p, ToolVersion = "1.0.0", SceneVersion = SLAutoTune.Core.Util.BenchScene.Version, CreatedUtc = DateTime.UtcNow };

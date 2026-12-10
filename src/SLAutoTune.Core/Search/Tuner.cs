@@ -433,8 +433,7 @@ public sealed class Tuner
                    "SL Auto-Tune itself was started on those CPUs), so there is no run on every CPU to compare with";
             return null;
         }
-        bool reserve = _o.Mode == TuneMode.Full || _o.AffinityCheck == AffinityCheck.On;
-        return CpuAffinity.Plan(P.Cpu, reserve, out skip);
+        return CpuAffinity.Plan(P.Cpu, closer: _o.AffinityCheck == AffinityCheck.On, out skip);
     }
 
     /// <summary>
@@ -446,7 +445,7 @@ public sealed class Tuner
 
     /// <summary>
     /// After the final check: the result on every CPU, as Windows schedules it, vs the game kept on the CPUs of
-    /// <see cref="CpuAffinity.Plan"/>: a one-round quick check and, if that looks faster, a full comparison.
+    /// <see cref="CpuAffinity.Plan"/>: a one-round quick check and, if that looks faster or smoother, a full comparison.
     /// Informational: boot.config cannot set the CPUs, so this never changes the result; when the game is faster on
     /// them, the result shows the Steam launch option that does it. A failure here never stops the tune.
     /// </summary>
@@ -476,7 +475,7 @@ public sealed class Tuner
         _s.Affinity = res;
         Save();
         _ui.Phase("CPU affinity", $"The result on every CPU, as Windows schedules it, vs the game kept on {plan.Title} " +
-                                  $"({CpuAffinity.Words(plan.Mask)}): {plan.Why}. One quick round first; if it looks faster, a full " +
+                                  $"({CpuAffinity.Words(plan.Mask)}): {plan.Why}. One quick round first; if it looks faster or smoother, a full " +
                                   $"{_o.Rounds}-round comparison. boot.config cannot set this, so it changes nothing by itself: if it is faster, " +
                                   "the result shows a Steam launch option that does it.");
         var ids = new List<string>();
@@ -522,8 +521,10 @@ public sealed class Tuner
                 }
                 else
                 {
+                    res.Rounds = cc.Rounds.Count;
                     res.ConfirmAvgPct = cc.Decision.MeanAvgPct;
                     res.ConfirmLow1Pct = cc.Decision.MeanLow1Pct;
+                    res.ConfirmLow01Pct = cc.Decision.MeanLow01Pct;
                     res.ConfirmMarginAvgPct = cc.MarginAvgPct;
                     res.Outcome = cc.Decision.Verdict switch
                     {
@@ -552,7 +553,7 @@ public sealed class Tuner
         {
             res.Outcome = AffinityOutcome.NotMeasured;
             res.Note = $"not measured: the game could use only CPUs {limited.CpuLimit} in the runs that should have used every CPU " +
-                       "(another program, such as Process Lasso, limits it)";
+                       "(another program, such as Process Lasso, limits it, or SL Auto-Tune itself was started on those CPUs)";
         }
 
         _ui.Outcome(res.Outcome switch
@@ -563,6 +564,141 @@ public sealed class Tuner
             _ => $"the game stays on every CPU: {res.Note}",
         });
         Save();
+    }
+
+    /// <summary>
+    /// The CPU affinity test (slauto-tune affinity): <paramref name="config"/> on every CPU, as Windows schedules it, vs
+    /// the game kept on each set of <paramref name="options"/>, in one interleaved comparison (each set followed by a
+    /// run on every CPU, every round). A set that is clearly faster is compared once more on fresh runs, and counts only
+    /// if it wins that too: with several sets, one of them would otherwise win by chance about one test in ten.
+    /// Fills <see cref="TuneState.AffinityResults"/> and marks the fastest confirmed set
+    /// (<see cref="AffinityResult.Best"/>); it changes nothing on the PC.
+    /// </summary>
+    public async Task<ComparisonRecord> AffinityTestAsync(TuneConfig config, IReadOnlyList<AffinityOption> options, CancellationToken ct)
+    {
+        var cands = options.Select(o => config with { AffinityMask = o.Mask }).ToList();
+        _s.AffinityResults = options.Select((o, i) => new AffinityResult
+        {
+            Kind = o.Kind,
+            Title = o.Title,
+            Why = o.Why,
+            Cpus = o.Cpus,
+            Mask = o.Hex,
+            LaunchOption = o.LaunchOption,
+            BaselineHash = config.Hash,
+            ConfigHash = cands[i].Hash,
+            Outcome = AffinityOutcome.Pending,
+        }).ToList();
+        Save();
+        string title = $"every CPU vs {options.Count} set{(options.Count == 1 ? "" : "s")} of CPUs";
+        // A second comparison follows only when a set wins, which is rare: the progress counts without it.
+        _futureRunsEstimate = 0;
+        var rec = await CompareAsync("affinity-test", title, config, cands, ct, decideWinner: false, tolerateCandidateFailures: true);
+
+        foreach (var res in _s.AffinityResults)
+        {
+            var c = rec.Candidates.FirstOrDefault(x => x.Config.Hash == res.ConfigHash);
+            if (c == null)
+            {
+                res.Outcome = AffinityOutcome.NotMeasured;
+                res.Note = "not measured";
+                continue;
+            }
+            if (c.FailReason != null)
+            {
+                AffinityFailed(res, c);
+                continue;
+            }
+            SetMeans(res, c.Rounds);
+            res.ConfirmMarginAvgPct = c.MarginAvgPct;
+            // A winner counts only once the second comparison confirms it (should that one stop, it stays unconfirmed).
+            res.Outcome = c.Decision.Verdict switch
+            {
+                Verdict.Win => AffinityOutcome.NotConfirmed,
+                Verdict.Loss => AffinityOutcome.Slower,
+                _ => AffinityOutcome.NoGain,
+            };
+            res.Note = c.Decision.Verdict == Verdict.Win
+                ? $"faster in the first comparison ({ConfigText.Explain(rec, c)}); the second comparison did not finish"
+                : ConfigText.Explain(rec, c);
+        }
+
+        // Runs on "every CPU" that another program had limited compare two limits, not Windows' own scheduling.
+        var limited = LimitedBaseline(rec, config);
+        var winners = limited != null ? new List<CandidateResult>()
+            : rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.Win).ToList();
+        var confirmed = new List<CandidateResult>();
+        if (winners.Count > 0)
+        {
+            _ui.Phase("CPU affinity test", (winners.Count == 1 ? "One set of CPUs was" : $"{winners.Count} sets of CPUs were") +
+                                           " faster: a second comparison on fresh runs confirms it before it counts.");
+            var again = await CompareAsync("affinity-confirm", $"every CPU vs {string.Join(", ", winners.Select(w => CpuAffinity.Words(w.Config.AffinityMask)))} again",
+                config, winners.Select(w => w.Config).ToList(), ct, decideWinner: false, tolerateCandidateFailures: true);
+            limited = LimitedBaseline(again, config);
+            foreach (var w in winners)
+            {
+                var res = _s.AffinityResults.First(r => r.ConfigHash == w.Config.Hash);
+                var c2 = again.Candidates.FirstOrDefault(x => x.Config.Hash == w.Config.Hash);
+                if (c2 == null || c2.FailReason != null)
+                {
+                    res.Outcome = AffinityOutcome.NotConfirmed;
+                    res.Note = $"faster in the first comparison ({ConfigText.Explain(rec, w)}), but the second could not measure it" +
+                               (c2?.FailReason is string why ? $": {why}" : "");
+                    continue;
+                }
+                // Both comparisons' rounds: the first one alone overstates a set that won it.
+                SetMeans(res, w.Rounds.Concat(c2.Rounds).ToList());
+                res.ConfirmMarginAvgPct = null;
+                if (c2.Decision.Verdict == Verdict.Win)
+                {
+                    confirmed.Add(c2);
+                    res.Outcome = AffinityOutcome.Faster;
+                    res.Note = $"faster in both comparisons ({ConfigText.Explain(rec, w)}; then {ConfigText.Explain(again, c2)})";
+                }
+                else
+                {
+                    res.Outcome = AffinityOutcome.NotConfirmed;
+                    res.Note = $"faster in the first comparison ({ConfigText.Explain(rec, w)}), but not in the second ({ConfigText.Explain(again, c2)})";
+                }
+            }
+            again.Summary = confirmed.Count > 0
+                ? $"confirmed: {string.Join(", ", confirmed.Select(c => CpuAffinity.Words(c.Config.AffinityMask)))}"
+                : "not confirmed: the game stays on every CPU";
+        }
+        if (limited != null)
+        {
+            foreach (var res in _s.AffinityResults.Where(r => r.Outcome is AffinityOutcome.Faster or AffinityOutcome.Slower or
+                                                              AffinityOutcome.NoGain or AffinityOutcome.NotConfirmed))
+            {
+                res.Outcome = AffinityOutcome.NotMeasured;
+                res.Note = $"not measured: the game could use only CPUs {limited.CpuLimit} in the runs that should have used every CPU " +
+                           "(another program, such as Process Lasso, limits it, or SL Auto-Tune itself was started on those CPUs)";
+            }
+            confirmed.Clear();
+        }
+        var best = PickBest(confirmed);
+        if (best != null) _s.AffinityResults.First(r => r.ConfigHash == best.Config.Hash).Best = true;
+        rec.Summary = best != null
+            ? $"the game kept on {CpuAffinity.Words(best.Config.AffinityMask)} is faster (confirmed by a second comparison)"
+            : limited != null
+                ? $"not measured: another program limited the game to CPUs {limited.CpuLimit}"
+                : "the game stays on every CPU: no set of CPUs was clearly faster";
+        Save();
+        return rec;
+    }
+
+    /// <summary>A run of <paramref name="baseline"/> in <paramref name="rec"/> that another program kept off some CPUs, or null.</summary>
+    private RunRecord? LimitedBaseline(ComparisonRecord rec, TuneConfig baseline)
+        => _s.Runs.FirstOrDefault(r => r.ComparisonId == rec.Id && r.ConfigHash == baseline.Hash && r.CpuLimit != null);
+
+    /// <summary>The mean changes over <paramref name="rounds"/> (the rounds of one comparison, or of two).</summary>
+    private static void SetMeans(AffinityResult res, IReadOnlyList<RoundDelta> rounds)
+    {
+        res.Rounds = rounds.Count;
+        if (rounds.Count == 0) return;
+        res.ConfirmAvgPct = rounds.Average(r => r.DAvgPct);
+        res.ConfirmLow1Pct = rounds.Average(r => r.DLow1Pct);
+        res.ConfirmLow01Pct = rounds.Average(r => r.DLow01Pct);
     }
 
     /// <summary>
@@ -1163,6 +1299,9 @@ public sealed class Tuner
     /// </summary>
     public const int MaxDisturbedRepeats = 2;
 
+    /// <summary>A frame at least this long (ms) is a freeze the console names when a run is measured again.</summary>
+    private const double FreezeMs = 250;
+
     /// <summary>
     /// Extra tries for a run whose game failed before the benchmark started (<see cref="RunOutcome.StartupFailure"/>:
     /// it closed or crashed while starting or loading the map, or did not join in time) once the session has seen
@@ -1408,6 +1547,7 @@ public sealed class Tuner
             CrashCode = o.CrashCode,
             CrashSource = o.CrashSource,
             CpuLimit = o.CpuLimit,
+            CrashNote = o.CrashNote,
         };
         if (req.Purpose == RunPurpose.Throwaway) r.Valid = false;
         // The versions the benchmark actually ran: detection reads the Player.log of the last time the game was played,
@@ -1465,9 +1605,11 @@ public sealed class Tuner
             }
             string with = (dip.References == 1 ? "the earlier run" : $"{dip.References} earlier runs") +
                           (dip.OtherSettings ? " of other settings with this graphics API" : " of these settings");
+            // A single long frame (a stall of the game, a driver or Windows) is the usual cause of a short dip: say so.
+            string freeze = o.Stats is { MaxMs: >= FreezeMs } st ? string.Create(CultureInfo.InvariantCulture, $"; its longest frame took {st.MaxMs:0} ms") : "";
             return (string.Create(CultureInfo.InvariantCulture,
                 $"something slowed it down: the frame rate was {dip.DeficitPct:0}% below its usual course for {dip.LengthSec} s " +
-                $"({dip.StartSec}-{dip.EndSec} s into the measurement, compared with {with}){top}"), dip);
+                $"({dip.StartSec}-{dip.EndSec} s into the measurement, compared with {with}{freeze}){top}"), dip);
         }
         if (o.BackgroundCores is double bg)
         {

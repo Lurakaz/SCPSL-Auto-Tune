@@ -81,11 +81,15 @@ internal static class WindowsEventLog
     /// <summary>
     /// Windows' crash record of process <paramref name="pid"/> of <paramref name="exeName"/> logged since
     /// <paramref name="sinceUtc"/>, waiting up to <paramref name="wait"/> for it to appear (Windows writes it while it
-    /// handles the crash). Null when there is none or the log can't be read.
+    /// handles the crash), and longer, up to <paramref name="maxWait"/>, while <paramref name="busy"/> says Windows is
+    /// still handling a crash. Null when there is none or the log can't be read.
     /// </summary>
-    public static async Task<CrashInfo?> FindCrashAsync(int pid, string exeName, DateTime sinceUtc, TimeSpan wait, CancellationToken ct)
+    public static async Task<CrashInfo?> FindCrashAsync(int pid, string exeName, DateTime sinceUtc, TimeSpan wait, CancellationToken ct,
+        Func<bool>? busy = null, TimeSpan? maxWait = null)
     {
-        var until = DateTime.UtcNow + wait;
+        var start = DateTime.UtcNow;
+        var until = start + wait;
+        var cap = start + (maxWait is { } m && m > wait ? m : wait);
         string xpath = CrashParsing.ApplicationErrorQuery(sinceUtc.AddSeconds(-5));
         while (true)
         {
@@ -98,7 +102,8 @@ internal static class WindowsEventLog
             {
                 return null;   // no event log API here (or it failed): the exit code has to do
             }
-            if (DateTime.UtcNow >= until) return null;
+            var now = DateTime.UtcNow;
+            if (now >= cap || (now >= until && (busy == null || !busy()))) return null;
             await Task.Delay(500, ct);
         }
     }
