@@ -1,10 +1,13 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using SLAutoTune.Core.Util;
 
 namespace SLAutoTune.Platform;
 
 /// <summary>
-/// GPU 3D-engine utilization of one process over a window, from the "GPU Engine" performance counters.
+/// GPU utilization of one process over a window, from the "GPU Engine" performance counters: the busiest of its
+/// graphics engines (3D, and the "Graphics_1"-style engines DirectX 12 and Vulkan work lands on with hardware-accelerated
+/// GPU scheduling on recent NVIDIA GPUs, where the 3D engine then reads 0%) and compute engines, as Task Manager does.
 /// Two collections (start, end): PDH then reports the average over the interval, with almost no overhead.
 /// </summary>
 public sealed unsafe class GpuBusySampler : IDisposable
@@ -36,7 +39,7 @@ public sealed unsafe class GpuBusySampler : IDisposable
         if (_query != IntPtr.Zero) Native.PdhCollectQueryData(_query);
     }
 
-    /// <summary>Second collection; returns the game's 3D engine busy % since <see cref="Begin"/>, or null.</summary>
+    /// <summary>Second collection; returns the game's busiest graphics or compute engine's busy % since <see cref="Begin"/>, or null.</summary>
     public double? End()
     {
         if (_query == IntPtr.Zero) return null;
@@ -49,9 +52,7 @@ public sealed unsafe class GpuBusySampler : IDisposable
         {
             rc = Native.PdhGetFormattedCounterArrayW(_counter, Native.PDH_FMT_DOUBLE | Native.PDH_FMT_NOCAP100, ref size, ref count, buf);
             if (rc != 0) return null;
-            string prefix = $"pid_{_pid}_";
-            double sum = 0;
-            bool any = false;
+            var items = new List<(string Name, double Value)>();
             // PDH_FMT_COUNTERVALUE_ITEM_W: { LPWSTR szName; { DWORD CStatus; (pad); double doubleValue } } = 24 bytes
             for (uint i = 0; i < count; i++)
             {
@@ -60,13 +61,9 @@ public sealed unsafe class GpuBusySampler : IDisposable
                 uint status = *(uint*)(item + 8);
                 double value = *(double*)(item + 16);
                 if (status > 1) continue; // PDH_CSTATUS_VALID_DATA (0) / NEW_DATA (1)
-                if (name.StartsWith(prefix, StringComparison.Ordinal) && name.Contains("engtype_3D", StringComparison.OrdinalIgnoreCase))
-                {
-                    sum += value;
-                    any = true;
-                }
+                items.Add((name, value));
             }
-            return any ? Math.Min(100.0, sum) : null;
+            return GpuEngines.BusyPct(items, _pid);
         }
         finally
         {

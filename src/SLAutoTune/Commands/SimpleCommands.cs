@@ -48,9 +48,18 @@ public static class ApplyCommand
 {
     public static int Run(App app)
     {
-        var dir = SessionFiles.Resolve(app, app.Args.Get("from") ?? app.Args.Positionals.FirstOrDefault());
+        string? arg = app.Args.Get("from") ?? app.Args.Positionals.FirstOrDefault();
+        var dir = SessionFiles.Resolve(app, arg);
         if (dir == null) { app.Ui.Error("No session found. Use --from <session folder>."); return 1; }
         var s = SessionFiles.Load(dir);
+        // "last" is the last tune: a test since then (graphics API, CPU affinity, A/B) has no boot.config result.
+        if (s != null && TuneSummary.KindOf(s) != "tune" && (string.IsNullOrWhiteSpace(arg) || arg == "last") && LastTune(app) is { } last)
+            (dir, s) = (last.Dir, last.State);
+        if (s != null && TuneSummary.KindOf(s) != "tune")
+        {
+            app.Ui.Error($"Session {dir} is a {TuneSummary.Title(s)}, not a tune: it has no boot.config result to apply.");
+            return 1;
+        }
         if (s?.Final == null) { app.Ui.Error($"Session {dir} has no finished result."); return 1; }
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
@@ -60,10 +69,24 @@ public static class ApplyCommand
         app.Ui.Wrapped("  ", $"{ConfigText.Describe(s.Final)} (from {dir})", ConsoleUi.Text);
         if (s.Final.Api == Core.Config.GraphicsApi.DX12) app.Ui.Warn(ConfigText.Dx12Caveat);
         var res = ApplyService.Apply(game, s.Final, app.Ui, keys, removeHarmful: app.Args.Has("remove-harmful"), app.Tool);
-        if (ReportBuilder.AffinityAdvice(s) is string affinity)
-            app.Ui.Wrapped("  ", "Optional: " + affinity, ConsoleUi.Text);
+        if (s.Affinity is { Outcome: Core.Search.AffinityOutcome.Faster } faster)
+            ResultView.LaunchOption(app.Ui, "Optional: " + ReportBuilder.AffinityFinding(faster) + " boot.config cannot set this.", faster.LaunchOption);
         app.JsonResult = new { applied = s.Final, changes = res.Changes, backup = res.BackupDir, undo = ReportBuilder.UndoCommand };
         return 0;
+    }
+
+    /// <summary>The newest finished tune among the sessions this tool remembers, or null.</summary>
+    private static (string Dir, TuneState State)? LastTune(App app)
+    {
+        foreach (var d in Enumerable.Reverse(app.Tool.SessionHistory))
+        {
+            try
+            {
+                if (SessionFiles.Load(d) is { Final: not null } t && TuneSummary.KindOf(t) == "tune") return (d, t);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+        }
+        return null;
     }
 }
 

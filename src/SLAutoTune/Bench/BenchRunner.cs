@@ -108,20 +108,41 @@ public sealed class BenchRunner : IRunExecutor
             capture.AddTargetPid(client.Pid);
             client.BringToForeground();
 
-            var joined = await tail.WaitForAsync(l => l.Event == "joined", _c.JoinTimeout, ct, OnLine, Abort);
-            var waited = _c.JoinTimeout;
-            if (joined == null && PlayerLogParser.ParseFile(playerLog).Stage == JoinStage.LoggingIn)
+            // The join: up to the join timeout, then longer (up to JoinGraceMax more) for a client that is still getting
+            // somewhere: its log still grows (it is loading the map), or it is logging in (the server checks the login
+            // with SCP:SL's central servers, which are slow at times). On one PC joins took 35-75 s and several failed
+            // launches connected just after the 60-second limit. A client stuck at one point is not waited for.
+            var joinClock = Stopwatch.StartNew();
+            var logProgress = new LogProgress(playerLog);
+            StatusLine? joined = null;
+            bool stalled = false;
+            while (true)
             {
-                // The map is loaded and only the login is left; the server checks it with SCP:SL's central servers,
-                // which are slow at times. A client that is still getting somewhere gets a little longer.
-                joined = await tail.WaitForAsync(l => l.Event == "joined", LoginGrace, ct, OnLine, Abort);
-                waited += LoginGrace;
+                var elapsed = joinClock.Elapsed;
+                TimeSpan step = JoinStep;
+                if (elapsed < _c.JoinTimeout)
+                {
+                    if (_c.JoinTimeout - elapsed < step) step = _c.JoinTimeout - elapsed;
+                }
+                else if (elapsed >= _c.JoinTimeout + JoinGraceMax)
+                {
+                    break;
+                }
+                else if (logProgress.QuietFor >= JoinStallLimit && PlayerLogParser.ParseFile(playerLog).Stage != JoinStage.LoggingIn)
+                {
+                    stalled = true;
+                    break;
+                }
+                joined = await tail.WaitForAsync(l => l.Event == "joined", step, ct, OnLine, Abort);
+                if (joined != null) break;
+                logProgress.Check();
             }
             if (joined == null)
             {
                 var stage = PlayerLogParser.ParseFile(playerLog).Stage;
-                return StartupFail(o, $"benchmark did not start: the client did not join within {waited.TotalSeconds:0} s " +
-                                      $"(it was still {StuckText(stage)}; raise the limit with --join-timeout if this PC is just slow)");
+                string still = stalled ? string.Create(CultureInfo.InvariantCulture, $", and its log had not changed for {logProgress.QuietFor.TotalSeconds:0} s") : "";
+                return StartupFail(o, string.Create(CultureInfo.InvariantCulture, $"benchmark did not start: the client did not join within {joinClock.Elapsed.TotalSeconds:0} s ") +
+                                      $"(it was still {StuckText(stage)}{still}; raise the limit with --join-timeout if this PC is just slow)");
             }
             var ready = await tail.WaitForAsync(l => l.Event == "ready", TimeSpan.FromSeconds(60), ct, OnLine, Abort);
             if (ready == null) return StartupFail(o, "the scenario never reported 'ready' (see status.log)");
@@ -396,8 +417,46 @@ public sealed class BenchRunner : IRunExecutor
         return Fail(o, reason);
     }
 
-    /// <summary>Extra wait for a client that has loaded the map and is logging in when the join timeout runs out.</summary>
-    private static readonly TimeSpan LoginGrace = TimeSpan.FromSeconds(30);
+    /// <summary>
+    /// The longest extra wait, after the join timeout, for a client that is still getting somewhere: its log grew in
+    /// the last <see cref="JoinStallLimit"/>, or it is logging in.
+    /// </summary>
+    private static readonly TimeSpan JoinGraceMax = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan JoinStallLimit = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan JoinStep = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long a log file has not grown (its length read through a handle: a directory listing can lag).</summary>
+    private sealed class LogProgress
+    {
+        private readonly string _path;
+        private long _length = -1;
+        private readonly Stopwatch _since = Stopwatch.StartNew();
+
+        public LogProgress(string path)
+        {
+            _path = path;
+            Check();
+        }
+
+        public TimeSpan QuietFor => _since.Elapsed;
+
+        public void Check()
+        {
+            long length;
+            try
+            {
+                using var fs = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                length = fs.Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return;
+            }
+            if (length == _length) return;
+            _length = length;
+            _since.Restart();
+        }
+    }
 
     /// <summary>Where a client that did not join in time got stuck, in words.</summary>
     private static string StuckText(JoinStage stage) => stage switch
@@ -505,6 +564,11 @@ public sealed class BenchRunner : IRunExecutor
             o.CrashCode = crash.Code;
             o.CrashSource = crash.Source;
         }
+        else if (o.ExitCode is int ec && IsCrashCode(ec))
+        {
+            // A crash Windows should have recorded, but did not: say so when its error reporting is turned off.
+            o.CrashNote = ErrorReporting.OffReason();
+        }
         if (CrashParsing.Details(o.ExitCode, crash) is { Length: > 0 } details) msg += $" ({details})";
         if (hooks.Count > 0)
             msg += $" (loaded into the game: {string.Join(", ", hooks)}; overlay and capture hooks are a common cause of crashes, close them if it happens again)";
@@ -523,15 +587,29 @@ public sealed class BenchRunner : IRunExecutor
         if (crashed && UnityCrashReport(lines, startUtc) is { } unity) return unity;
         if (client != null && client.Pid > 0)
         {
-            // Exception codes (0xC0000005, 0xC0000409, 0xE06D7363 for a C++ exception, 0x80000003 for a breakpoint) end
-            // with a crash Windows records; -1 is the game ending itself, which it does not.
-            uint code = exitCode is int c ? unchecked((uint)c) : 0;
-            bool crashCode = exitCode is null || (code >= 0xC0000000 && code != 0xFFFFFFFF) || code == 0x80000003;
+            // Windows writes its record while it handles the crash: at least a few seconds for an exception code, and
+            // longer while its crash reporting (WerFault) is still at work, which can take half a minute on a busy PC.
+            bool crashCode = exitCode is not int c || IsCrashCode(c);
             var wait = crashCode ? TimeSpan.FromSeconds(6) : TimeSpan.Zero;
-            if (await WindowsEventLog.FindCrashAsync(client.Pid, GameInstall.ExeName, startUtc, wait, CancellationToken.None) is { } windows)
+            var max = crashCode ? CrashRecordMaxWait : TimeSpan.Zero;
+            if (await WindowsEventLog.FindCrashAsync(client.Pid, GameInstall.ExeName, startUtc, wait, CancellationToken.None,
+                    busy: ErrorReporting.Busy, maxWait: max) is { } windows)
                 return windows;
         }
         return crashed ? CrashParsing.FromPlayerLogStack(lines) : null;
+    }
+
+    /// <summary>The longest the crash lookup waits while Windows is still handling a crash (WerFault running).</summary>
+    private static readonly TimeSpan CrashRecordMaxWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// An exit code that ends with a crash Windows records: exception codes (0xC0000005, 0xC0000409, 0xE06D7363 for a
+    /// C++ exception, 0x80000003 for a breakpoint). -1 is the game ending itself, which it does not record.
+    /// </summary>
+    private static bool IsCrashCode(int exitCode)
+    {
+        uint code = unchecked((uint)exitCode);
+        return (code >= 0xC0000000 && code != 0xFFFFFFFF) || code == 0x80000003;
     }
 
     /// <summary>error.log of the newest crash report (created during this run) in the folder Player.log names.</summary>

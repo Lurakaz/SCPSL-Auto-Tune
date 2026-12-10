@@ -7,7 +7,7 @@ using SLAutoTune.UI;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// The game's crashes that Windows recorded ('crashes', menu 11): when, the module the crash happened in and the
+/// The game's crashes that Windows recorded ('crashes', menu 12): when, the module the crash happened in and the
 /// exception, from the Application event log, so nobody has to dig them out of Event Viewer or PowerShell. Covers
 /// crashes in normal play too, not only during a tune.
 /// </summary>
@@ -44,6 +44,11 @@ public static class CrashesCommand
             string dir = Path.GetDirectoryName(c.AppPath) ?? "";
             return string.Equals(dir.TrimEnd('\\', '/'), gameDir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase) ? null : dir;
         }
+
+        // Turned off, Windows Error Reporting can keep crashes from being recorded at all.
+        if (ErrorReporting.OffReason() is string off)
+            ui.Warn(char.ToUpperInvariant(off[0]) + off[1..] + ": crashes since then may be missing here. To record them again, undo the " +
+                    "tweak that turned it off (often part of \"debloat\" or \"optimization\" scripts).");
 
         if (crashes.Count == 0)
         {

@@ -6,9 +6,9 @@ using SLAutoTune.Core.Search;
 namespace SLAutoTune.UI;
 
 /// <summary>
-/// ui-demo [apitest|bench|record] [--full] [--api X] [--measure ms] (not listed in help): plays a simulated tune, API
-/// test, A/B test or match recording with made-up numbers so the console UI can be previewed without the game. It
-/// launches nothing and touches no files.
+/// ui-demo [apitest|bench|affinity|record] [--full] [--api X] [--measure ms] (not listed in help): plays a simulated
+/// tune, API test, A/B test, CPU affinity test or match recording with made-up numbers so the console UI can be
+/// previewed without the game. It launches nothing and touches no files.
 /// </summary>
 public static class UiDemo
 {
@@ -24,6 +24,8 @@ public static class UiDemo
             return await CompareDemoAsync(app, profile, delayMs, what == "apitest", ct);
         if (what == "record")
             return await RecordDemoAsync(app, delayMs, ct);
+        if (what == "affinity")
+            return await AffinityDemoAsync(app, delayMs, ct);
         ui.Title($"{(full ? "full" : "quick")} tune {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
         var state = new TuneState { SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, ToolVersion = App.Version };
@@ -80,7 +82,7 @@ public static class UiDemo
         var focus = new List<(double, bool)>();
         for (int i = 0; i < 15000; i++) focus.Add((i / 10.0, !(i >= 4000 && i < 4300)));
         var summary = session.Analyze(presents, focus, "DXGI Present_Start/Stop");
-        Commands.RecordCommand.ShowSummary(ui, summary, "Vulkan", "4 job workers, threading mode 6", Path.Combine(Path.GetTempPath(), "ui-demo-record"));
+        Commands.RecordCommand.ShowSummary(ui, summary, "Vulkan", "4 job workers, threading mode 6", Path.Combine(Path.GetTempPath(), "ui-demo-record"), "CPUs 2-15 (of 0-15)");
         return 0;
     }
 
@@ -116,9 +118,40 @@ public static class UiDemo
         return rec.Candidates.Count > 0 ? 0 : 1;
     }
 
+    /// <summary>The CPU affinity test ("ui-demo affinity") on a Ryzen 7 7700 with made-up numbers.</summary>
+    private static async Task<int> AffinityDemoAsync(App app, int delayMs, CancellationToken ct)
+    {
+        var ui = app.Ui;
+        var profile = DemoProfile();
+        var cores = Enumerable.Range(0, 8).Select(i => 3UL << (2 * i)).ToList();
+        profile.Cpu = new CpuInfo
+        {
+            Name = "AMD Ryzen 7 7700 8-Core Processor", Vendor = CpuVendor.Amd, PhysicalCores = 8, Threads = 16, PerformanceCores = 8, ProcessorGroups = 1,
+            AllMask = 0xFFFF, FirstCoreMask = 0x3, CoreMasks = cores,
+            L3Domains = new() { new L3Domain { Index = 0, SizeBytes = 32L * 1024 * 1024, Cores = 8, Threads = 16, Mask = 0xFFFF } },
+        };
+        var sets = CpuAffinity.TestOptions(profile.Cpu, out _);
+        var config = PriorRules.For(GraphicsApi.DX11, profile).Config;
+        ui.Title($"CPU affinity test {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+        ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
+        Commands.AffinityCommand.ShowPlan(ui, profile, sets, "DirectX 11, 2 job workers, threading mode 3, late-update sync", 3, warmup: false, named: false);
+        var state = new TuneState { Kind = "affinity", SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, Rounds = 3, ToolVersion = App.Version, Prior = config };
+        var tuner = new Tuner(new TuneOptions { Rounds = 3, AssumeYes = true }, state, new DemoExecutor(delayMs), ui, new NullStore());
+        ui.Phase("CPU affinity test", $"every CPU vs {string.Join("; ", sets.Select(o => o.Label))}");
+        await tuner.AffinityTestAsync(config, sets, ct);
+        state.Finished = true;
+        ResultView.AffinityTest(ui, state, Path.Combine(Path.GetTempPath(), "ui-demo"));
+        return 0;
+    }
+
     private static SystemProfile DemoProfile() => new()
     {
-        Cpu = new CpuInfo { Name = "AMD Ryzen 5 7600X 6-Core Processor", Vendor = CpuVendor.Amd, PhysicalCores = 6, Threads = 12, L3Domains = new() { new L3Domain { Index = 0, SizeBytes = 32L * 1024 * 1024, Cores = 6, Threads = 12 } } },
+        Cpu = new CpuInfo
+        {
+            Name = "AMD Ryzen 5 7600X 6-Core Processor", Vendor = CpuVendor.Amd, PhysicalCores = 6, Threads = 12, PerformanceCores = 6, ProcessorGroups = 1,
+            AllMask = 0xFFF, FirstCoreMask = 0x3, CoreMasks = Enumerable.Range(0, 6).Select(i => 3UL << (2 * i)).ToList(),
+            L3Domains = new() { new L3Domain { Index = 0, SizeBytes = 32L * 1024 * 1024, Cores = 6, Threads = 12, Mask = 0xFFF } },
+        },
         Ram = new RamInfo { Modules = { new MemoryModule { Type = "DDR5", SizeMB = 16384, ConfiguredSpeed = 6000 }, new MemoryModule { Type = "DDR5", SizeMB = 16384, ConfiguredSpeed = 6000 } } },
         Gpu = new GpuInfo { Name = "NVIDIA GeForce RTX 4070 SUPER", Vendor = GpuVendor.Nvidia, DriverDisplay = "621.01" },
         Os = new OsInfo { Name = "Windows 11", Build = 26200 },
@@ -159,6 +192,10 @@ public static class UiDemo
             }
             if (c.Api == GraphicsApi.DX11 && c.JobsSync == ManagedKeys.LateUpdateSync) { avg *= 1.019; low *= 1.03; }
             if (c.JobBatching == 0) { avg *= 0.985; low *= 0.98; }
+            // The CPU affinity test: CPUs 4-15 faster, CPUs 2-15 smoother, one thread per core slower.
+            if (c.AffinityMask == 0xFFF0) avg *= 1.035;
+            if (c.AffinityMask == 0xFFFC) low *= 1.05;
+            if (c.AffinityMask == 0x5554) { avg *= 0.95; low *= 0.97; }
             return (avg, low);
         }
 

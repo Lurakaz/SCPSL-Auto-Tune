@@ -52,6 +52,11 @@ public static class DetectCommand
         if (c.L3Domains.Count > 0)
             ui.KeyValue("L3 domains", string.Join(", ", c.L3Domains.Select(d => $"#{d.Index} {d.SizeBytes / (1024 * 1024)} MB / {d.Cores}C{(d.IsX3D ? " X3D" : "")}")));
         ui.KeyValue("worker sizing", $"{c.SizingCores} cores" + (c.IsMultiCcd ? " (one CCD)" : c.IsHybrid ? " (P-cores)" : ""));
+        // What a tune ends with, and what the CPU affinity test would measure.
+        var plan = CpuAffinity.Plan(c, closer: false, out string skip);
+        int sets = CpuAffinity.TestOptions(c, out _).Count;
+        ui.KeyValue("CPU affinity", (plan != null ? $"tunes measure the game kept on {plan.Label}" : "not measured by tunes: " + skip) +
+                                    (sets > 0 ? $"; the CPU affinity test (menu 4) measures {sets} set{(sets == 1 ? "" : "s")} of CPUs" : ""));
         var r = p.Ram;
         if (r.Modules.Count > 0)
         {
@@ -71,6 +76,8 @@ public static class DetectCommand
         ui.KeyValue("HAGS", o.HagsMode switch { 2 => "on", 1 => "off", null => "default", int x => x.ToString(System.Globalization.CultureInfo.InvariantCulture) });
         ui.KeyValue("power plan", o.PowerPlanGuid.Length > 0 ? $"{(o.PowerPlanName.Length > 0 ? o.PowerPlanName : "(unnamed)")} {{{o.PowerPlanGuid}}}" : "unknown");
         ui.KeyValue("Game DVR", (o.GameDvrEnabled switch { true => "on", false => "off", _ => "default" }) + (o.BackgroundRecording == true ? ", background recording ON" : ""));
+        if (OperatingSystem.IsWindows() && Platform.ErrorReporting.OffReason() is string werOff)
+            ui.KeyValue("crash records", werOff, ConsoleColor.Yellow);
         if (p.Gpu.Vendor == GpuVendor.Nvidia) ui.KeyValue("NV shader cache size", o.NvShaderCacheText);
         if (o.Win32PrioritySeparation is int w) ui.KeyValue("Win32PrioritySeparation", $"0x{w:X2}");
         ui.Heading("Game");

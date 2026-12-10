@@ -46,12 +46,13 @@ public static class TuneSummary
 {
     private static readonly CultureInfo Ci = CultureInfo.InvariantCulture;
 
-    /// <summary>"tune", "bench" or "apitest" (older sessions have no kind: inferred from their comparisons).</summary>
+    /// <summary>"tune", "bench", "apitest" or "affinity" (older sessions have no kind: inferred from their comparisons).</summary>
     public static string KindOf(TuneState s)
     {
         if (s.Kind.Length > 0) return s.Kind;
         if (s.Comparisons.Any(c => c.Phase == "bench")) return "bench";
         if (s.Comparisons.Any(c => c.Phase == "apitest")) return "apitest";
+        if (s.AffinityResults.Count > 0 || s.Comparisons.Any(c => c.Phase == "affinity-test")) return "affinity";
         return "tune";
     }
 
@@ -59,6 +60,7 @@ public static class TuneSummary
     {
         "bench" => "A/B test",
         "apitest" => "graphics API test",
+        "affinity" => "CPU affinity test",
         _ => $"{s.Mode.ToString().ToLowerInvariant()} tune",
     };
 
@@ -86,20 +88,29 @@ public static class TuneSummary
                 ? $"{est.Level}: --strict-spec-rule kept the fixed thresholds, so small gains may be noise"
                 : string.Create(Ci, $"{est.Level}: gains under about {minGain:0.0}% counted as noise") +
                   (est.Level == "high" ? "; closing background programs makes the results more certain" : "");
+        // 1% lows that vary much more than the average (single stutters in some runs) raise the bar for smoother settings.
+        if (o.LowScale > 1.5)
+            meaning += string.Create(Ci, $"; the 1% lows vary more, so smoother settings count only from about {o.LowsWinPct * o.LowScale:0}% better 1% lows");
         return new NoiseInfo(value, meaning, est.Level == "low" ? Tone.Good : est.Level == "moderate" ? Tone.Neutral : Tone.Bad, minGain);
     }
 
     /// <summary>
-    /// What limited the frame rate in the measured runs (medians over every valid measured run): the game's main
-    /// thread or the GPU. Null when the load was not recorded on at least three runs.
+    /// What limited the frame rate in the measured runs (medians over the valid measured runs of one graphics API: the
+    /// result's, else the API with the most runs): the game's main thread or the GPU. Null when the load was not
+    /// recorded on at least three of those runs.
     /// </summary>
     public static (string Text, Tone Tone)? Bottleneck(TuneState s)
     {
-        var runs = s.Runs.Where(r => r.Valid && r.Counted && r.MainThreadCpuPct is > 0 && r.GpuBusyPct is > 0).ToList();
+        var measured = s.Runs.Where(r => r.Valid && r.Counted && r.MainThreadCpuPct is > 0 && r.GpuBusyPct is > 0).ToList();
+        if (measured.Count == 0) return null;
+        var api = s.Final?.Api ?? measured.GroupBy(r => r.Config.Api).OrderByDescending(g => g.Count()).First().Key;
+        var runs = measured.Where(r => r.Config.Api == api).ToList();
         if (runs.Count < 3) return null;
         double main = Median(runs.Select(r => r.MainThreadCpuPct!.Value));
         double gpu = Median(runs.Select(r => r.GpuBusyPct!.Value));
-        string nums = string.Create(Ci, $"main thread {main:0}% busy, GPU {gpu:0}%");
+        // With several APIs measured, say which one this is about (the GPU load differs between them).
+        bool several = s.Runs.Where(r => r.Valid && r.Counted).Select(r => r.Config.Api).Distinct().Count() > 1;
+        string nums = string.Create(Ci, $"{(several ? api.DisplayName() + ": " : "")}main thread {main:0}% busy, GPU {gpu:0}%");
         if (gpu >= 92)
             return ($"the GPU ({nums}): graphics settings and resolution matter more than these CPU-side settings", Tone.Info);
         if (main >= 90)
@@ -116,16 +127,17 @@ public static class TuneSummary
     {
         var groups = s.Runs
             .Where(r => r.FailReason != null && (r.ExitCode != null || r.CrashModule != null || r.CrashCode != null))
-            .GroupBy(r => (r.ExitCode, r.CrashModule, r.CrashCode, r.CrashSource))
+            .GroupBy(r => (r.ExitCode, r.CrashModule, r.CrashCode, r.CrashSource, r.CrashNote))
             .OrderByDescending(g => g.Count())
             .ThenBy(g => g.Min(r => r.Index));
         var lines = new List<string>();
         foreach (var g in groups)
         {
-            var (exit, module, code, source) = g.Key;
+            var (exit, module, code, source, note) = g.Key;
             var crash = module != null || code != null ? new CrashInfo(source ?? "Windows", module, code) : null;
             string details = CrashParsing.Details(exit, crash);
-            if (crash == null) details += details.Length > 0 ? "; no crash record from Windows or Unity" : "no exit code or crash record";
+            // Why there is no record, when that is known (Windows Error Reporting turned off).
+            if (crash == null) details += (details.Length > 0 ? "; " : "") + (note ?? "no crash record from Windows or Unity");
             int n = g.Count();
             lines.Add($"{n} launch{(n == 1 ? "" : "es")} (run {string.Join(", ", g.Select(r => r.Index.ToString(Ci)))}): {details}");
         }
@@ -180,6 +192,10 @@ public static class TuneSummary
             var rec = s.Comparisons.LastOrDefault(c => c.Phase == "apitest");
             if (rec != null) return ApiHeadline(s, rec);
         }
+        else if (kind == "affinity")
+        {
+            if (AffinityHeadline(s) is { } h) return h;
+        }
         else if (s.Final != null)
         {
             if (s.FinalVsStockPct is double vs)
@@ -191,7 +207,8 @@ public static class TuneSummary
             return ("the tuned config did not clearly beat Northwood's stock config; the rule-based config is kept", Tone.Neutral);
         }
         if (s.Aborted) return ($"stopped: {s.AbortReason}", Tone.Bad);
-        return ("not finished - resume with: slauto-tune tune --resume", Tone.Info);
+        // Only tunes can be resumed; a test stopped with Ctrl+C is run again from the start.
+        return kind == "tune" ? ("not finished - resume with: slauto-tune tune --resume", Tone.Info) : ("stopped before it finished", Tone.Info);
     }
 
     // ---- what was tested (tunes) ---------------------------------------------------------------------
@@ -206,25 +223,32 @@ public static class TuneSummary
                 Tone.Info, s.ApiChoice != ApiChoice.Auto ? "chosen at the start"
                     : s.Mode == TuneMode.Full ? "the game's API when the tune started" : "picked when the tune started"));
 
-        AddSearchRow(rows, s, "Job workers", new[] { "workers", "workers-recheck" }, c => c.Workers.ToString(Ci), c => $"{c.Workers}");
-        AddSearchRow(rows, s, "Threading mode", new[] { "mode" }, ModeValue, c => $"mode {ModeValue(c)}", lows: true);
-        AddSearchRow(rows, s, "Graphics-jobs sync", new[] { "sync" }, c => c.JobsSync ?? "default", c => c.JobsSync ?? "default");
-        AddSearchRow(rows, s, "Background workers", new[] { "bg" }, c => c.BackgroundWorkers.ToString(Ci), c => $"{c.BackgroundWorkers}");
-        AddSearchRow(rows, s, "Worker spin wait", new[] { "spin" }, c => ConfigText.SpinWords(c.SpinTimeNs), c => ConfigText.SpinWords(c.SpinTimeNs));
+        // The final check kept the rule-based or Northwood's stock config instead of the tuned one: what the search
+        // changed is then not in the result (unless the kept config has the same value).
+        var confirm = s.Comparisons.LastOrDefault(c => c.Phase == "confirm");
+        var keptInstead = confirm?.Winner is { } w && w.Hash != confirm.Baseline.Hash ? w : null;
+
+        AddSearchRow(rows, s, keptInstead, "Job workers", new[] { "workers", "workers-recheck" }, c => c.Workers.ToString(Ci), c => $"{c.Workers}");
+        AddSearchRow(rows, s, keptInstead, "Threading mode", new[] { "mode" }, ModeValue, c => $"mode {ModeValue(c)}", lows: true);
+        AddSearchRow(rows, s, keptInstead, "Graphics-jobs sync", new[] { "sync" }, SyncValue, SyncValue);
+        AddSearchRow(rows, s, keptInstead, "Background workers", new[] { "bg" }, c => c.BackgroundWorkers.ToString(Ci), c => $"{c.BackgroundWorkers}");
+        AddSearchRow(rows, s, keptInstead, "Worker spin wait", new[] { "spin" }, c => ConfigText.SpinWords(c.SpinTimeNs), c => ConfigText.SpinWords(c.SpinTimeNs));
 
         foreach (var r in s.ExtraResults)
-            rows.Add(ExtraRow(r));
+            rows.Add(ExtraRow(r, keptInstead));
         var check = s.Comparisons.LastOrDefault(c => c.Phase == "extras-check");
         if (check != null && check.Candidates.Count > 0)
         {
             var d = check.Candidates[0].Decision;
             bool kept = check.Winner != null && check.Winner.Hash == check.Baseline.Hash;
-            rows.Add(new StepRow("Fine-tuning together", "the adopted settings vs without",
-                kept ? "kept" : "dropped", kept ? Tone.Good : Tone.Neutral,
-                $"{Pct(d.MeanAvgPct)} avg, {Pct(d.MeanLow1Pct)} 1% lows together"));
+            string nums = $"{Pct(d.MeanAvgPct)} avg, {Pct(d.MeanLow1Pct)} 1% lows together";
+            rows.Add(kept && keptInstead != null
+                ? new StepRow("Fine-tuning together", "the adopted settings vs without", "kept, then not in the result", Tone.Neutral,
+                    $"the final check kept {KeptWords(keptInstead)}; {nums}")
+                : new StepRow("Fine-tuning together", "the adopted settings vs without",
+                    kept ? "kept" : "dropped", kept ? Tone.Good : Tone.Neutral, nums));
         }
 
-        var confirm = s.Comparisons.LastOrDefault(c => c.Phase == "confirm");
         if (confirm != null)
         {
             var parts = new List<string>();
@@ -239,17 +263,21 @@ public static class TuneSummary
                 beats ? "tuned config wins" : s.Final?.IsStock == true ? "stock kept" : "rule-based config kept",
                 beats ? Tone.Good : Tone.Neutral, string.Join("; ", parts)));
         }
-        if (s.Affinity is { } affinity) rows.Add(AffinityRow(affinity));
+        if (s.Affinity is { } affinity) rows.Add(AffinityRow(s, affinity));
         return rows;
     }
 
+    /// <summary>"Northwood's stock config" or "the rule-based config": what the final check kept instead of the tuned config.</summary>
+    private static string KeptWords(TuneConfig kept) => kept.IsStock ? "Northwood's stock config" : "the rule-based config";
+
     /// <summary>The CPU affinity check: the result on every CPU vs the game kept on some (informational).</summary>
-    private static StepRow AffinityRow(AffinityResult a)
+    private static StepRow AffinityRow(TuneState s, AffinityResult a)
     {
         string tried = a.Kind.Length == 0 ? "-" : $"{a.Title} (CPUs {a.Cpus})";
         var nums = new List<string>();
         if (a.ScreenAvgPct is double sa) nums.Add($"quick check {Pct(sa)} avg, {Pct(a.ScreenLow1Pct ?? 0)} 1% lows");
-        if (a.ConfirmAvgPct is double ca) nums.Add($"full comparison {Pct(ca)} avg, {Pct(a.ConfirmLow1Pct ?? 0)} 1% lows");
+        if (a.ConfirmAvgPct is double ca)
+            nums.Add($"full comparison {Pct(ca)} avg, {Pct(a.ConfirmLow1Pct ?? 0)} 1% lows" + (a.ConfirmLow01Pct is double l01 ? $", {Pct(l01)} 0.1% lows" : ""));
         var (result, tone) = a.Outcome switch
         {
             AffinityOutcome.Faster => ("faster on those CPUs (Steam launch option)", Tone.Good),
@@ -261,13 +289,153 @@ public static class TuneSummary
             AffinityOutcome.Skipped => ("not tested", Tone.Info),
             _ => ("not run", Tone.Info),
         };
+        // The full comparison's reason in words ("within run-to-run noise"), and whether it looked smoother anyway.
+        var (full, cand) = AffinityComparison(s, "affinity", a.ConfigHash);
+        string reason = full != null && cand is { FailReason: null } ? ConfigText.Reason(full, cand) : "";
         string details = a.Outcome switch
         {
             AffinityOutcome.Faster => string.Join("; ", nums) + ". Steam launch option: " + a.LaunchOption,
             AffinityOutcome.Failed or AffinityOutcome.NotMeasured or AffinityOutcome.Skipped or AffinityOutcome.Pending => a.Note,
-            _ => nums.Count > 0 ? string.Join("; ", nums) : a.Note,
+            _ when nums.Count == 0 => a.Note,
+            _ => (reason.Length > 0 ? reason + ": " : "") + string.Join("; ", nums),
         };
+        if (a.Outcome != AffinityOutcome.Faster && cand != null && SmootherHint(cand))
+            details += $". The 1% and 0.1% lows were better in every round ({Pct(cand.Decision.MeanLow01Pct)} 0.1% lows): fewer stutters, " +
+                       "perhaps; the CPU affinity test (menu 4) measures it with more rounds";
         return new StepRow("CPU affinity", tried, result, tone, details);
+    }
+
+    /// <summary>The comparison of <paramref name="phase"/> that measured the config with hash <paramref name="hash"/>, and its result.</summary>
+    private static (ComparisonRecord? Rec, CandidateResult? Cand) AffinityComparison(TuneState s, string phase, string hash)
+    {
+        foreach (var rec in Enumerable.Reverse(s.Comparisons))
+        {
+            if (rec.Phase != phase) continue;
+            var cand = rec.Candidates.FirstOrDefault(c => c.Config.Hash == hash);
+            if (cand != null) return (rec, cand);
+        }
+        return (null, null);
+    }
+
+    /// <summary>
+    /// A set of CPUs that was not clearly faster but smoother in every round: the 1% and the 0.1% lows better in each
+    /// one (the 0.1% lows by 10% or more on average) at an average no more than 1% lower. A hint, not a verdict: the
+    /// 0.1% lows rest on a few dozen frames per run.
+    /// </summary>
+    public static bool SmootherHint(CandidateResult c)
+        => c.FailReason == null && c.Decision.Verdict != Verdict.Win && c.Rounds.Count >= 2 &&
+           c.Rounds.All(r => r.DLow1Pct > 0 && r.DLow01Pct > 0) && c.Decision.MeanLow01Pct >= 10 && c.Decision.MeanAvgPct >= -1.0;
+
+    // ---- CPU affinity test ------------------------------------------------------------------------------
+
+    /// <summary>One set of CPUs of the CPU affinity test, with its verdict and its frame rates.</summary>
+    public sealed record AffinityTestRow(AffinityResult Result, string Verdict, Tone Tone, string Reason, bool Smoother,
+        double? AvgFps, double? Low1Fps, double? HitchesPerRun);
+
+    /// <summary>
+    /// The frame rates on every CPU in the CPU affinity test (the baseline): avg, 1% low, and frames over 50 ms per run;
+    /// and the settings it ran with, in words.
+    /// </summary>
+    public sealed record AffinityBaseline(double? AvgFps, double? Low1Fps, double? HitchesPerRun, string Config);
+
+    /// <summary>The (first) comparison of a CPU affinity test (null before it finished).</summary>
+    public static ComparisonRecord? AffinityTestComparison(TuneState s) => s.Comparisons.LastOrDefault(c => c.Phase == "affinity-test");
+
+    /// <summary>The second comparison of a CPU affinity test, of the sets that won the first one (null when none did).</summary>
+    public static ComparisonRecord? AffinityConfirmComparison(TuneState s) => s.Comparisons.LastOrDefault(c => c.Phase == "affinity-confirm");
+
+    /// <summary>The CPU affinity test's sets in the order they were measured, each with what it found.</summary>
+    public static List<AffinityTestRow> AffinityTest(TuneState s)
+    {
+        var rec = AffinityTestComparison(s);
+        var again = AffinityConfirmComparison(s);
+        var recs = new[] { rec, again }.OfType<ComparisonRecord>().ToList();
+        var rows = new List<AffinityTestRow>();
+        foreach (var a in s.AffinityResults)
+        {
+            var c1 = rec?.Candidates.FirstOrDefault(c => c.Config.Hash == a.ConfigHash);
+            var c2 = again?.Candidates.FirstOrDefault(c => c.Config.Hash == a.ConfigHash);
+            var (verdict, tone) = a.Outcome switch
+            {
+                AffinityOutcome.Faster when a.Best => ("FASTEST", Tone.Good),
+                AffinityOutcome.Faster => ("FASTER", Tone.Good),
+                AffinityOutcome.NotConfirmed => ("NOT CONFIRMED", Tone.Neutral),
+                AffinityOutcome.Slower => ("SLOWER", Tone.Bad),
+                AffinityOutcome.NoGain => ("NO CLEAR DIFFERENCE", Tone.Neutral),
+                AffinityOutcome.Failed => ("FAILED", Tone.Bad),
+                AffinityOutcome.NotMeasured => ("NOT MEASURED", Tone.Neutral),
+                _ => ("NOT RUN", Tone.Info),
+            };
+            bool first = rec != null && c1 is { FailReason: null };
+            bool second = again != null && c2 is { FailReason: null };
+            string reason = a.Outcome switch
+            {
+                AffinityOutcome.Faster when first && second => $"faster in both comparisons (the second one: {ConfigText.Reason(again!, c2!)})",
+                AffinityOutcome.NotConfirmed when first && second => $"faster in the first comparison, but not in a second one on fresh runs ({ConfigText.Reason(again!, c2!)})",
+                AffinityOutcome.Slower or AffinityOutcome.NoGain when first => ConfigText.Reason(rec!, c1!),
+                _ => a.Note,
+            };
+            bool smoother = a.Outcome is AffinityOutcome.NoGain or AffinityOutcome.NotConfirmed && first && SmootherHint(c1!);
+            var (avg, low1, hitches) = Fps(s, recs, a.ConfigHash);
+            rows.Add(new AffinityTestRow(a, verdict, tone, reason, smoother, avg, low1, hitches));
+        }
+        return rows;
+    }
+
+    /// <summary>The frame rates on every CPU in the CPU affinity test, or null before it finished.</summary>
+    public static AffinityBaseline? AffinityTestBaseline(TuneState s)
+    {
+        var rec = AffinityTestComparison(s);
+        if (rec == null) return null;
+        var recs = new[] { rec, AffinityConfirmComparison(s) }.OfType<ComparisonRecord>().ToList();
+        var (avg, low1, hitches) = Fps(s, recs, rec.Baseline.Hash);
+        return new AffinityBaseline(avg, low1, hitches, ConfigText.Describe(rec.Baseline));
+    }
+
+    /// <summary>A set's name in a few words, for a table: "V-Cache CCD", "P-cores", "all but 1st core", "1 thread per core".</summary>
+    public static string ShortTitle(AffinityResult a) => a.Kind switch
+    {
+        CpuAffinity.KindCcd => a.Title.Contains("V-Cache", StringComparison.Ordinal) ? "V-Cache CCD" : "first CCD",
+        CpuAffinity.KindPCores => "P-cores",
+        CpuAffinity.KindReserve => "all but 1st core",
+        CpuAffinity.KindReserveTwo => "all but 2 cores",
+        CpuAffinity.KindOnePerCore => "1 thread per core",
+        _ => a.Title,
+    };
+
+    /// <summary>"every core but the first (CPUs 2-15)", or "CPUs 2-15" for a set someone named.</summary>
+    public static string SetWords(AffinityResult a) => a.Kind == CpuAffinity.KindCustom ? a.Title : $"{a.Title} (CPUs {a.Cpus})";
+
+    /// <summary>The test's result in one sentence (null when no set was measured).</summary>
+    private static (string, Tone)? AffinityHeadline(TuneState s)
+    {
+        if (s.Aborted && !s.Finished) return null;   // stopped: the headline says so, the rows show what was measured
+        var rows = AffinityTest(s);
+        if (rows.FirstOrDefault(r => r.Result.Best) is { } best)
+            return ($"the game is faster kept on {SetWords(best.Result)}: {Pct(best.Result.ConfirmAvgPct ?? 0)} average FPS, " +
+                    $"{Pct(best.Result.ConfirmLow1Pct ?? 0)} 1% lows vs every CPU, in two comparisons", Tone.Good);
+        var measured = rows.Where(r => r.Result.Outcome is AffinityOutcome.Slower or AffinityOutcome.NoGain or AffinityOutcome.NotConfirmed).ToList();
+        if (measured.Count == 0)
+        {
+            if (rows.Count > 0 && rows.All(r => r.Result.Outcome is AffinityOutcome.Failed or AffinityOutcome.NotMeasured))
+                return (rows.All(r => r.Result.Note == rows[0].Result.Note) ? rows[0].Result.Note : "no set of CPUs could be measured", Tone.Bad);
+            return null;
+        }
+        if (measured.Any(r => r.Smoother))
+            return ("no set of CPUs was clearly faster than every CPU; " +
+                    string.Join(" and ", measured.Where(r => r.Smoother).Select(r => r.Result.Title)) + " looked smoother, but within this PC's run-to-run noise", Tone.Neutral);
+        return (measured.All(r => r.Result.Outcome == AffinityOutcome.Slower)
+            ? "the game is slower on every set of CPUs that leaves the first core free: leave it on every CPU"
+            : "no set of CPUs was clearly faster than every CPU: the game can stay on every CPU", Tone.Neutral);
+    }
+
+    /// <summary>Mean avg FPS, 1% low and frames over 50 ms of a config's valid runs in some comparisons, by its hash.</summary>
+    private static (double? Avg, double? Low1, double? Hitches) Fps(TuneState s, IEnumerable<ComparisonRecord> recs, string hash)
+    {
+        var runs = recs.SelectMany(rec => rec.RunIndexes).Distinct().Where(i => i >= 1 && i <= s.Runs.Count).Select(i => s.Runs[i - 1])
+                       .Where(r => r.Valid && r.Stats != null && r.ConfigHash == hash).ToList();
+        if (runs.Count == 0) return (null, null, null);
+        return (runs.Average(r => r.Stats!.AvgFps), runs.Average(r => r.Stats!.Low1Fps), runs.Average(r => (double)r.Stats!.Over50Ms));
     }
 
     private static StepRow ApiRow(TuneState s, ComparisonRecord rec)
@@ -283,11 +451,15 @@ public static class TuneSummary
             others.Any() ? "others vs it: " + string.Join(", ", others) : "");
     }
 
+    /// <summary>"default", "late-update" (after-script-late-update) or another gfx-jobs-sync value.</summary>
+    private static string SyncValue(TuneConfig c)
+        => c.JobsSync == null ? "default" : c.JobsSync == ManagedKeys.LateUpdateSync ? "late-update" : c.JobsSync;
+
     /// <summary>"6", or "2 with graphics jobs off" (mode 2 is tested that way).</summary>
     private static string ModeValue(TuneConfig c)
         => c.ThreadingMode.ToString(Ci) + (c.GfxJobs == 0 ? " with graphics jobs off" : "");
 
-    private static void AddSearchRow(List<StepRow> rows, TuneState s, string step, string[] phases,
+    private static void AddSearchRow(List<StepRow> rows, TuneState s, TuneConfig? keptInstead, string step, string[] phases,
         Func<TuneConfig, string> value, Func<TuneConfig, string> label, bool lows = false)
     {
         var recs = s.Comparisons.Where(c => phases.Contains(c.Phase) && c.Candidates.Count > 0).ToList();
@@ -309,11 +481,17 @@ public static class TuneSummary
             }
         }
         bool changed = start != end;
+        if (changed && keptInstead != null && (keptInstead.IsStock || value(keptInstead) != end))
+        {
+            rows.Add(new StepRow(step, string.Join(", ", tried), $"{end} (was {start}), not kept", Tone.Neutral,
+                $"not in the result: the final check kept {KeptWords(keptInstead)}; " + string.Join("; ", details)));
+            return;
+        }
         rows.Add(new StepRow(step, string.Join(", ", tried), changed ? $"{end} (was {start})" : $"{end} (kept)",
             changed ? Tone.Good : Tone.Neutral, string.Join("; ", details)));
     }
 
-    private static StepRow ExtraRow(ExtraResult r)
+    private static StepRow ExtraRow(ExtraResult r, TuneConfig? keptInstead)
     {
         string step = r.Title.Length == 0 ? r.Id : char.ToUpperInvariant(r.Title[0]) + r.Title[1..];
         string tried = r.Candidates.Count == 0 ? "-" : string.Join(", ", r.Candidates.Select(c => ShortValue(c.Token)));
@@ -338,6 +516,14 @@ public static class TuneSummary
             _ => ("not run", Tone.Info),
         };
         string details = nums.Count > 0 ? string.Join("; ", nums) : r.Note;
+        // Adopted, but the final check kept a config without it.
+        if (r.Outcome == ExtraOutcome.Adopted && keptInstead != null && r.AdoptedToken is string token &&
+            !keptInstead.ShortName.Split(' ').Contains(token))
+        {
+            result = $"{ShortValue(token)} (adopted), not kept";
+            tone = Tone.Neutral;
+            details = $"not in the result: the final check kept {KeptWords(keptInstead)}" + (details.Length > 0 ? "; " + details : "");
+        }
         return new StepRow(step, tried, result, tone, details);
     }
 

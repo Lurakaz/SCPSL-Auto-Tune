@@ -12,7 +12,7 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// Match recording (menu 5, 'record'; spec section 10): measures the frame rate of a real match on a server the
+/// Match recording (menu 6, 'record'; spec section 10): measures the frame rate of a real match on a server the
 /// player joins. It starts when the player joins a server or at the next round restart, and stops at the end of the
 /// round or when the player stops it. Only match time counts: loading screens and menus (read from the game's
 /// Player.log as they happen), the first seconds after a map loads, and time the game is not focused are left out.
@@ -106,6 +106,7 @@ public static class RecordCommand
         }
 
         int pid = 0;
+        ulong? gameCpus = null;   // the CPUs the game may use (a launch option or another program can limit them)
         using var focus = new FocusSampler(() => pid);
         focus.Begin();
         var tail = new LogFollower(playerLog);
@@ -139,6 +140,7 @@ public static class RecordCommand
                     if (pid == 0 && client != null)
                     {
                         pid = client.Pid;
+                        gameCpus = ProcessCpus(pid) ?? gameCpus;
                         capture.AddTargetPid(pid);
                         tail.Attach(client.StartTime);
                         attachedAt = now;
@@ -228,6 +230,7 @@ public static class RecordCommand
         var focusTimeline = focus.Timeline();
         var summary = session.Analyze(presents, focusTimeline, source);
         var (api, config) = GameSetup(game, playerLog);
+        string cpus = CpusText(gameCpus);
         double t0 = session.T0!.Value;
 
         string dir = BenchSession.NewSessionDir("record");
@@ -235,10 +238,39 @@ public static class RecordCommand
         File.WriteAllText(Path.Combine(dir, "events.csv"), "seconds,event\n" + string.Concat(session.Marks.Select(mk =>
             string.Create(CultureInfo.InvariantCulture, $"{mk.Sec - t0:0.000},{mk.Event}\n"))));
         Json.WriteFileAtomic(Path.Combine(dir, "summary.json"), Json.Serialize(summary));
-        File.WriteAllText(Path.Combine(dir, "report.txt"), RecordAnalysis.Describe(summary, api) + (config.Length > 0 ? $"  boot.config: {config}\n" : ""));
-        ShowSummary(ui, summary, api, config, dir);
-        app.JsonResult = new { api, config, summary };
+        File.WriteAllText(Path.Combine(dir, "report.txt"), RecordAnalysis.Describe(summary, api) + (config.Length > 0 ? $"  boot.config: {config}\n" : "") +
+                                                           (cpus.Length > 0 ? $"  CPUs: {cpus}\n" : ""));
+        ShowSummary(ui, summary, api, config, dir, cpus);
+        app.JsonResult = new { api, config, cpus, summary };
         return 0;
+    }
+
+    /// <summary>The CPUs a process may run on (its affinity mask), or null when that cannot be read.</summary>
+    private static ulong? ProcessCpus(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return unchecked((ulong)(long)p.ProcessorAffinity);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// "every CPU", or "CPUs 2-15 (of 0-15)" when a Steam launch option or another program kept the game on some, so
+    /// recordings with and without a CPU affinity launch option can be told apart. Empty when unknown.
+    /// </summary>
+    private static string CpusText(ulong? mask)
+    {
+        if (mask is not ulong m || m == 0) return "";
+        ulong all = 0;
+        try { all = SLAutoTune.Detection.Detector.DetectCpu().AllMask; }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
+        if (all == 0) return "";
+        return (m & all) == all ? "every CPU" : $"{CpuAffinity.Words(m & all)} (of {CpuAffinity.CpuList(all)})";
     }
 
     /// <summary>The newest running SCP:SL client (never the tool's own benchmark server).</summary>
@@ -326,7 +358,7 @@ public static class RecordCommand
         return $"Recording {Clock(now - t0)}   {what}   counted {Clock(counted)}   Enter stops";
     }
 
-    internal static void ShowSummary(ConsoleUi ui, RecordAnalysis.Summary s, string api, string config, string dir)
+    internal static void ShowSummary(ConsoleUi ui, RecordAnalysis.Summary s, string api, string config, string dir, string cpus = "")
     {
         var st = s.Stats;
         var ci = CultureInfo.InvariantCulture;
@@ -351,6 +383,9 @@ public static class RecordCommand
             new[] { S("Left out ", Dim), S(left + $"; {s.RoundRestarts} round restart(s)", Dim) },
             new[] { S("Started  ", Dim), S($"{s.Start}; stopped because {s.StoppedBy}", Dim) },
         };
+        // The CPUs the game ran on: a CPU affinity launch option shows here, to compare recordings with and without it.
+        if (cpus.Length > 0)
+            rows.Insert(1, new[] { S("CPUs     ", Dim), S(cpus, cpus == "every CPU" ? Text : Strong) });
         if (s.Rounds.Count > 1)
         {
             foreach (var r in s.Rounds)
@@ -367,9 +402,16 @@ public static class RecordCommand
                 .OrderByDescending(d => d, StringComparer.Ordinal).FirstOrDefault();
             if (prev != null && Json.Deserialize<RecordAnalysis.Summary>(File.ReadAllText(Path.Combine(prev, "summary.json"))) is { Stats.Frames: > 0 } p)
             {
-                string prevApi = "";
-                try { prevApi = File.ReadLines(Path.Combine(prev, "report.txt")).FirstOrDefault(l => l.StartsWith("API: ", StringComparison.Ordinal))?[5..] ?? ""; } catch { }
-                ui.Line(S("    previous recording ", Dim), S(Path.GetFileName(prev) + (prevApi.Length > 0 ? $" ({prevApi})" : ""), Text),
+                string prevApi = "", prevCpus = "";
+                try
+                {
+                    var lines = File.ReadLines(Path.Combine(prev, "report.txt")).ToList();
+                    prevApi = lines.FirstOrDefault(l => l.StartsWith("API: ", StringComparison.Ordinal))?[5..] ?? "";
+                    prevCpus = lines.FirstOrDefault(l => l.StartsWith("  CPUs: ", StringComparison.Ordinal))?[8..] ?? "";
+                }
+                catch { }
+                string prevSetup = string.Join(", ", new[] { prevApi, prevCpus }.Where(x => x.Length > 0));
+                ui.Line(S("    previous recording ", Dim), S(Path.GetFileName(prev) + (prevSetup.Length > 0 ? $" ({prevSetup})" : ""), Text),
                     S(string.Create(ci, $": {p.HitchesOver50Per10Min:0.0} / {p.HitchesOver100Per10Min:0.0} hitches per 10 min, avg {p.Stats.AvgFps:0.0} FPS"), Dim));
             }
         }

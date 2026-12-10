@@ -325,5 +325,103 @@ public static class MiscTests
             T.Eq(0, s.Version, "old version");
             T.True(s.Rounds.Count == 0 && s.Start == "", "new fields empty");
         });
+
+        T.Section("1.3.0 refinements");
+        T.Run("GPU load: the busiest graphics or compute engine (DX12 and Vulkan on recent NVIDIA GPUs use Graphics_1)", () =>
+        {
+            const string luid = "luid_0x00000000_0x0000D1F8_phys_0";
+            (string, double) I(int pid, int eng, string type, double v) => ($"pid_{pid}_{luid}_eng_{eng}_engtype_{type}", v);
+            T.Eq<double?>(83.5, GpuEngines.BusyPct(new[] { I(42, 0, "3D", 0), I(42, 1, "Graphics_1", 83.5), I(42, 2, "Copy", 4) }, 42), "3D at 0%, Graphics_1 busy");
+            T.Eq<double?>(37.0, GpuEngines.BusyPct(new[] { I(42, 0, "3D", 37), I(42, 5, "Compute_0", 2), I(42, 3, "VideoDecode", 60) }, 42), "DirectX 11: the 3D engine; video left out");
+            T.Eq<double?>(null, GpuEngines.BusyPct(new[] { I(42, 2, "Copy", 4), I(7, 0, "3D", 90) }, 42), "no graphics engine of this process");
+            T.Eq<double?>(null, GpuEngines.BusyPct(new[] { I(420, 0, "3D", 90) }, 42), "pid 420 is not pid 42");
+            T.Eq<double?>(100.0, GpuEngines.BusyPct(new[] { I(42, 0, "3D", 70), I(42, 4, "3D", 60) }, 42), "two 3D engines of one adapter add up, at most 100");
+            T.Eq<double?>(55.0, GpuEngines.BusyPct(new[] { ($"pid_42_luid_0x1_0x2_phys_0_eng_0_engtype_3D", 55.0), ($"pid_42_luid_0x3_0x4_phys_0_eng_0_engtype_3D", 20.0) }, 42),
+                "two adapters: the busier one");
+            T.True(GpuEngines.IsGraphicsOrCompute("High Priority 3D") && GpuEngines.IsGraphicsOrCompute("High Priority Compute") && !GpuEngines.IsGraphicsOrCompute("Cuda") &&
+                   !GpuEngines.IsGraphicsOrCompute("Video Encode"), "engine types");
+        });
+
+        T.Run("better 1% lows inside this PC's 1% low noise: said so, not called noise", () =>
+        {
+            var vk = PriorRules.For(GraphicsApi.Vulkan, ProfileTests.Ryzen7600X()).Config;
+            // The 7700 with SMT on: the full CPU affinity comparison of a real tune (1% lows vary 5.1% per run there).
+            var rec = new SLAutoTune.Core.Search.ComparisonRecord { Phase = "affinity", Baseline = vk, NoiseAvgPct = 0.558, NoiseLow1Pct = 5.07, QuietAvgPct = 0.565 };
+            var o = new SLAutoTune.Core.Stats.DecisionOptions { NoiseAvgPct = 0.558, NoiseLow1Pct = 5.07, QuietAvgPct = 0.565 };
+            var rounds = new[] { (-0.52, 5.06, 36.06), (-0.62, 5.33, 42.44) }
+                .Select((r, i) => new SLAutoTune.Core.Stats.RoundDelta { RunIndex = i + 2, DAvgPct = r.Item1, DLow1Pct = r.Item2, DLow01Pct = r.Item3 }).ToList();
+            var c = new SLAutoTune.Core.Search.CandidateResult { Config = vk with { AffinityMask = 0xFFFC }, Rounds = rounds, Decision = SLAutoTune.Core.Stats.DecisionRule.Decide(rounds, o) };
+            T.Eq(SLAutoTune.Core.Stats.Verdict.Tie, c.Decision.Verdict, "not a win at this noise");
+            T.Eq("smoother, but within this PC's run-to-run noise of the 1% lows (about 5.1% per run)", SLAutoTune.Core.Report.ConfigText.Reason(rec, c), "reason");
+            T.True(SLAutoTune.Core.Report.TuneSummary.SmootherHint(c), "the hint: 1% and 0.1% lows better in every round");
+            var flat = rounds.Select(r => r with { DLow01Pct = -r.DLow01Pct }).ToList();
+            T.True(!SLAutoTune.Core.Report.TuneSummary.SmootherHint(new SLAutoTune.Core.Search.CandidateResult { Config = c.Config, Rounds = flat, Decision = c.Decision }),
+                "no hint when the 0.1% lows got worse");
+            var quiet = new SLAutoTune.Core.Search.ComparisonRecord { Phase = "workers", Baseline = vk };
+            var q = new SLAutoTune.Core.Search.CandidateResult { Config = vk with { Workers = 5 }, Rounds = rounds, Decision = SLAutoTune.Core.Stats.DecisionRule.Decide(rounds) };
+            T.Eq("not decided yet", SLAutoTune.Core.Report.ConfigText.Reason(quiet, q), "at the reference noise +5% lows in both rounds is a marginal win: one more round");
+        });
+
+        T.Run("what was tested: changes the final check did not keep are marked, not shown as found", () =>
+        {
+            var p = ProfileTests.Ryzen7600X();
+            var prior = PriorRules.For(GraphicsApi.DX11, p).Config;   // w2 m3 late
+            var tuned = prior with { JobsSync = null };
+            SLAutoTune.Core.Search.CandidateResult Win(TuneConfig c) => new()
+            {
+                Config = c,
+                Rounds = new() { new SLAutoTune.Core.Stats.RoundDelta { DAvgPct = 3 }, new SLAutoTune.Core.Stats.RoundDelta { DAvgPct = 4 } },
+                Decision = new SLAutoTune.Core.Stats.DecisionResult(SLAutoTune.Core.Stats.Verdict.Win, "faster", 3.5, 0, 0),
+            };
+            var state = new SLAutoTune.Core.Search.TuneState { SessionId = "s", Profile = p, Prior = prior };
+            state.Comparisons.Add(new SLAutoTune.Core.Search.ComparisonRecord { Id = "w", Phase = "workers", Baseline = prior, Candidates = { Win(prior with { Workers = 3 }) } });
+            state.Comparisons[0].Candidates[0].Decision = new SLAutoTune.Core.Stats.DecisionResult(SLAutoTune.Core.Stats.Verdict.Tie, "noise", 0.2, 0, 0);
+            state.Comparisons.Add(new SLAutoTune.Core.Search.ComparisonRecord { Id = "s", Phase = "sync", Baseline = prior, Candidates = { Win(tuned) }, Winner = tuned });
+            var confirm = new SLAutoTune.Core.Search.ComparisonRecord { Id = "c", Phase = "confirm", Baseline = tuned, Winner = tuned };
+            confirm.Candidates.Add(new SLAutoTune.Core.Search.CandidateResult { Config = TuneConfig.Stock(GraphicsApi.DX11), DecisionIsInverted = true,
+                Decision = new SLAutoTune.Core.Stats.DecisionResult(SLAutoTune.Core.Stats.Verdict.Win, "", 4, 0, 0) });
+            state.Comparisons.Add(confirm);
+            var sync = SLAutoTune.Core.Report.TuneSummary.Steps(state).First(r => r.Step == "Graphics-jobs sync");
+            T.True(sync.Result == "default (was late-update)" && sync.Tone == SLAutoTune.Core.Report.Tone.Good, $"kept by the final check: found ({sync.Result})");
+
+            confirm.Winner = prior;   // the final check kept the rule-based config
+            sync = SLAutoTune.Core.Report.TuneSummary.Steps(state).First(r => r.Step == "Graphics-jobs sync");
+            T.True(sync.Result == "default (was late-update), not kept" && sync.Tone == SLAutoTune.Core.Report.Tone.Neutral && sync.Details.StartsWith("not in the result: the final check kept the rule-based config", StringComparison.Ordinal),
+                $"rule-based kept: not kept ({sync.Result} / {sync.Details})");
+            var workers = SLAutoTune.Core.Report.TuneSummary.Steps(state).First(r => r.Step == "Job workers");
+            T.True(workers.Result == "2 (kept)", "an unchanged step stays as it was");
+            confirm.Winner = TuneConfig.Stock(GraphicsApi.DX11);
+            sync = SLAutoTune.Core.Report.TuneSummary.Steps(state).First(r => r.Step == "Graphics-jobs sync");
+            T.True(sync.Result.EndsWith(", not kept", StringComparison.Ordinal) && sync.Details.Contains("Northwood's stock config", StringComparison.Ordinal), "stock kept: not kept");
+        });
+
+        T.Run("the noise line says when noisy 1% lows raise the bar for smoother settings", () =>
+        {
+            var state = new SLAutoTune.Core.Search.TuneState { SessionId = "s", Profile = ProfileTests.Ryzen7600X(), NoiseAvgPct = 0.56, NoiseLow1Pct = 5.07, NoiseSamples = 60, NoiseScaled = true };
+            var n = SLAutoTune.Core.Report.TuneSummary.Noise(state)!;
+            T.True(n.Meaning.EndsWith("; the 1% lows vary more, so smoother settings count only from about 8% better 1% lows", StringComparison.Ordinal), n.Meaning);
+            state.NoiseLow1Pct = 2.4;
+            T.True(!SLAutoTune.Core.Report.TuneSummary.Noise(state)!.Meaning.Contains("1% lows vary", StringComparison.Ordinal), "usual 1% lows: not mentioned");
+        });
+
+        T.Run("what limited the frame rate: from the result's graphics API only", () =>
+        {
+            var p = ProfileTests.Ryzen7600X();
+            var state = new SLAutoTune.Core.Search.TuneState { SessionId = "s", Profile = p };
+            void Add(GraphicsApi api, double gpu, int n)
+            {
+                var cfg = new TuneConfig { Api = api, Workers = 4 };
+                for (int i = 0; i < n; i++)
+                    state.Runs.Add(new SLAutoTune.Core.Search.RunRecord { Index = state.Runs.Count + 1, Config = cfg, ConfigHash = cfg.Hash, Valid = true, Counted = true, MainThreadCpuPct = 99, GpuBusyPct = gpu });
+            }
+            Add(GraphicsApi.Vulkan, 95, 6);
+            Add(GraphicsApi.DX11, 37, 5);
+            state.Final = new TuneConfig { Api = GraphicsApi.DX11, Workers = 4 };
+            var b = SLAutoTune.Core.Report.TuneSummary.Bottleneck(state)!.Value.Text;
+            T.True(b.StartsWith("the game's main CPU thread (DirectX 11: main thread 99% busy, GPU 37%)", StringComparison.Ordinal), b);
+            state.Final = null;
+            b = SLAutoTune.Core.Report.TuneSummary.Bottleneck(state)!.Value.Text;
+            T.True(b.StartsWith("the GPU (Vulkan: main thread 99% busy, GPU 95%)", StringComparison.Ordinal), "no result yet: the API with the most runs (" + b + ")");
+        });
     }
 }

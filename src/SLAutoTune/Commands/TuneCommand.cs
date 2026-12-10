@@ -455,10 +455,10 @@ public static class TuneCommand
         else if (final == GraphicsApi.DX11) steps.Add("DX11 flip model");
         steps.Add("final check against Northwood's stock config");
         var affinity = affinityCheck == AffinityCheck.Off ? null
-            : CpuAffinity.Plan(profile.Cpu, reserveFirstCore: full || affinityCheck == AffinityCheck.On, out _);
+            : CpuAffinity.Plan(profile.Cpu, closer: affinityCheck == AffinityCheck.On, out _);
         if (affinity != null)
-            steps.Add($"then, for information, the result on every CPU vs the game kept on {affinity.Title} ({CpuAffinity.Words(affinity.Mask)})");
-        string time = full ? "about 2.5-3 hours" : final == GraphicsApi.DX11 ? "about 75-105 minutes" : "about 70-85 minutes";
+            steps.Add($"then, for information, CPU affinity: the result on every CPU vs the game kept on {affinity.Title} ({CpuAffinity.Words(affinity.Mask)})");
+        string time = full ? "about 2.5-3.5 hours" : final == GraphicsApi.DX11 ? "about 75-105 minutes" : "about 70-85 minutes";
         if (affinity != null && !full) time += ", plus about 5-20 minutes for the CPU affinity check";
         var rows = new List<Span[]>
         {

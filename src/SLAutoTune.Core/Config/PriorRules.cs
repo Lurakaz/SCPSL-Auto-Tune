@@ -121,10 +121,10 @@ public static class PriorRules
         }
         if (p.Cpu.IsMultiCcd)
         {
-            var ccd = CpuAffinity.Plan(p.Cpu, reserveFirstCore: false, out _);
+            var ccd = CpuAffinity.Plan(p.Cpu, closer: false, out _);
             w.Add($"Multi-CCD CPU ({p.Cpu.L3Domains.Count} L3 domains). Workers are sized to one CCD ({p.Cpu.SizingCores} cores). " +
                   (ccd?.Kind == CpuAffinity.KindCcd
-                      ? $"A tune ends by measuring the game kept on {ccd.Title} (CPU affinity): boot.config cannot do that, so if it " +
+                      ? $"A tune ends by measuring the game kept on {ccd.Title} (CPU affinity). boot.config cannot do that, so if it " +
                         "is faster, the result gives a Steam launch option that does."
                       : "Keeping the game on one CCD (CPU affinity) must be done at launch: boot.config cannot do it."));
         }

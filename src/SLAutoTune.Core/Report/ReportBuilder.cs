@@ -37,9 +37,26 @@ public static class ReportBuilder
         "Final check: the tuned config against Northwood's stock config and the rule-based config, on fresh runs.",
     };
 
-    /// <summary>The how-to-read lines that apply to this kind of session (tune, apitest, bench).</summary>
-    public static IEnumerable<string> HowToReadFor(TuneState s)
-        => TuneSummary.KindOf(s) == "tune" ? HowToRead : HowToRead.Take(5);
+    /// <summary>The how-to-read lines that apply to this kind of session (tune, apitest, bench, affinity).</summary>
+    public static IEnumerable<string> HowToReadFor(TuneState s) => TuneSummary.KindOf(s) switch
+    {
+        "tune" => HowToRead,
+        "affinity" => HowToRead.Take(5).Append(
+            $"This test ran {s.Rounds} rounds per set of CPUs, so " + (s.Rounds <= 2 ? "both rounds" : $"at least {s.Rounds - 1} of the {s.Rounds} rounds") +
+            " must agree; a set that wins is measured once more on fresh runs and counts only if it wins again."),
+        _ => HowToRead.Take(5),
+    };
+
+    /// <summary>How the CPU affinity test ran, and what the benchmark cannot show about it.</summary>
+    public static readonly string[] AffinityTestHow =
+    {
+        "Every set of CPUs leaves the first core (CPU 0, and its second thread with SMT/Hyper-Threading) free for Windows, " +
+        "which does much of its own work and handles many device interrupts there. The runs alternate between every CPU, " +
+        "as Windows schedules the game by default, and each set, so slow drift cancels out.",
+        "The benchmark runs with nothing else open. In real play Discord, a browser, voice chat and overlays need CPU time " +
+        "too, and leaving the first core to them can matter more there than here. To check it in real matches, record a " +
+        "few with the launch option and a few without it (Match recording, menu 6) and compare their hitches.",
+    };
 
     /// <summary>How the API test session ran (shader warm-up only when it actually ran).</summary>
     private static string ApiTestHow(TuneState s)
@@ -76,6 +93,7 @@ public static class ReportBuilder
         sb.AppendLine("  " + Capital(headline));
         if (kind == "bench") AppendAbText(sb, s);
         else if (kind == "apitest") AppendApiText(sb, s);
+        else if (kind == "affinity") AppendAffinityText(sb, s);
         else AppendTuneResultText(sb, s);
         sb.AppendLine();
 
@@ -164,15 +182,28 @@ public static class ReportBuilder
         if (s.ExtrasGainPct is double eg && s.BeforeExtras != null && s.Final.Hash != s.BeforeExtras.Hash)
             sb.AppendLine($"  Fine-tuning  {Pct(eg)} average FPS" + (s.ExtrasGainLow1Pct is double el ? $", {Pct(el)} 1% lows" : ""));
         AppendWrapped(sb, "  Why          ", "               ", s.FinalReason, 100);
-        if (AffinityAdvice(s) is string advice) AppendWrapped(sb, "  CPU affinity ", "               ", advice, 100);
+        if (s.Affinity is { Outcome: AffinityOutcome.Faster } fa)
+            AppendLaunchOption(sb, "  CPU affinity ", AffinityFinding(fa) + " boot.config cannot set this.", fa.LaunchOption);
         sb.AppendLine(s.Applied
             ? $"  Applied      yes (see the changes below). Undo: {UndoCommand}"
             : $"  Applied      no. Apply with: slauto-tune apply --from \"{s.SessionDir}\"");
     }
 
     /// <summary>
+    /// <paramref name="text"/> and where the launch option goes, wrapped, then the launch option on a line of its own
+    /// (never wrapped, so it can be copied whole), then what to know about it.
+    /// </summary>
+    public static void AppendLaunchOption(StringBuilder sb, string first, string text, string launchOption)
+    {
+        string rest = new(' ', first.Length);
+        AppendWrapped(sb, first, rest, text + " " + CpuAffinity.SteamWhere, 100);
+        sb.AppendLine(rest + "  " + launchOption);
+        AppendWrapped(sb, rest, rest, CpuAffinity.SteamNotes, 100);
+    }
+
+    /// <summary>
     /// When the CPU affinity check found the game faster on some CPUs: what it measured and the Steam launch option that
-    /// does it (null otherwise).
+    /// does it, in one paragraph (null otherwise).
     /// </summary>
     public static string? AffinityAdvice(TuneState s)
         => s.Affinity is { Outcome: AffinityOutcome.Faster } a ? AffinityFinding(a) + " boot.config cannot set this. " + CpuAffinity.SteamHowTo(a.LaunchOption) : null;
@@ -210,6 +241,39 @@ public static class ReportBuilder
         }
         AppendWrapped(sb, "  ", "  ", ApiTestHow(s), 100);
     }
+
+    private static void AppendAffinityText(StringBuilder sb, TuneState s)
+    {
+        var rows = TuneSummary.AffinityTest(s);
+        if (rows.Count == 0) return;
+        sb.AppendLine();
+        if (TuneSummary.AffinityTestBaseline(s) is { } b)
+        {
+            AppendWrapped(sb, "  Settings: ", "            ", b.Config, 100);
+            sb.AppendLine($"  Every CPU (as Windows schedules the game): {FpsLine(b.AvgFps, b.Low1Fps, b.HitchesPerRun)}");
+        }
+        int i = 1;
+        foreach (var r in rows)
+        {
+            var a = r.Result;
+            sb.AppendLine($"  {i++}. {Capital(TuneSummary.SetWords(a))}{(a.Best ? "   <- recommended" : "")}");
+            if (r.AvgFps != null) sb.AppendLine($"       {FpsLine(r.AvgFps, r.Low1Fps, r.HitchesPerRun)}");
+            if (a.ConfirmAvgPct is double avg)
+                sb.AppendLine($"       vs every CPU: {Pct(avg)} avg, {Pct(a.ConfirmLow1Pct ?? 0)} 1% lows, {Pct(a.ConfirmLow01Pct ?? 0)} 0.1% lows ({a.Rounds} rounds)");
+            AppendWrapped(sb, $"       {r.Verdict}: ", "         ", r.Reason + (r.Smoother ? ". The 1% and 0.1% lows were better in every round (fewer stutters)" : ""), 100);
+        }
+        if (rows.FirstOrDefault(r => r.Result.Best) is { } best)
+        {
+            sb.AppendLine();
+            AppendLaunchOption(sb, "  To use it: ", "boot.config cannot set this.", best.Result.LaunchOption);
+        }
+        sb.AppendLine();
+        foreach (var line in AffinityTestHow) AppendWrapped(sb, "  ", "  ", line, 100);
+    }
+
+    /// <summary>"135.2 FPS avg, 76.4 1% low, 1.3 frames over 50 ms per run".</summary>
+    private static string FpsLine(double? avg, double? low1, double? hitches)
+        => $"{Fps(avg)} FPS avg, {Fps(low1)} 1% low" + (hitches is double h ? string.Create(Ci, $", {h:0.0} frames over 50 ms per run") : "");
 
     private static void AppendComparisonText(StringBuilder sb, TuneState s, ComparisonRecord c)
     {
@@ -386,6 +450,7 @@ public static class ReportBuilder
 
         if (kind == "bench") AppendAbHtml(sb, s);
         if (kind == "apitest") AppendApiHtml(sb, s);
+        if (kind == "affinity") AppendAffinityHtml(sb, s);
 
         if (kind == "tune")
         {
@@ -487,6 +552,42 @@ public static class ReportBuilder
               .Append(E(r.Verdict)).Append("</span></td></tr>");
         }
         sb.Append("</table><div class=\"dim\">").Append(E(ApiTestHow(s))).Append("</div></div>");
+    }
+
+    private static void AppendAffinityHtml(StringBuilder sb, TuneState s)
+    {
+        var rows = TuneSummary.AffinityTest(s);
+        if (rows.Count == 0) return;
+        var b = TuneSummary.AffinityTestBaseline(s);
+        sb.Append("<h2>Sets of CPUs</h2><div class=\"card\">");
+        if (b != null) sb.Append("<div class=\"dim\">Settings: ").Append(E(b.Config)).Append("</div>");
+        sb.Append("<table><tr><th>Kept on</th><th>CPUs</th><th>avg FPS</th><th>1% low</th>")
+          .Append("<th title=\"frames over 50 ms per run\">&gt;50 ms</th><th>&Delta; avg</th><th>&Delta; 1% low</th><th>&Delta; 0.1% low</th><th>Verdict</th></tr>");
+        if (b != null)
+            sb.Append("<tr><td><b>Every CPU</b><div class=\"dim\">as Windows schedules the game</div></td><td>")
+              .Append(E(CpuAffinity.CpuList(s.Profile.Cpu.AllMask))).Append("</td><td class=\"n\">").Append(Fps(b.AvgFps)).Append("</td><td class=\"n\">")
+              .Append(Fps(b.Low1Fps)).Append("</td><td class=\"n\">").Append(b.HitchesPerRun?.ToString("0.0", Ci) ?? "-")
+              .Append("</td><td></td><td></td><td></td><td><span class=\"pill p-info\">BASELINE</span></td></tr>");
+        foreach (var r in rows)
+        {
+            var a = r.Result;
+            sb.Append("<tr><td><b>").Append(E(Capital(a.Title))).Append("</b><div class=\"dim\">").Append(E(r.Reason))
+              .Append(r.Smoother ? E(". The 1% and 0.1% lows were better in every round (fewer stutters).") : "").Append("</div></td><td>").Append(E(a.Cpus))
+              .Append("</td><td class=\"n\">").Append(Fps(r.AvgFps)).Append("</td><td class=\"n\">").Append(Fps(r.Low1Fps)).Append("</td><td class=\"n\">")
+              .Append(r.HitchesPerRun?.ToString("0.0", Ci) ?? "-").Append("</td><td class=\"n\">")
+              .Append(a.ConfirmAvgPct is double d1 ? Delta(d1) : "-").Append("</td><td class=\"n\">")
+              .Append(a.ConfirmLow1Pct is double d2 ? Delta(d2) : "-").Append("</td><td class=\"n\">")
+              .Append(a.ConfirmLow01Pct is double d3 ? Delta(d3) : "-").Append("</td><td><span class=\"pill p-").Append(ToneClass(r.Tone)).Append("\">")
+              .Append(E(r.Verdict)).Append("</span></td></tr>");
+        }
+        sb.Append("</table>");
+        if (rows.FirstOrDefault(r => r.Result.Best) is { } best)
+            sb.Append("<p><b>To use it:</b> boot.config cannot set this; in Steam, right-click SCP: Secret Laboratory &gt; Properties &gt; General &gt; ")
+              .Append("Launch Options and enter <code>").Append(E(best.Result.LaunchOption)).Append("</code> (keep any options you already use after ")
+              .Append("<code>%command%</code>). A console window may flash when the game starts. Clear the launch option to undo it, if the game no ")
+              .Append("longer starts, and before you change the CPU or turn SMT/Hyper-Threading on or off.</p>");
+        foreach (var line in AffinityTestHow) sb.Append("<div class=\"dim\">").Append(E(line)).Append("</div>");
+        sb.Append("</div>");
     }
 
     private static void AppendComparisonHtml(StringBuilder sb, ComparisonRecord c)

@@ -356,7 +356,9 @@ public static class SimulationTests
                 var p = ProfileTests.Ryzen7600X();
                 var exec = new SimExecutor(ReferenceTruth, Gauss1, 7 + i);
                 var state = NewState(p);
-                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Quick, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore());
+                // The criterion is about the boot.config search; the informational CPU affinity check after it is timed in ExtrasTests.
+                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Quick, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true,
+                    AffinityCheck = AffinityCheck.Off }, state, exec, new SilentUi(), new NullStore());
                 var res = tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
                 finals[res.Final.ShortName] = finals.GetValueOrDefault(res.Final.ShortName) + 1;
                 if (res.Final.ShortName == "vulkan w4 m6") ok++;

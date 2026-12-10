@@ -144,5 +144,29 @@ public static class CrashTests
             var back = Json.Deserialize<TuneState>(Json.Serialize(state))!;
             T.Eq(lines.Count, TuneSummary.Crashes(back).Count, "kept in session.json");
         });
+
+        T.Run("a crash without a record says why when Windows Error Reporting is off", () =>
+        {
+            var state = new TuneState { SessionId = "s", Profile = ProfileTests.Ryzen7600X() };
+            var cfg = new TuneConfig { Api = GraphicsApi.DX11, Workers = 5 };
+            int ff = unchecked((int)0xC0000409);
+            const string off = "Windows Error Reporting is turned off on this PC, which can keep Windows from recording crashes";
+            state.Runs.Add(new RunRecord
+            {
+                Index = 70, Config = cfg, ConfigHash = cfg.Hash, Role = "candidate", Valid = false, StartupFailure = true,
+                FailReason = "the game closed while loading the map without an error message", ExitCode = ff, CrashNote = off,
+            });
+            state.Runs.Add(new RunRecord
+            {
+                Index = 79, Config = cfg, ConfigHash = cfg.Hash, Role = "candidate", Valid = false, StartupFailure = true,
+                FailReason = "the game closed while loading the map without an error message", ExitCode = ff,
+            });
+            var lines = TuneSummary.Crashes(state);
+            T.Eq(2, lines.Count, "with and without the note: two lines");
+            T.True(lines.Any(l => l.StartsWith("1 launch (run 70): exit code 0xC0000409", StringComparison.Ordinal) && l.EndsWith("; " + off, StringComparison.Ordinal)), "the note instead of 'no record'");
+            T.True(lines.Any(l => l.StartsWith("1 launch (run 79)", StringComparison.Ordinal) && l.EndsWith("; no crash record from Windows or Unity", StringComparison.Ordinal)), "no note: as before");
+            var back = Json.Deserialize<TuneState>(Json.Serialize(state))!;
+            T.Eq(off, back.Runs[0].CrashNote, "kept in session.json");
+        });
     }
 }

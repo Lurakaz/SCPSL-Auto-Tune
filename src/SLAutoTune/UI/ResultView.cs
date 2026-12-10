@@ -17,6 +17,7 @@ public static class ResultView
         {
             case "bench": Bench(ui, s, sessionDir); break;
             case "apitest": ApiTest(ui, s, sessionDir); break;
+            case "affinity": AffinityTest(ui, s, sessionDir); break;
             default: Tune(ui, s, sessionDir); break;
         }
     }
@@ -55,10 +56,9 @@ public static class ResultView
             rows.Add(new[] { S(i == 0 ? "Crashes  " : "         ", Dim), S(crashes[i], Text) });
         if (TuneSummary.Bottleneck(s) is { } limit)
             rows.Add(new[] { S("Limit    ", Dim), S(Cap(limit.Text), Text) });
-        else if (s.Best != null)
-        {
+        // An unfinished tune: what it had found so far (a finished one shows its config above).
+        if (s.Final == null && s.Best != null)
             rows.Add(new[] { S("Best so far  ", Dim), S(ConfigText.Describe(s.Best), Text) });
-        }
         ui.Card(title, s.Finished ? tone : s.Aborted ? Tone.Bad : Tone.Info, rows);
 
         var steps = TuneSummary.Steps(s);
@@ -81,20 +81,34 @@ public static class ResultView
         }
 
         ui.Heading("Next");
-        var next = new List<string>();
-        if (s.Applied) next.Add("Start SCP:SL and play: the new settings are active.");
-        else if (s.Final != null) next.Add($"Apply this result: slauto-tune apply --from \"{sessionDir}\"");
+        var next = new List<(string Text, string? Option)>();
+        if (s.Applied) next.Add(("Start SCP:SL and play: the new settings are active.", null));
+        else if (s.Final != null) next.Add(($"Apply this result: slauto-tune apply --from \"{sessionDir}\"", null));
         if (s.Affinity is { Outcome: AffinityOutcome.Faster } faster)
-            next.Add($"Optional: keep the game on {faster.Title} (CPUs {faster.Cpus}), which measured faster. boot.config cannot do that. " +
-                     CpuAffinity.SteamHowTo(faster.LaunchOption));
+            next.Add(($"Optional: keep the game on {faster.Title} (CPUs {faster.Cpus}), which measured faster. boot.config cannot do that.", faster.LaunchOption));
         if (s.Final is { } f && f.Api.IsModern())
-            next.Add($"{f.Api.DisplayName()} compiles shaders the first time it needs them: after GPU driver or game updates, run the shader warm-up (menu 4, 'slauto-tune warmup') so the first matches don't stutter.");
+            next.Add(($"{f.Api.DisplayName()} compiles shaders the first time it needs them: after GPU driver or game updates, run the shader warm-up (menu 5, 'slauto-tune warmup') so the first matches don't stutter.", null));
         if (!s.Finished && s.Runs.Any(r => r.Counted) && IsActiveSession(sessionDir))
-            next.Insert(0, "Continue this tune later: menu R, or 'slauto-tune tune --resume'. Finished comparisons are kept; the interrupted one runs again.");
-        next.Add($"Undo everything: {ReportBuilder.UndoCommand} (menu 9), or Steam > Verify integrity of game files.");
-        next.Add($"Full report: {Path.Combine(sessionDir, "report.html")}");
-        foreach (var n in next) ui.Bullet(n);
+            next.Insert(0, ("Continue this tune later: menu R, or 'slauto-tune tune --resume'. Finished comparisons are kept; the interrupted one runs again.", null));
+        next.Add(($"Undo everything: {ReportBuilder.UndoCommand} (menu 10), or Steam > Verify integrity of game files.", null));
+        next.Add(($"Full report: {Path.Combine(sessionDir, "report.html")}", null));
+        foreach (var (text, option) in next)
+        {
+            if (option == null) ui.Bullet(text);
+            else LaunchOption(ui, text, option);
+        }
         if (s.Final?.Api == GraphicsApi.DX12) ui.Warn(ConfigText.Dx12Caveat);
+    }
+
+    /// <summary>
+    /// A bullet with <paramref name="text"/> and where the Steam launch option goes, then the option on a line of its
+    /// own (never wrapped, so it can be copied whole), then what to know about it.
+    /// </summary>
+    public static void LaunchOption(ConsoleUi ui, string text, string option)
+    {
+        ui.Bullet(text + " " + CpuAffinity.SteamWhere);
+        ui.Line(S("        " + option, Strong));
+        ui.Wrapped("      ", CpuAffinity.SteamNotes, Dim);
     }
 
     public static void Bench(ConsoleUi ui, TuneState s, string sessionDir)
@@ -120,8 +134,8 @@ public static class ResultView
             ui.Line(S("    Verdict     ", Dim), S(ab.Verdict, ToneColor(ab.Tone)));
             var faster = ab.Verdict == "B IS FASTER" ? ab.B : ab.Verdict == "B IS SLOWER" ? ab.A : null;
             if (faster is { AffinityMask: not 0 })
-                ui.Wrapped("    ", $"The faster config keeps the game on {CpuAffinity.Words(faster.AffinityMask)}, which boot.config cannot do. " +
-                                   CpuAffinity.SteamHowTo(CpuAffinity.LaunchOption(faster.AffinityMask)), Text);
+                LaunchOption(ui, $"The faster config keeps the game on {CpuAffinity.Words(faster.AffinityMask)}, which boot.config cannot do.",
+                    CpuAffinity.LaunchOption(faster.AffinityMask));
         }
         var n = TuneSummary.Noise(s);
         ui.Wrapped("    ", (n != null
@@ -158,6 +172,53 @@ public static class ResultView
                                : "Differences under about 1.5% are within run-to-run noise. ") +
                            "Full report: " + Path.Combine(sessionDir, "report.html"), Dim);
         if (pick.Api == GraphicsApi.DX12) ui.Warn(ConfigText.Dx12Caveat);
+    }
+
+    public static void AffinityTest(ConsoleUi ui, TuneState s, string sessionDir)
+    {
+        var (headline, tone) = TuneSummary.Headline(s);
+        bool stopped = s.Aborted && !s.Finished;
+        string first = stopped ? "stopped: " + s.AbortReason : headline;
+        ui.Card("CPU affinity test", stopped ? Tone.Bad : tone, new[] { new[] { S(Cap(first), ToneColor(stopped ? Tone.Bad : tone)) } });
+        var rec = TuneSummary.AffinityTestComparison(s);
+        var rows = TuneSummary.AffinityTest(s);
+        if (rec != null && rows.Count > 0)
+        {
+            ui.Line();
+            var table = new List<IReadOnlyList<Span>>();
+            if (TuneSummary.AffinityTestBaseline(s) is { } b)
+                table.Add(new[] { S("", Dim), S("every CPU", Strong), S(F(b.AvgFps)), S(F(b.Low1Fps)), S("", Dim), S("", Dim), S("", Dim), S("baseline", Dim) });
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                var a = r.Result;
+                table.Add(new[]
+                {
+                    S((i + 1).ToString(Ci), Dim), S(TuneSummary.ShortTitle(a), a.Best ? Strong : Text), S(F(r.AvgFps)), S(F(r.Low1Fps)),
+                    a.ConfirmAvgPct is double d1 ? S(ReportBuilder.Pct(d1), DeltaColor(d1)) : S("-", Dim),
+                    a.ConfirmLow1Pct is double d2 ? S(ReportBuilder.Pct(d2), d2 >= 4 ? Good : d2 <= -2 ? Bad : Text) : S("-", Dim),
+                    a.ConfirmLow01Pct is double d3 ? S(ReportBuilder.Pct(d3), Text) : S("-", Dim),
+                    S(r.Verdict, ToneColor(r.Tone)),
+                });
+            }
+            ui.Table(new[] { "#", "kept on", "avg FPS", "1% low", "avg", "1% lows", "0.1% lows", "verdict" }, table,
+                new[] { true, false, true, true, true, true, true, false });
+            ui.Line(S("    avg, 1% lows, 0.1% lows: each set vs every CPU, the mean of its rounds", Dim));
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                ui.Wrapped($"    {i + 1}. ", "       ", $"{Cap(TuneSummary.SetWords(r.Result))}: {r.Reason}" +
+                                                       (r.Smoother ? ". The 1% and 0.1% lows were better in every round (fewer stutters)" : ""), Dim);
+            }
+        }
+
+        ui.Heading("Next");
+        if (rows.FirstOrDefault(r => r.Result.Best) is { } best)
+            LaunchOption(ui, $"Keep the game on {TuneSummary.SetWords(best.Result)}: boot.config cannot do that.", best.Result.LaunchOption);
+        if (rec != null)
+            ui.Bullet("The benchmark runs with nothing else open; in real play other programs need CPU time too. To check a launch option " +
+                      "in real matches, record a few with it and a few without (Match recording, menu 6) and compare their hitches.");
+        ui.Bullet($"Full report: {Path.Combine(sessionDir, "report.html")}");
     }
 
     private static string Arrows(ConsoleUi ui, string s) => s.Replace(" -> ", " " + ui.G.To + " ", StringComparison.Ordinal);
