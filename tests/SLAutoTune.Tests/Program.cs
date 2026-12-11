@@ -106,5 +106,6 @@ SimulationTests.All();
 LadderTests.All();
 ExtrasTests.All();
 AffinityTests.All();
+PriorityTests.All();
 BuildNameTests.All();
 return T.Summary();

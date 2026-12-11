@@ -23,6 +23,9 @@ internal static class Entry
 
     public static async Task<int> MainAsync(string[] argv)
     {
+        // Game priority's background task (run by its scheduled task as SYSTEM, without a console window to talk to).
+        if (argv.Length == 1 && argv[0] == SLAutoTune.Core.Util.GamePriorityTask.Argument)
+            return SLAutoTune.Priority.GamePriorityAgent.Run();
         try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
         var args = Args.Parse(argv);
         bool ownConsole = Native.ConsoleProcessCount() <= 1 && !Console.IsInputRedirected;
@@ -142,6 +145,7 @@ internal static class Entry
             "bench" => await BenchCommand.RunAsync(app, ct),
             "apitest" => await ApiTestCommand.RunAsync(app, ct),
             "affinity" => await AffinityCommand.RunAsync(app, ct),
+            "priority" => PriorityCommand.Run(app),
             "warmup" => await WarmupCommand.RunAsync(app, ct),
             "report" => ReportCommand.Run(app),
             "reports" => ReportsCommand.Run(app),
@@ -165,18 +169,19 @@ internal static class Entry
     /// <summary>The interactive menu: (key, command, extra args, title, note, group).</summary>
     private static readonly (string Key, string Cmd, string[] Extra, string Title, string Note, string Group)[] MenuItems =
     {
-        ("1", "tune", new[] { "--quick" }, "Quick tune", "~75-125 min  tunes the API you choose, then CPU affinity", "TUNE"),
-        ("2", "tune", new[] { "--full" }, "Full tune", "~2.5-3.5 h  Vulkan vs DX12 vs DX11, wider search, CPU affinity", "TUNE"),
+        ("1", "tune", new[] { "--quick" }, "Quick tune", "~1.5-2.5 h  tunes the API you choose, then CPUs and priority", "TUNE"),
+        ("2", "tune", new[] { "--full" }, "Full tune", "~2.5-3.75 h  Vulkan vs DX12 vs DX11, wider search, CPUs, priority", "TUNE"),
         ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~25-40 min  which API is fastest on your PC", "TEST"),
-        ("4", "affinity", Array.Empty<string>(), "CPU affinity test", "~30-60 min  is the game faster kept off the first core?", "TEST"),
+        ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~45-75 min  faster off the first core, or at high priority?", "TEST"),
         ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min  after GPU driver or game updates", "TEST"),
         ("6", "record", Array.Empty<string>(), "Match recording", "FPS of a real match on a server you join", "TEST"),
-        ("7", "detect", Array.Empty<string>(), "Detect my PC", "hardware, game files and the starting config", "INFO"),
-        ("8", "reports", Array.Empty<string>(), "Reports", "every tune, test and match recording so far", "INFO"),
-        ("9", "params", Array.Empty<string>(), "What gets tested", "every tuned setting and why", "INFO"),
-        ("10", "restore", Array.Empty<string>(), "Restore original files", "undo everything the tool changed", "UNDO"),
-        ("11", "buildname", Array.Empty<string>(), "Build name", "your name in colour where the game shows its build GUID", "EXTRAS"),
-        ("12", "crashes", Array.Empty<string>(), "Game crashes", "what Windows recorded each time SCP:SL crashed", "HELP"),
+        ("7", "priority", Array.Empty<string>(), "Game priority", "high CPU/GPU/I-O priority each time the game starts", "PLAY"),
+        ("8", "detect", Array.Empty<string>(), "Detect my PC", "hardware, game files and the starting config", "INFO"),
+        ("9", "reports", Array.Empty<string>(), "Reports", "every tune, test and match recording so far", "INFO"),
+        ("10", "params", Array.Empty<string>(), "What gets tested", "every tuned setting and why", "INFO"),
+        ("11", "restore", Array.Empty<string>(), "Restore original files", "undo everything the tool changed", "UNDO"),
+        ("12", "buildname", Array.Empty<string>(), "Build name", "your name in colour where the game shows its build GUID", "EXTRAS"),
+        ("13", "crashes", Array.Empty<string>(), "Game crashes", "what Windows recorded each time SCP:SL crashed", "HELP"),
     };
 
     /// <summary>
@@ -290,6 +295,17 @@ internal static class Entry
             string result = m.Recommended is { } r ? $"{r.DisplayName()} fastest" : "no API clearly faster";
             ui.Line(S("   APIS   ", Dim), S(result, Strong), S($"  (your {m.Source}, {m.When})", Dim));
         }
+        try
+        {
+            var gp = SLAutoTune.Priority.GamePriorityService.Read(checkTask: false);
+            if (gp.On && gp.Settings is { } settings)
+            {
+                string what = (settings.HighPriority ? "high priority" : "") +
+                              (settings.CpuMask != 0 ? (settings.HighPriority ? ", " : "") + CpuAffinity.Words(settings.CpuMask) : "");
+                ui.Line(S("   PRIO   ", Dim), S("Game priority on", Good), S($"  ({what}{(gp.AgentRunning ? "" : "; its task is not running now")}, menu 7)", Dim));
+            }
+        }
+        catch (Exception) { }
     }
 
     private static async Task<int> MenuAsync(App app)
@@ -455,30 +471,41 @@ Commands
                                DX11 first and steps finer. Both tune job workers, threading mode (Vulkan,
                                DX12), graphics-jobs sync (DX11; full: every API), background workers, worker
                                spin wait, job batching and the DX11 flip model. Then, for information only, the
-                               result on every CPU vs the game kept off the first core (on the rest of one CCD
-                               or of the P-cores, else on every other core; CPUs with 6 or more cores, with
-                               --affinity-check 4 or more, with --no-affinity-check never). If that is faster,
-                               the result shows a Steam launch option for it.
+                               result on every CPU vs the game kept off the first core (on the rest of one CCD,
+                               of the P-cores or of AMD's full-size cores, else on every other core; CPUs with 6
+                               or more cores, with --affinity-check 4 or more, with --no-affinity-check never),
+                               and at normal vs high priority (--no-priority-check skips it). At the end it
+                               offers Game priority (--game-priority answers yes, --no-game-priority skips it).
                                A stopped tune continues with --resume (menu R); --fresh starts over.
        [--api auto|vulkan|dx11|dx12] [--resume|--fresh] [--no-apply]
        [--game-settings|--no-game-settings] [--strict-spec-rule] [--skip-shader-warmup]
-       [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check]
+       [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check] [--no-priority-check]
   apitest                      Vulkan shader warm-up (if needed), then Vulkan, DX12 and DX11 compared, each
        [--rounds N] [--no-apply]  with the settings that suit it; offers to switch to the winner.
-  affinity [cpus ...]          CPU affinity test (menu 4): your settings on every CPU vs the game kept on
-       [--rounds N]            several sets of CPUs, each leaving the first core free (one CCD or the P-cores,
-                               every core but the first, every core but the first two, one thread per core),
-                               3 rounds; a set that wins is measured again. Or name the sets: "affinity 2-15
-                               4-15" (CPU numbers as Task Manager shows them; "2-7+10-15" joins ranges).
-                               Changes nothing; if a set is faster, the result shows a Steam launch option.
+  affinity [cpus ...]          CPU affinity and priority test (menu 4): your settings on every CPU vs the game
+       [--rounds N]            kept on several sets of CPUs, each leaving the first core free (one CCD, the
+       [--no-priority]         P-cores or AMD's full-size cores, every core but the first, every core but the
+       [--priority-only]       first two, one thread per core), 3 rounds; a set that wins is measured again.
+                               Then normal vs high priority (CPU, GPU and I/O priority High, priority boost on).
+                               Or name the sets: "affinity 2-15 4-15" (CPU numbers as Task Manager shows them;
+                               "2-7+10-15" joins ranges). Changes nothing by itself; offers Game priority.
+  priority [status|on|off]     Game priority (menu 7): a background task (a scheduled task that runs as SYSTEM
+       [--cpus <set>]          from a copy of the tool in Program Files) sets the game's CPU, GPU and I/O
+       [--every-cpu]           priority High and priority boost on (not with --cpus-only), and keeps it on the
+       [--cpus-only]           CPUs a test found faster or --cpus, each time the game starts. It asks before
+       [--insist]              it overrides another program's setting (Process Lasso, a launch option, Image
+                               File Execution Options); --insist sets them again whenever one changes them
+                               back. 'off' (or restore) removes it.
   bench <configA> <configB>    Manual interleaved A/B (A B A B A). Config: "vulkan,w4,m6", "dx11,w2,m3,late",
         [--rounds N]           "stock,vulkan", "current", "current,nobatch", "dx11 w2 m3 late flip",
                                any key=value or -key boot.config reads, or a path to a boot.config file;
-                               "cpus=2-11" (or "aff=FFC") keeps the game on those CPUs.
+                               "cpus=2-11" (or "aff=FFC") keeps the game on those CPUs, "prio=high" runs it
+                               at high priority.
   apply --from <session|last>  Apply the winner of a finished tune.
-  restore [--exact]            Put back the original boot.config and the tool's registry.txt changes.
+  restore [--exact]            Put back the original boot.config and the tool's registry.txt changes, and
+                               turn Game priority off.
   warmup [--backup-cache|--restore-cache]   Shader warm-up run (~8 min) / NVIDIA GLCache backup.
-  reports                      Every saved report, grouped and newest first; pick one to see it (menu 8).
+  reports                      Every saved report, grouped and newest first; pick one to see it (menu 9).
   report [--session <dir>]     Show the last (or given) result again and rewrite report.txt/.html/.json.
        [--full-text]           Print every comparison and run as well.
   params [--all]               What the tuner tests and why (--all: every boot.config key the game reads).
@@ -493,7 +520,7 @@ Commands
                                the game's own GUID back (restore does too).
   windows scan|apply|undo|resume [ids]   Windows optimization module (reversible fixes).
   crashes [--days N]           The game's crashes Windows recorded (last 14 days): when, the module and the
-                               exception (menu 12). Works without administrator rights.
+                               exception (menu 13). Works without administrator rights.
 
 Options
   --yes                Answer yes to consent prompts.     --json       Print the final summary as JSON.

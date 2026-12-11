@@ -33,7 +33,8 @@ public static class ParamsCommand
             Row("Job batching", ManagedKeys.JobBatching, "on vs off", "yes", "yes"),
             Row("DX11 flip model", ExtraKeys.D3D11FlipMode, "game's choice vs flip", "DX11", "if DX11 wins"),
             Row("Final check", "-", "tuned vs stock", "yes", "yes"),
-            Row("CPU affinity", "launch option", "every CPU vs some", "6+ cores", "6+ cores"),
+            Row("CPU affinity", "Game priority", "every CPU vs some", "6+ cores", "6+ cores"),
+            Row("High priority", "Game priority", "normal vs high", "yes", "yes"),
         }, new[] { false, false, false, false, false });
         ui.Wrapped("    ", "A new value is kept only if it is clearly faster (at least 1.5% on average and faster in both rounds) or clearly " +
                            "smoother (1% lows at least 4% better); close calls get a third round. On a PC whose runs vary by more than " +
@@ -54,13 +55,25 @@ public static class ParamsCommand
         ui.Wrapped("    ", "A setting the game cannot run is dropped and the tune goes on; a crashed run is retried and never counted.", Dim);
         ui.Wrapped("    ", "CPU affinity (after the final check of both tunes, for information): the result on every CPU, as Windows " +
                            "schedules it, vs the game kept off the first core (CPU 0, and its second thread with SMT/Hyper-Threading), " +
-                           "which Windows uses most for its own work and for device interrupts: on AMD CPUs with two CCDs the rest of " +
-                           "the one with the 3D V-Cache (else the first), on Intel CPUs with E-cores the rest of the P-cores, on other " +
-                           "CPUs with 6 or more cores every core but the first. A quick round first, a full comparison if it looks " +
-                           "faster or smoother. boot.config cannot set this, so it never changes the result: if it is faster, the result " +
-                           "shows a Steam launch option that does it. --affinity-check runs it on CPUs with 4 or 5 cores too, " +
-                           "--no-affinity-check skips it. The CPU affinity test (menu 4, 'slauto-tune affinity') measures several sets " +
-                           "of CPUs with more rounds.", Dim);
+                           "which Windows uses most for its own work and for device interrupts: on Intel CPUs with E-cores the rest of " +
+                           "the P-cores, on AMD chips with two kinds of cores the rest of the full-size cores, on AMD CPUs with two CCDs " +
+                           "the rest of the one with the 3D V-Cache (else the first), on other CPUs with 6 or more cores every core but " +
+                           "the first. A quick round first, a full comparison if it looks faster or smoother. boot.config cannot set " +
+                           "this, so it never changes the result: if it is faster, Game priority (menu 7) can keep the game there when " +
+                           "you play, or a Steam launch option. --affinity-check runs it on CPUs with 4 or 5 cores too, " +
+                           "--no-affinity-check skips it. The CPU affinity and priority test (menu 4, 'slauto-tune affinity') measures " +
+                           "several sets of CPUs with more rounds.", Dim);
+        ui.Wrapped("    ", "E-cores and AMD: Intel's E-cores are slower cores a game's threads can land on; keeping the game on the " +
+                           "P-cores avoids them (8 P-cores with Hyper-Threading off: CPUs 1-7, the first core left free). Desktop " +
+                           "Ryzen CPUs have no E-cores: every core is the same kind, so the closest thing is keeping the game off the " +
+                           "first core. Ryzen CPUs with two CCDs (7900X, 7950X, 9950X3D...) have a second CCD that is slower to share " +
+                           "data with (and, on X3D models, has no V-Cache); Ryzen AI and some Ryzen 8000 chips have compact Zen 4c/5c " +
+                           "cores, the closest thing to E-cores. 'Detect my PC' (menu 8) shows which kinds your CPU has.", Dim);
+        ui.Wrapped("    ", $"High priority (after the CPU affinity check, for information): the result at Windows' default priorities " +
+                           $"vs at high priority ({GamePriority.Words}): {GamePriority.Why}. A quick round first, a full comparison " +
+                           "if it looks faster or smoother; --no-priority-check skips it (the local benchmark server gets the same priority " +
+                           "in those runs: a real match's server is not on your PC). It matters most when other programs are busy while " +
+                           "you play, which the benchmark leaves out. Game priority (menu 7) sets it each time the game starts.", Dim);
 
         ui.Heading("Always");
         ui.Wrapped("    ", $"Fixed: {ManagedKeys.GfxEnableGfxJobs}=1 (0 only with threading mode 2, which needs graphics jobs off).", Text);
@@ -93,8 +106,11 @@ public static class ParamsCommand
             ("slauto-tune bench current \"current,nobatch\"", "A/B of one setting on top of your file"),
             ("slauto-tune bench \"dx11 w2 m3 late\" \"dx11 w2 m3 late flip\"", "A/B of the DX11 flip model"),
             ("slauto-tune bench current \"current cpus=2-11\"", "A/B of keeping the game on CPUs 2-11"),
-            ("slauto-tune affinity", "every CPU vs several sets that leave the first core free"),
-            ("slauto-tune affinity 2-15 4-15", "every CPU vs CPUs 2-15 and vs CPUs 4-15"),
+            ("slauto-tune affinity", "every CPU vs several sets that leave the first core free, then high priority"),
+            ("slauto-tune affinity 2-15 4-15", "every CPU vs CPUs 2-15 and vs CPUs 4-15, then high priority"),
+            ("slauto-tune affinity --priority-only", "normal vs high priority only"),
+            ("slauto-tune bench current \"current prio=high\"", "A/B of high priority"),
+            ("slauto-tune priority on --cpus 2-15", "Game priority: high priority and CPUs 2-15 each time the game starts"),
         };
         int cw = examples.Max(e => e.Item1.Length) + 3;
         bool oneLine = examples.All(e => 4 + cw + e.Item2.Length <= ui.Width);

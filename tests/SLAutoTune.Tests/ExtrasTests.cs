@@ -437,10 +437,11 @@ public static class ExtrasTests
                 foreach (var l in new[] { qv, qd, full }) l.Sort();
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"        2 min/run, {label}: quick Vulkan median {qv[n / 2]:0} min (95th {qv[(int)(n * 0.95)]:0}), quick DX11 {qd[n / 2]:0} ({qd[(int)(n * 0.95)]:0}), full {full[n / 2]:0} ({full[(int)(n * 0.95)]:0})"));
-                // Quick tunes end with the CPU affinity check on CPUs with 6 or more cores (this one): about 5-10 minutes.
-                T.True(qv[n / 2] <= 90, "quick Vulkan median within 90 min");
-                T.True(qd[n / 2] <= 110, "quick DX11 median within 110 min");
-                T.True(full[n / 2] <= 165, "full median within 2 h 45 min");
+                // Quick tunes end with the CPU affinity check on CPUs with 6 or more cores (this one) and the high priority check:
+                // about 5-10 minutes each.
+                T.True(qv[n / 2] <= 95, "quick Vulkan median within 95 min");
+                T.True(qd[n / 2] <= 115, "quick DX11 median within 115 min");
+                T.True(full[n / 2] <= 175, "full median within 2 h 55 min");
             }
         });
     }

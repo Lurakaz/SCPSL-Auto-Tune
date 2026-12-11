@@ -10,7 +10,7 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// Every saved report (menu 8 and 'reports'): tunes, graphics API tests, CPU affinity tests, A/B tests and match
+/// Every saved report (menu 9 and 'reports'): tunes, graphics API tests, CPU affinity tests, A/B tests and match
 /// recordings, grouped and newest first. Pick one to see it; 0 goes back.
 /// </summary>
 public static class ReportsCommand

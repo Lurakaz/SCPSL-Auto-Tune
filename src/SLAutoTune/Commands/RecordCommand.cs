@@ -107,6 +107,8 @@ public static class RecordCommand
 
         int pid = 0;
         ulong? gameCpus = null;   // the CPUs the game may use (a launch option or another program can limit them)
+        string gamePriority = "";   // its priorities (Game priority or another program can raise them), read now and then
+        double lastPriorityRead = double.NegativeInfinity;
         using var focus = new FocusSampler(() => pid);
         focus.Begin();
         var tail = new LogFollower(playerLog);
@@ -137,10 +139,18 @@ public static class RecordCommand
                         pid = 0;
                         tail.Detach();
                     }
+                    // Game priority sets the priorities a second after the game starts: read them again now and then.
+                    if (pid != 0 && now - lastPriorityRead >= 15)
+                    {
+                        lastPriorityRead = now;
+                        gamePriority = PriorityText(pid) ?? gamePriority;
+                    }
                     if (pid == 0 && client != null)
                     {
                         pid = client.Pid;
                         gameCpus = ProcessCpus(pid) ?? gameCpus;
+                        lastPriorityRead = now;
+                        gamePriority = PriorityText(pid) ?? gamePriority;
                         capture.AddTargetPid(pid);
                         tail.Attach(client.StartTime);
                         attachedAt = now;
@@ -239,10 +249,27 @@ public static class RecordCommand
             string.Create(CultureInfo.InvariantCulture, $"{mk.Sec - t0:0.000},{mk.Event}\n"))));
         Json.WriteFileAtomic(Path.Combine(dir, "summary.json"), Json.Serialize(summary));
         File.WriteAllText(Path.Combine(dir, "report.txt"), RecordAnalysis.Describe(summary, api) + (config.Length > 0 ? $"  boot.config: {config}\n" : "") +
-                                                           (cpus.Length > 0 ? $"  CPUs: {cpus}\n" : ""));
-        ShowSummary(ui, summary, api, config, dir, cpus);
-        app.JsonResult = new { api, config, cpus, summary };
+                                                           (cpus.Length > 0 ? $"  CPUs: {cpus}\n" : "") +
+                                                           (gamePriority.Length > 0 ? $"  Priority: {gamePriority}\n" : ""));
+        ShowSummary(ui, summary, api, config, dir, cpus, gamePriority);
+        app.JsonResult = new { api, config, cpus, priority = gamePriority, summary };
         return 0;
+    }
+
+    /// <summary>"CPU High, I/O High, GPU High, boost on": a process's priorities, or null when they cannot be read.</summary>
+    private static string? PriorityText(int pid)
+    {
+        IntPtr h = ProcessPriority.Open(pid, write: false);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            string text = ProcessPriority.Read(h).Text;
+            return text.Length > 0 ? text : null;
+        }
+        finally
+        {
+            ProcessPriority.Close(h);
+        }
     }
 
     /// <summary>The CPUs a process may run on (its affinity mask), or null when that cannot be read.</summary>
@@ -358,7 +385,7 @@ public static class RecordCommand
         return $"Recording {Clock(now - t0)}   {what}   counted {Clock(counted)}   Enter stops";
     }
 
-    internal static void ShowSummary(ConsoleUi ui, RecordAnalysis.Summary s, string api, string config, string dir, string cpus = "")
+    internal static void ShowSummary(ConsoleUi ui, RecordAnalysis.Summary s, string api, string config, string dir, string cpus = "", string priority = "")
     {
         var st = s.Stats;
         var ci = CultureInfo.InvariantCulture;
@@ -386,6 +413,9 @@ public static class RecordCommand
         // The CPUs the game ran on: a CPU affinity launch option shows here, to compare recordings with and without it.
         if (cpus.Length > 0)
             rows.Insert(1, new[] { S("CPUs     ", Dim), S(cpus, cpus == "every CPU" ? Text : Strong) });
+        // Its priorities: Game priority (or another program) shows here, to compare recordings with and without it.
+        if (priority.Length > 0)
+            rows.Insert(cpus.Length > 0 ? 2 : 1, new[] { S("Priority ", Dim), S(priority, priority.StartsWith("CPU Normal", StringComparison.Ordinal) ? Text : Strong) });
         if (s.Rounds.Count > 1)
         {
             foreach (var r in s.Rounds)

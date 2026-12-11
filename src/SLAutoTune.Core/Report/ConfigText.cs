@@ -37,7 +37,18 @@ public static class ConfigText
 
     /// <summary>One line, e.g. "Vulkan, 4 job workers, threading mode 6 (split graphics jobs), default sync, job batching on".</summary>
     public static string Describe(TuneConfig c)
-        => c.AffinityMask == 0 ? DescribeSettings(c) : DescribeSettings(c) + ", " + AffinityWords(c.AffinityMask);
+    {
+        string text = c.AffinityMask == 0 ? DescribeSettings(c) : DescribeSettings(c) + ", " + AffinityWords(c.AffinityMask);
+        return c.HighPriority ? text + ", " + PriorityWords(true) : text;
+    }
+
+    /// <summary>
+    /// "the game at high priority (CPU, GPU and I/O priority High, priority boost on)" (brief: "high priority"); for
+    /// false, Windows' defaults: "the game at normal priority" (brief: "normal priority").
+    /// </summary>
+    public static string PriorityWords(bool high, bool brief = false)
+        => high ? (brief ? GamePriority.Title : $"the game at {GamePriority.Title} ({GamePriority.Words})")
+            : (brief ? "normal priority" : "the game at normal priority");
 
     /// <summary>
     /// "the game kept on CPUs 2-11" (brief: "only CPUs 2-11"); for 0, Windows' own scheduling: "the game on every CPU"
@@ -81,10 +92,12 @@ public static class ConfigText
     /// </summary>
     public static string Change(TuneConfig b, TuneConfig c, bool brief = false)
     {
+        var parts = new List<string>();
         string settings = SettingsChange(b, c, brief);
-        if (c.AffinityMask == b.AffinityMask) return settings;
-        string cpus = AffinityWords(c.AffinityMask, brief);
-        return settings == "same settings" ? cpus : settings + ", " + cpus;
+        if (settings != "same settings") parts.Add(settings);
+        if (c.AffinityMask != b.AffinityMask) parts.Add(AffinityWords(c.AffinityMask, brief));
+        if (c.HighPriority != b.HighPriority) parts.Add(PriorityWords(c.HighPriority, brief));
+        return parts.Count == 0 ? "same settings" : string.Join(", ", parts);
     }
 
     private static string SettingsChange(TuneConfig b, TuneConfig c, bool brief)
@@ -92,7 +105,7 @@ public static class ConfigText
         if (c.IsStock && !b.IsStock) return "Northwood's stock config";
         if (c.IsCurrent && !b.IsCurrent) return "your boot.config as it is";
         bool bPlain = !b.IsStock && !b.IsCurrent, cPlain = !c.IsStock && !c.IsCurrent;
-        if (!bPlain && cPlain) return brief ? (c with { AffinityMask = 0 }).ShortName : DescribeSettings(c);
+        if (!bPlain && cPlain) return brief ? (c with { AffinityMask = 0, HighPriority = false }).ShortName : DescribeSettings(c);
         var parts = new List<string>();
         if (c.Api != b.Api)
         {
@@ -192,14 +205,27 @@ public static class ConfigText
         "affinity" => "CPU affinity",
         "affinity-test" => "CPU affinity test",
         "affinity-confirm" => "CPU affinity test (second comparison)",
+        "priority-screen" => "High priority (quick check)",
+        "priority" => "High priority",
+        "priority-test" => "High priority test",
         "bench" => "A/B test",
         "apitest" => "Graphics API test",
         "warmup" => "Warm-up",
         _ => phase,
     };
 
-    /// <summary>A one-round screen (fine-tuning or CPU affinity quick check): it never decides, it picks what gets a full comparison.</summary>
-    public static bool IsScreen(string phase) => phase is "extras-screen" or "affinity-screen";
+    /// <summary>
+    /// A one-round screen (fine-tuning, CPU affinity or high priority quick check): it never decides, it picks what gets
+    /// a full comparison.
+    /// </summary>
+    public static bool IsScreen(string phase) => phase is "extras-screen" or "affinity-screen" or "priority-screen";
+
+    /// <summary>
+    /// A comparison that changes nothing by itself (A/B and API tests, the CPU affinity and priority checks and tests):
+    /// the tool says what its result means instead of "keeps the current setting".
+    /// </summary>
+    public static bool IsInformational(string phase)
+        => phase is "bench" or "apitest" or "affinity" or "affinity-test" or "affinity-confirm" or "priority" or "priority-test";
 
     /// <summary>
     /// Short verdict for a candidate of a finished comparison. In inverted comparisons (final check, combined check)
@@ -270,8 +296,8 @@ public static class ConfigText
         int faster = c.Rounds.Count(r => r.DAvgPct > 0);
         int smoother = c.Rounds.Count(r => r.DLow1Pct >= lowsWin);
         int required = n <= 2 ? n : n - 1;
-        // The CPU affinity check changes nothing either way: the tuner says what its result means.
-        string keep = rec.Phase is "bench" or "apitest" or "affinity" or "affinity-test" or "affinity-confirm" ? "" : ": keeps the current setting";
+        // The CPU affinity and priority checks change nothing either way: the tuner says what their result means.
+        string keep = IsInformational(rec.Phase) ? "" : ": keeps the current setting";
         return d.Verdict switch
         {
             Stats.Verdict.Win when lowsRule => $"smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(smoother)}",

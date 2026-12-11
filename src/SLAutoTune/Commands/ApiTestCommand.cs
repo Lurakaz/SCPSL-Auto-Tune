@@ -166,6 +166,7 @@ public static class ApiTestCommand
             applied = state.Applied,
             changes = state.AppliedChanges,
         };
+        if (state.Finished && rc == 0) Priority.GamePriorityOffer.AfterTuning(app, game, state);
         return rc;
     }
 

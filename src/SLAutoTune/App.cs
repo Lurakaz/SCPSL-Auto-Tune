@@ -9,7 +9,7 @@ public sealed class Args
     private static readonly HashSet<string> ValueOptions = new(StringComparer.OrdinalIgnoreCase)
     {
         "game-dir", "server-dir", "port", "from", "api", "rounds", "minutes", "session", "measure",
-        "warmup-seconds", "join-timeout", "results", "fix", "name", "color", "color2", "style", "days",
+        "warmup-seconds", "join-timeout", "results", "fix", "name", "color", "color2", "style", "days", "cpus",
     };
 
     private static readonly HashSet<string> FlagOptions = new(StringComparer.OrdinalIgnoreCase)
@@ -18,7 +18,8 @@ public sealed class Args
         "skip-shader-warmup", "gc-log", "no-gc-log", "backup-cache", "restore-cache", "game-settings", "no-game-settings",
         "keep-harmful", "remove-harmful", "exact", "no-pause", "help", "h", "version", "i-understand",
         "all", "no-color", "ascii", "full-text", "basic-color", "bold", "italic", "reset",
-        "affinity-check", "no-affinity-check",
+        "affinity-check", "no-affinity-check", "no-priority-check", "priority-only", "no-priority", "game-priority",
+        "no-game-priority", "every-cpu", "cpus-only", "insist",
     };
 
     public string? Command { get; private set; }

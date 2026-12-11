@@ -227,4 +227,14 @@ internal static unsafe class Native
 
     [DllImport("pdh.dll")]
     public static extern uint PdhCloseQuery(IntPtr query);
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct PDH_FMT_COUNTERVALUE
+    {
+        [FieldOffset(0)] public uint CStatus;
+        [FieldOffset(8)] public double DoubleValue;
+    }
+
+    [DllImport("pdh.dll")]
+    public static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint format, out uint type, out PDH_FMT_COUNTERVALUE value);
 }

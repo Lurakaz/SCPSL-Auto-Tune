@@ -121,7 +121,7 @@ public static class BootKeys
         new("force-d3d11-bltblt-mode", "bool", "player setting", "d3d11", KeyRole.Extra, "The engine's own misspelling of the BitBlt switch, still accepted (handled with the flip check)."),
 
         // ---- inline: process and runtime (6) ----
-        new("build-guid", "string", "(ships)", "runtime", KeyRole.Blocked, "The build's identity, read as plain text: the game shows it as \"Build:\" in its debug info panel and in the buildinfo command; Unity adds it to crash reports. No effect on performance. Benchmarks never write it; the build name editor (menu 11) can put a name there."),
+        new("build-guid", "string", "(ships)", "runtime", KeyRole.Blocked, "The build's identity, read as plain text: the game shows it as \"Build:\" in its debug info panel and in the buildinfo command; Unity adds it to crash reports. No effect on performance. Benchmarks never write it; the build name editor (menu 12) can put a name there."),
         new("disableaudio", "bool", "0", "runtime", KeyRole.NotTested, "Skips audio initialisation: no sound and no voice chat. Audio is ~9% of main-thread time, so it would likely gain FPS, but it is never tested automatically."),
         new("gc-helper-count", "int32", "engine", "runtime", KeyRole.NotTested, "GC marking helper threads. Measured neutral; the GC does not run during play, so the benchmark cannot see it."),
         new("headless", "bool", "0", "runtime", KeyRole.Blocked, "No window or graphics device."),

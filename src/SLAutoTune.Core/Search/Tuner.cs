@@ -185,8 +185,9 @@ public sealed class Tuner
         // ---- final check vs stock and vs the rule-based config ---------------------------------
         var result = await ConfirmAsync(best, ct);
 
-        // ---- CPU affinity (informational: never changes the result) ----------------------------
+        // ---- CPU affinity and high priority (informational: never change the result) -----------
         await AffinityCheckAsync(result.Final, ct);
+        await PriorityCheckAsync(result.Final, ct);
 
         _s.Finished = true;
         _s.CurrentPhase = "done";
@@ -357,7 +358,7 @@ public sealed class Tuner
         _ui.Phase("Final check", $"The tuned config ({best.ShortName}) vs " +
                                  $"{string.Join(" and ", cands.Select(c => c.IsStock ? "Northwood's stock config" : "the rule-based starting config (" + c.ShortName + ")"))}, " +
                                  "on fresh runs. If it doesn't clearly beat stock, the safer config is kept.");
-        _futureRunsEstimate = AffinityRunsEstimate();
+        _futureRunsEstimate = AffinityRunsEstimate() + PriorityRunsEstimate();
         var rec = await CompareAsync("confirm", "tuned config vs Northwood's stock config" + (cands.Count > 1 ? " and the rule-based starting config" : ""),
             best, cands, ct, decideWinner: false, invertDecision: true);
 
@@ -441,7 +442,15 @@ public sealed class Tuner
     /// (half of the quick checks of a setting without an effect look promising at 1% noise).
     /// </summary>
     private int AffinityRunsEstimate()
-        => AffinityPlan(out _) == null ? 0 : (int)Math.Ceiling(3 + 0.5 * (2 * _o.Rounds + 1));
+        => AffinityPlan(out _) == null ? 0 : LaunchCheckRunsEstimate;
+
+    /// <summary>Rough number of runs the high priority check will need (as <see cref="AffinityRunsEstimate"/>).</summary>
+    private int PriorityRunsEstimate() => _o.PriorityCheck ? LaunchCheckRunsEstimate : 0;
+
+    private int LaunchCheckRunsEstimate => (int)Math.Ceiling(3 + 0.5 * (2 * _o.Rounds + 1));
+
+    /// <summary>Runs a full comparison after a promising quick check needs, half of the time (see <see cref="AffinityRunsEstimate"/>).</summary>
+    private int FullAfterScreenEstimate => (int)Math.Ceiling(0.5 * (2 * _o.Rounds + 1));
 
     /// <summary>
     /// After the final check: the result on every CPU, as Windows schedules it, vs the game kept on the CPUs of
@@ -477,67 +486,14 @@ public sealed class Tuner
         _ui.Phase("CPU affinity", $"The result on every CPU, as Windows schedules it, vs the game kept on {plan.Title} " +
                                   $"({CpuAffinity.Words(plan.Mask)}): {plan.Why}. One quick round first; if it looks faster or smoother, a full " +
                                   $"{_o.Rounds}-round comparison. boot.config cannot set this, so it changes nothing by itself: if it is faster, " +
-                                  "the result shows a Steam launch option that does it.");
+                                  "the result shows how to keep the game on these CPUs when you play.");
         var ids = new List<string>();
         string title = $"the result on every CPU vs on {plan.Title} ({CpuAffinity.Words(plan.Mask)})";
         try
         {
-            _futureRunsEstimate = (int)Math.Ceiling(0.5 * (2 * _o.Rounds + 1));
-            var screen = await CompareAsync("affinity-screen", title, final, new[] { cand }, ct,
-                decideWinner: false, rounds: 1, tolerateCandidateFailures: true);
-            ids.Add(screen.Id);
-            var sc = screen.Candidates[0];
-            var r1 = sc.Rounds.FirstOrDefault();
-            if (r1 != null)
-            {
-                res.ScreenAvgPct = r1.DAvgPct;
-                res.ScreenLow1Pct = r1.DLow1Pct;
-            }
-            if (sc.FailReason != null)
-            {
-                AffinityFailed(res, sc);
-            }
-            else if (r1 == null)
-            {
-                res.Outcome = AffinityOutcome.NotMeasured;
-                res.Note = "not measured: the quick check has no valid round";
-            }
-            else if (!IsPromising(r1))
-            {
-                bool slower = r1.DAvgPct <= -_o.Decision.MinGainPct;
-                res.Outcome = slower ? AffinityOutcome.Slower : AffinityOutcome.NoGain;
-                res.Note = slower ? "slower in the quick check" : "no gain in the quick check";
-            }
-            else
-            {
-                _futureRunsEstimate = 0;
-                var conf = await CompareAsync("affinity", title, final, new[] { cand }, ct, decideWinner: false,
-                    tolerateCandidateFailures: true);
-                ids.Add(conf.Id);
-                var cc = conf.Candidates[0];
-                if (cc.FailReason != null)
-                {
-                    AffinityFailed(res, cc);
-                }
-                else
-                {
-                    res.Rounds = cc.Rounds.Count;
-                    res.ConfirmAvgPct = cc.Decision.MeanAvgPct;
-                    res.ConfirmLow1Pct = cc.Decision.MeanLow1Pct;
-                    res.ConfirmLow01Pct = cc.Decision.MeanLow01Pct;
-                    res.ConfirmMarginAvgPct = cc.MarginAvgPct;
-                    res.Outcome = cc.Decision.Verdict switch
-                    {
-                        Verdict.Win => AffinityOutcome.Faster,
-                        Verdict.Loss => AffinityOutcome.Slower,
-                        _ => AffinityOutcome.NotConfirmed,
-                    };
-                    res.Note = ConfigText.Explain(conf, cc);
-                }
-                conf.Summary = res.Outcome == AffinityOutcome.Faster
-                    ? $"the game kept on {plan.Title} ({CpuAffinity.Words(plan.Mask)}): {res.Note}"
-                    : $"the game stays on every CPU: {res.Note}";
-            }
+            await ScreenThenCompareAsync("affinity-screen", "affinity", title, final, cand, res, ids, "on these CPUs", PriorityRunsEstimate(),
+                () => $"the game kept on {plan.Title} ({CpuAffinity.Words(plan.Mask)}): {res.Note}",
+                () => $"the game stays on every CPU: {res.Note}", ct);
         }
         catch (TuneAbortedException ex)
         {
@@ -559,11 +515,156 @@ public sealed class Tuner
         _ui.Outcome(res.Outcome switch
         {
             AffinityOutcome.Faster => $"the game kept on {plan.Title} ({CpuAffinity.Words(plan.Mask)}): {res.Note}. The boot.config result stays as " +
-                                      "it is; the Steam launch option that keeps the game on these CPUs is shown with the result",
+                                      "it is; how to keep the game on these CPUs when you play is shown with the result",
             AffinityOutcome.Failed or AffinityOutcome.NotMeasured => res.Note,
             _ => $"the game stays on every CPU: {res.Note}",
         });
         Save();
+    }
+
+    /// <summary>
+    /// After the CPU affinity check: the result at Windows' default priorities vs at high priority
+    /// (<see cref="GamePriority"/>: CPU, GPU and I/O priority High, priority boost on), on every CPU: a one-round quick
+    /// check and, if that looks faster or smoother, a full comparison. Informational, like the CPU affinity check: the
+    /// result offers Game priority (a background task that sets it when you play). A failure here never stops the tune.
+    /// </summary>
+    private async Task PriorityCheckAsync(TuneConfig final, CancellationToken ct)
+    {
+        if (!_o.PriorityCheck)
+        {
+            _s.Priority = new AffinityResult { Kind = GamePriority.KindPriority, Title = GamePriority.Title, Outcome = AffinityOutcome.Skipped,
+                                               Note = "turned off with --no-priority-check" };
+            _ui.Phase("High priority", "skipped: turned off with --no-priority-check");
+            Save();
+            return;
+        }
+        var cand = final with { HighPriority = true };
+        var res = NewPriorityResult(final, cand);
+        _s.Priority = res;
+        Save();
+        _ui.Phase("High priority", $"The result at Windows' default priorities vs at high priority ({GamePriority.Words}): {GamePriority.Why}. " +
+                                   $"One quick round first; if it looks faster or smoother, a full {_o.Rounds}-round comparison. It changes nothing by " +
+                                   "itself: Game priority (menu 7) sets it when you play.");
+        var ids = new List<string>();
+        string title = "the result at normal vs at high priority";
+        try
+        {
+            await ScreenThenCompareAsync("priority-screen", "priority", title, final, cand, res, ids, "at high priority", 0,
+                () => $"the game at high priority: {res.Note}",
+                () => $"no clear gain at high priority: {res.Note}", ct);
+        }
+        catch (TuneAbortedException ex)
+        {
+            res.Outcome = AffinityOutcome.NotMeasured;
+            res.FailReason = ex.Message;
+            res.Note = "not measured: " + ex.Message;
+            _ui.Warn($"The high priority check stopped ({ex.Message}). It never changes the result, so the tune is complete without it.");
+        }
+        PriorityNotMeasuredIfOthers(res, ids, final);
+        _ui.Outcome(res.Outcome switch
+        {
+            AffinityOutcome.Faster => $"the game at high priority: {res.Note}. The boot.config result stays as it is; Game priority (offered with the " +
+                                      "result, menu 7) sets high priority when you play",
+            AffinityOutcome.Failed or AffinityOutcome.NotMeasured => res.Note,
+            _ => $"no clear gain at high priority: {res.Note}",
+        });
+        Save();
+    }
+
+    private static AffinityResult NewPriorityResult(TuneConfig baseline, TuneConfig cand) => new()
+    {
+        Kind = GamePriority.KindPriority,
+        Title = GamePriority.Title,
+        Why = GamePriority.Why,
+        BaselineHash = baseline.Hash,
+        ConfigHash = cand.Hash,
+        Outcome = AffinityOutcome.Pending,
+    };
+
+    /// <summary>
+    /// Runs at "normal priority" whose priorities another program had changed (Process Lasso, Windows' Image File
+    /// Execution Options) compare two high-ish priorities, not Windows' defaults: the result is not measured then.
+    /// </summary>
+    private void PriorityNotMeasuredIfOthers(AffinityResult res, List<string> ids, TuneConfig baseline)
+    {
+        var other = _s.Runs.FirstOrDefault(r => ids.Contains(r.ComparisonId) && r.ConfigHash == baseline.Hash && r.PriorityOther != null);
+        if (other != null && res.Outcome != AffinityOutcome.NotMeasured)
+        {
+            res.Outcome = AffinityOutcome.NotMeasured;
+            res.Note = $"not measured: in the runs that should have run at Windows' default priorities the game had {other.PriorityOther} " +
+                       "(another program, such as Process Lasso, or Windows' Image File Execution Options sets it)";
+            return;
+        }
+        // Parts of high priority Windows did not keep (the GPU priority on some drivers): the result is about the rest.
+        var partial = _s.Runs.Where(r => ids.Contains(r.ComparisonId) && r.ConfigHash == res.ConfigHash && r.Counted && r.PriorityPartial != null)
+                             .Select(r => r.PriorityPartial!).Distinct().ToList();
+        if (partial.Count > 0 && res.Outcome is not (AffinityOutcome.NotMeasured or AffinityOutcome.Failed))
+            res.Note += $" (Windows did not keep all of high priority: {string.Join("; ", partial)}; this measured the rest)";
+    }
+
+    /// <summary>
+    /// A one-round quick check of <paramref name="cand"/> against <paramref name="final"/> and, when that looks faster or
+    /// smoother, a full comparison: fills <paramref name="res"/> and adds the comparisons' ids to <paramref name="ids"/>
+    /// (a comparison that stops throws <see cref="TuneAbortedException"/> to the caller). <paramref name="after"/> is
+    /// the runs the checks after this one will need (for the time left).
+    /// </summary>
+    private async Task ScreenThenCompareAsync(string screenPhase, string phase, string title, TuneConfig final, TuneConfig cand,
+        AffinityResult res, List<string> ids, string where, int after, Func<string> fasterSummary, Func<string> keptSummary, CancellationToken ct)
+    {
+        _futureRunsEstimate = FullAfterScreenEstimate + after;
+        var screen = await CompareAsync(screenPhase, title, final, new[] { cand }, ct,
+            decideWinner: false, rounds: 1, tolerateCandidateFailures: true);
+        ids.Add(screen.Id);
+        var sc = screen.Candidates[0];
+        var r1 = sc.Rounds.FirstOrDefault();
+        if (r1 != null)
+        {
+            res.ScreenAvgPct = r1.DAvgPct;
+            res.ScreenLow1Pct = r1.DLow1Pct;
+        }
+        if (sc.FailReason != null)
+        {
+            LaunchCheckFailed(res, sc, where);
+            return;
+        }
+        if (r1 == null)
+        {
+            res.Outcome = AffinityOutcome.NotMeasured;
+            res.Note = "not measured: the quick check has no valid round";
+            return;
+        }
+        if (!IsPromising(r1))
+        {
+            bool slower = r1.DAvgPct <= -_o.Decision.MinGainPct;
+            res.Outcome = slower ? AffinityOutcome.Slower : AffinityOutcome.NoGain;
+            res.Note = slower ? "slower in the quick check" : "no gain in the quick check";
+            return;
+        }
+        _futureRunsEstimate = after;
+        var conf = await CompareAsync(phase, title, final, new[] { cand }, ct, decideWinner: false,
+            tolerateCandidateFailures: true);
+        ids.Add(conf.Id);
+        var cc = conf.Candidates[0];
+        if (cc.FailReason != null)
+        {
+            LaunchCheckFailed(res, cc, where);
+        }
+        else
+        {
+            res.Rounds = cc.Rounds.Count;
+            res.ConfirmAvgPct = cc.Decision.MeanAvgPct;
+            res.ConfirmLow1Pct = cc.Decision.MeanLow1Pct;
+            res.ConfirmLow01Pct = cc.Decision.MeanLow01Pct;
+            res.ConfirmMarginAvgPct = cc.MarginAvgPct;
+            res.Outcome = cc.Decision.Verdict switch
+            {
+                Verdict.Win => AffinityOutcome.Faster,
+                Verdict.Loss => AffinityOutcome.Slower,
+                _ => AffinityOutcome.NotConfirmed,
+            };
+            res.Note = ConfigText.Explain(conf, cc);
+        }
+        conf.Summary = res.Outcome == AffinityOutcome.Faster ? fasterSummary() : keptSummary();
     }
 
     /// <summary>
@@ -574,7 +675,9 @@ public sealed class Tuner
     /// Fills <see cref="TuneState.AffinityResults"/> and marks the fastest confirmed set
     /// (<see cref="AffinityResult.Best"/>); it changes nothing on the PC.
     /// </summary>
-    public async Task<ComparisonRecord> AffinityTestAsync(TuneConfig config, IReadOnlyList<AffinityOption> options, CancellationToken ct)
+    /// <param name="runsAfter">Runs the test needs after this part (its high priority comparison), for the time left.</param>
+    public async Task<ComparisonRecord> AffinityTestAsync(TuneConfig config, IReadOnlyList<AffinityOption> options, CancellationToken ct,
+        int runsAfter = 0)
     {
         var cands = options.Select(o => config with { AffinityMask = o.Mask }).ToList();
         _s.AffinityResults = options.Select((o, i) => new AffinityResult
@@ -592,7 +695,7 @@ public sealed class Tuner
         Save();
         string title = $"every CPU vs {options.Count} set{(options.Count == 1 ? "" : "s")} of CPUs";
         // A second comparison follows only when a set wins, which is rare: the progress counts without it.
-        _futureRunsEstimate = 0;
+        _futureRunsEstimate = runsAfter;
         var rec = await CompareAsync("affinity-test", title, config, cands, ct, decideWinner: false, tolerateCandidateFailures: true);
 
         foreach (var res in _s.AffinityResults)
@@ -606,7 +709,7 @@ public sealed class Tuner
             }
             if (c.FailReason != null)
             {
-                AffinityFailed(res, c);
+                LaunchCheckFailed(res, c);
                 continue;
             }
             SetMeans(res, c.Rounds);
@@ -632,6 +735,7 @@ public sealed class Tuner
         {
             _ui.Phase("CPU affinity test", (winners.Count == 1 ? "One set of CPUs was" : $"{winners.Count} sets of CPUs were") +
                                            " faster: a second comparison on fresh runs confirms it before it counts.");
+            _futureRunsEstimate = runsAfter;
             var again = await CompareAsync("affinity-confirm", $"every CPU vs {string.Join(", ", winners.Select(w => CpuAffinity.Words(w.Config.AffinityMask)))} again",
                 config, winners.Select(w => w.Config).ToList(), ct, decideWinner: false, tolerateCandidateFailures: true);
             limited = LimitedBaseline(again, config);
@@ -687,6 +791,54 @@ public sealed class Tuner
         return rec;
     }
 
+    /// <summary>
+    /// The high priority part of the CPU affinity and priority test: <paramref name="config"/> at Windows' default
+    /// priorities vs at high priority (<see cref="GamePriority"/>), on every CPU, in one interleaved comparison with the
+    /// test's rounds. Fills <see cref="TuneState.Priority"/>; it changes nothing on the PC.
+    /// </summary>
+    public async Task<ComparisonRecord> PriorityTestAsync(TuneConfig config, CancellationToken ct)
+    {
+        var cand = config with { HighPriority = true };
+        var res = NewPriorityResult(config, cand);
+        _s.Priority = res;
+        Save();
+        _futureRunsEstimate = 0;
+        var rec = await CompareAsync("priority-test", "normal vs high priority", config, new[] { cand }, ct, decideWinner: false,
+            tolerateCandidateFailures: true);
+        var c = rec.Candidates.FirstOrDefault();
+        if (c == null)
+        {
+            res.Outcome = AffinityOutcome.NotMeasured;
+            res.Note = "not measured";
+        }
+        else if (c.FailReason != null)
+        {
+            LaunchCheckFailed(res, c, "at high priority");
+        }
+        else
+        {
+            SetMeans(res, c.Rounds);
+            res.ConfirmMarginAvgPct = c.MarginAvgPct;
+            res.Outcome = c.Decision.Verdict switch
+            {
+                Verdict.Win => AffinityOutcome.Faster,
+                Verdict.Loss => AffinityOutcome.Slower,
+                _ => AffinityOutcome.NoGain,
+            };
+            res.Note = ConfigText.Explain(rec, c);
+        }
+        PriorityNotMeasuredIfOthers(res, new List<string> { rec.Id }, config);
+        rec.Summary = res.Outcome switch
+        {
+            AffinityOutcome.Faster => "the game is faster at high priority",
+            AffinityOutcome.Slower => "the game is slower at high priority",
+            AffinityOutcome.Failed or AffinityOutcome.NotMeasured => res.Note,
+            _ => "no clear difference at high priority",
+        };
+        Save();
+        return rec;
+    }
+
     /// <summary>A run of <paramref name="baseline"/> in <paramref name="rec"/> that another program kept off some CPUs, or null.</summary>
     private RunRecord? LimitedBaseline(ComparisonRecord rec, TuneConfig baseline)
         => _s.Runs.FirstOrDefault(r => r.ComparisonId == rec.Id && r.ConfigHash == baseline.Hash && r.CpuLimit != null);
@@ -702,14 +854,15 @@ public sealed class Tuner
     }
 
     /// <summary>
-    /// The candidate kept on the CPUs was dropped in <paramref name="c"/>: the game failed with it, or could not be kept
-    /// on them (<see cref="AffinityOutcome.Failed"/>), or kept failing to start with any settings (not measured).
+    /// The candidate kept on the CPUs (or at high priority: <paramref name="where"/>) was dropped in <paramref name="c"/>:
+    /// the game failed with it, or could not be kept on them (<see cref="AffinityOutcome.Failed"/>), or kept failing to
+    /// start with any settings (not measured).
     /// </summary>
-    private static void AffinityFailed(AffinityResult res, CandidateResult c)
+    private static void LaunchCheckFailed(AffinityResult res, CandidateResult c, string where = "on these CPUs")
     {
         res.FailReason = c.FailReason;
         res.Outcome = c.EnvironmentFailure ? AffinityOutcome.NotMeasured : AffinityOutcome.Failed;
-        res.Note = (c.EnvironmentFailure ? "not measured: " : "could not be measured on these CPUs: ") + c.FailReason;
+        res.Note = (c.EnvironmentFailure ? "not measured: " : $"could not be measured {where}: ") + c.FailReason;
     }
 
     // ---- fine-tuning: job batching, DX11 flip model ---------------------------------------------------
@@ -930,7 +1083,7 @@ public sealed class Tuner
     }
 
     /// <summary>Rough number of runs the final check (and the CPU affinity check after it) will need.</summary>
-    private int ConfirmRunsEstimate() => 2 * _o.Rounds * 2 + 1 + AffinityRunsEstimate();
+    private int ConfirmRunsEstimate() => 2 * _o.Rounds * 2 + 1 + AffinityRunsEstimate() + PriorityRunsEstimate();
 
     private static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 
@@ -1548,6 +1701,9 @@ public sealed class Tuner
             CrashSource = o.CrashSource,
             CpuLimit = o.CpuLimit,
             CrashNote = o.CrashNote,
+            PriorityOther = o.PriorityOther,
+            PriorityPartial = o.PriorityPartial,
+            CpuMhz = o.CpuMhz is double mhz ? Math.Round(mhz) : null,
         };
         if (req.Purpose == RunPurpose.Throwaway) r.Valid = false;
         // The versions the benchmark actually ran: detection reads the Player.log of the last time the game was played,
@@ -1674,7 +1830,8 @@ public sealed class Tuner
         int confirm = 2 * r * 2;
         int extras = _o.Extras.IsNone ? 0 : ExtrasRunsEstimate(best, ExtraParameters.All.Where(_o.Extras.Includes).ToList(), 0);
         int affinity = AffinityRunsEstimate();
-        string[] order = { "api", "workers", "mode", "sync", "bg", "spin", "extras", "confirm", "affinity" };
+        int priority = PriorityRunsEstimate();
+        string[] order = { "api", "workers", "mode", "sync", "bg", "spin", "extras", "confirm", "affinity", "priority" };
         int idx = Array.IndexOf(order, phase.StartsWith("workers") ? "workers" : phase);
         int total = 0;
         for (int i = idx + 1; i < order.Length; i++)
@@ -1689,6 +1846,7 @@ public sealed class Tuner
                 "extras" => extras,
                 "confirm" => confirm,
                 "affinity" => affinity,
+                "priority" => priority,
                 _ => 0,
             };
         }

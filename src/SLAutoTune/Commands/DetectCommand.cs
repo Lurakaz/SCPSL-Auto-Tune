@@ -56,7 +56,8 @@ public static class DetectCommand
         var plan = CpuAffinity.Plan(c, closer: false, out string skip);
         int sets = CpuAffinity.TestOptions(c, out _).Count;
         ui.KeyValue("CPU affinity", (plan != null ? $"tunes measure the game kept on {plan.Label}" : "not measured by tunes: " + skip) +
-                                    (sets > 0 ? $"; the CPU affinity test (menu 4) measures {sets} set{(sets == 1 ? "" : "s")} of CPUs" : ""));
+                                    (sets > 0 ? $"; the CPU affinity and priority test (menu 4) measures {sets} set{(sets == 1 ? "" : "s")} of CPUs" : ""));
+        ui.KeyValue("core types", CpuAffinity.CoreTypesWords(c));
         var r = p.Ram;
         if (r.Modules.Count > 0)
         {
@@ -80,6 +81,13 @@ public static class DetectCommand
             ui.KeyValue("crash records", werOff, ConsoleColor.Yellow);
         if (p.Gpu.Vendor == GpuVendor.Nvidia) ui.KeyValue("NV shader cache size", o.NvShaderCacheText);
         if (o.Win32PrioritySeparation is int w) ui.KeyValue("Win32PrioritySeparation", $"0x{w:X2}");
+        if (OperatingSystem.IsWindows())
+        {
+            var gp = Priority.GamePriorityService.Read(checkTask: false);
+            ui.KeyValue("Game priority", gp.On && gp.Settings != null
+                ? "on: " + gp.Settings.Words + (gp.AgentRunning ? "" : " (its background task is not running now)")
+                : "off (menu 7)");
+        }
         ui.Heading("Game");
         if (p.Game is { } g)
         {

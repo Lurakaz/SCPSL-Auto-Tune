@@ -42,6 +42,15 @@ public sealed class ToolState
     public ApiMeasurement? LastApiMeasurement { get; set; }
     /// <summary>The build name the tool wrote into boot.config's build-guid line (null: none).</summary>
     public BuildNameRecord? BuildName { get; set; }
+    /// <summary>The last measurement of high priority on this PC (a tune's priority check, or the affinity and priority test).</summary>
+    public PriorityMeasurement? LastPriorityMeasurement { get; set; }
+    /// <summary>The last CPU affinity measurement on this PC: the set that was faster, or none.</summary>
+    public CpuMeasurement? LastCpuMeasurement { get; set; }
+    /// <summary>
+    /// Image File Execution Options values for SCPSL.exe that Game priority removed with the user's consent (they set
+    /// another priority): what "restore" puts back.
+    /// </summary>
+    public List<WindowsModule.SavedValue> IfeoRemoved { get; set; } = new();
 
     public sealed class BuildNameRecord
     {
@@ -84,6 +93,26 @@ public sealed class ToolState
         if (m == null || (LastApiMeasurement != null && m.MeasuredUtc < LastApiMeasurement.MeasuredUtc)) return;
         LastApiMeasurement = m;
         Save();
+    }
+
+    /// <summary>
+    /// Stores the high priority and CPU affinity results of <paramref name="s"/> (those it has) as the latest
+    /// measurements on this PC (a resumed older session never replaces a newer one).
+    /// </summary>
+    public void RecordLaunchMeasurements(TuneState s, string source)
+    {
+        bool changed = false;
+        if (PriorityMeasurement.FromState(s, source) is { } p && (LastPriorityMeasurement == null || p.MeasuredUtc >= LastPriorityMeasurement.MeasuredUtc))
+        {
+            LastPriorityMeasurement = p;
+            changed = true;
+        }
+        if (CpuMeasurement.FromState(s, source) is { } c && (LastCpuMeasurement == null || c.MeasuredUtc >= LastCpuMeasurement.MeasuredUtc))
+        {
+            LastCpuMeasurement = c;
+            changed = true;
+        }
+        if (changed) Save();
     }
 
     /// <summary>Makes <paramref name="dir"/> the last session and adds it to the history, then saves.</summary>

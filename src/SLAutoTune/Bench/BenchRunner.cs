@@ -74,6 +74,7 @@ public sealed class BenchRunner : IRunExecutor
         PresentCapture? capture = null;
         FocusSampler? focus = null;
         GpuBusySampler? gpu = null;
+        CpuClockSampler? clock = null;
         var statusLines = new List<string>();
         bool sceneReady = false;
         try
@@ -90,7 +91,8 @@ public sealed class BenchRunner : IRunExecutor
             capture = new PresentCapture();
             capture.Start();
 
-            client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, _c.GcLog ? Path.Combine(runDir, "gc.log") : null, cfg.AffinityMask);
+            client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, _c.GcLog ? Path.Combine(runDir, "gc.log") : null, cfg.AffinityMask,
+                cfg.HighPriority);
             _c.CurrentClient = client;
             if (client.AffinityError is string affinityError)
                 return Reject(o, $"the game could not be kept on {CpuAffinity.Words(cfg.AffinityMask)} ({affinityError})");
@@ -106,6 +108,8 @@ public sealed class BenchRunner : IRunExecutor
             if (!await client.WaitForWindowAsync(_c.WindowTimeout, ct, pid => capture.AddTargetPid(pid)))
                 return StartupFail(o, client.HasExited ? await ExitReasonAsync(cfg, playerLog, client, sceneReady, o) : "the game window did not appear");
             capture.AddTargetPid(client.Pid);
+            // The game has started its graphics by now: Windows keeps a GPU priority from here on.
+            client.ApplyPriority();
             client.BringToForeground();
 
             // The join: up to the join timeout, then longer (up to JoinGraceMax more) for a client that is still getting
@@ -165,6 +169,10 @@ public sealed class BenchRunner : IRunExecutor
                 return Reject(o, early);
             if (CpusProblem(cfg, client, o, atStart: true) is string cpus)
                 return Reject(o, cpus);
+            client.ApplyPriority();
+            ServerPriority(cfg.HighPriority, client.Pid);
+            if (PriorityProblem(cfg, client, o, atStart: true) is string priority)
+                return Reject(o, priority);
             client.BringToForeground();
             focus = new FocusSampler(() => localClient.Pid);
 
@@ -178,6 +186,8 @@ public sealed class BenchRunner : IRunExecutor
             cpu.Begin();
             gpu = new GpuBusySampler(client.Pid);
             gpu.Begin();
+            clock = new CpuClockSampler();
+            clock.Begin();
             var background = BackgroundCpu.Take();
             if (capture.DxgiPresentsForTarget == 0)
             {
@@ -199,6 +209,7 @@ public sealed class BenchRunner : IRunExecutor
             o.FocusPct = focus.End();
             var cpuRes = cpu.End(client.MainThreadId);
             o.GpuBusyPct = gpu.End();
+            o.CpuMhz = clock.End();
             if (background != null && BackgroundCpu.Take() is { } backgroundEnd)
             {
                 if (BackgroundCpu.Between(background, backgroundEnd, Ours) is { } other)
@@ -214,6 +225,7 @@ public sealed class BenchRunner : IRunExecutor
             if (BenchScene.EndProblem(me, _c.Scenario.Bots) is string gone) return Fail(o, gone);
             if (PowerProblem() is string powerAtEnd) return Fail(o, powerAtEnd);
             if (CpusProblem(cfg, client, o, atStart: false) is string cpusAtEnd) return Reject(o, cpusAtEnd);
+            if (PriorityProblem(cfg, client, o, atStart: false) is string priorityAtEnd) return Reject(o, priorityAtEnd);
 
             await client.CloseAsync();
             _c.CurrentClient = null;
@@ -277,6 +289,7 @@ public sealed class BenchRunner : IRunExecutor
         {
             focus?.Dispose();
             gpu?.Dispose();
+            clock?.Dispose();
             if (client != null)
             {
                 try { await client.CloseAsync(TimeSpan.FromSeconds(20)); } catch { }
@@ -512,6 +525,84 @@ public sealed class BenchRunner : IRunExecutor
 
     /// <summary>The CPU limit of another program that a run's notes already mentioned (said once, not on every run).</summary>
     private ulong _cpuLimitNoted;
+
+    /// <summary>
+    /// Null when the game runs at the priority the config asks for, else why not. A run at high priority
+    /// (<see cref="TuneConfig.HighPriority"/>) must keep the CPU priority High; the parts of high priority Windows did
+    /// not keep (a GPU priority some drivers refuse) are noted (<see cref="RunOutcome.PriorityPartial"/>). On a run at
+    /// normal priority, <see cref="RunOutcome.PriorityOther"/> notes what another program (Process Lasso, Windows'
+    /// Image File Execution Options) changed after the tool had set Windows' defaults.
+    /// </summary>
+    private string? PriorityProblem(TuneConfig cfg, ClientSession client, RunOutcome o, bool atStart)
+    {
+        var now = client.CurrentPriority;
+        if (cfg.HighPriority)
+        {
+            if (client.PriorityProblems.FirstOrDefault(p => p.StartsWith("CPU priority", StringComparison.Ordinal)) is string cpu)
+                return $"the game could not be set to high priority ({cpu})";
+            if (now == null) return null;
+            if (now.CpuClass is uint c && c != GamePriority.HighClass)
+                return $"the game did not stay at high priority: its CPU priority was {GamePriority.ClassName(c)} (another program, such as " +
+                       "Process Lasso, may set the game's priority)";
+            var missing = GamePriority.Differences(now, high: true);
+            if (missing.Count > 0)
+            {
+                var why = client.PriorityProblems.Where(p => !p.StartsWith("CPU priority", StringComparison.Ordinal)).ToList();
+                o.PriorityPartial = string.Join(", ", missing) + (why.Count > 0 ? $" ({string.Join("; ", why)})" : "");
+                string note = "high priority: Windows kept " + o.PriorityPartial;
+                if (!atStart && !o.Notes.Contains(note)) o.Notes.Add(note);
+            }
+            else
+            {
+                o.PriorityPartial = null;
+            }
+            return null;
+        }
+        if (now != null && GamePriority.Differences(now, high: false) is { Count: > 0 } other)
+        {
+            o.PriorityOther = string.Join(", ", other);
+            if (_priorityOtherNoted != o.PriorityOther)
+            {
+                _priorityOtherNoted = o.PriorityOther;
+                o.Notes.Add($"the game had {o.PriorityOther} although the run set Windows' default priorities: another program (such as Process " +
+                            "Lasso) sets the game's priority; the runs measure the game that way");
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The priority change of another program that a run's notes already mentioned (said once).</summary>
+    private string? _priorityOtherNoted;
+
+    /// <summary>
+    /// The local benchmark server (LocalAdmin and its SCPSL.exe, in the server's folder) at the game's CPU and I/O
+    /// priority: in a run at high priority, a server left at normal priority would get CPU time only after the game when
+    /// the CPU is busy, which a real match (its server elsewhere) never sees. Back to normal for runs at normal priority.
+    /// </summary>
+    private void ServerPriority(bool high, int clientPid)
+    {
+        string dir = Path.GetFullPath(_c.Server.ServerDir).TrimEnd('\\') + "\\";
+        foreach (var name in new[] { "LocalAdmin", "SCPSL" })
+        {
+            foreach (var p in Process.GetProcessesByName(name))
+            {
+                int pid = p.Id;
+                p.Dispose();
+                if (pid == clientPid) continue;
+                IntPtr h = ProcessPriority.Open(pid);
+                if (h == IntPtr.Zero) continue;
+                try
+                {
+                    if (ProcessPriority.ImagePath(h) is string path && path.StartsWith(dir, StringComparison.OrdinalIgnoreCase))
+                        ProcessPriority.SetCpuIoBoost(h, high);
+                }
+                finally
+                {
+                    ProcessPriority.Close(h);
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// Null when Player.log shows the requested graphics API and threading mode, else why not. A mode Unity is known to
