@@ -102,7 +102,14 @@ public static class RestoreCommand
         string orig = AppPaths.OriginalBackup;
         var meta = GameFiles.ReadMeta(orig);
         ui.Title("restore original files", "SL Auto-Tune " + App.Version);
-        if (meta == null || !File.Exists(Path.Combine(orig, "boot.config")))
+        bool haveFiles = meta != null && File.Exists(Path.Combine(orig, "boot.config"));
+        // Game priority (its background task, and Image File Execution Options values it removed) is undone too.
+        var priority = new List<string>();
+        if (Priority.GamePriorityService.Read(checkTask: false).Installed || Priority.GamePriorityService.TaskExists())
+            priority.Add("Game priority: turned off (its scheduled task and its folder in Program Files removed)");
+        if (app.Tool.IfeoRemoved.Count > 0)
+            priority.Add("Image File Execution Options for SCPSL.exe: the values Game priority removed put back");
+        if (!haveFiles && priority.Count == 0)
         {
             ui.Ok("Nothing to restore: the tool has not changed this game yet.");
             return 0;
@@ -111,22 +118,28 @@ public static class RestoreCommand
         // From the menu, say what would change and ask first (a dry run changes nothing).
         if (ui.InMenu)
         {
-            var planned = Restore(app, files, orig, write: false);
-            if (planned.Count == 0)
+            var planned = haveFiles ? Restore(app, files, orig, write: false) : new List<string>();
+            if (planned.Count == 0 && priority.Count == 0)
             {
                 ui.Ok("Nothing to restore: the files already match the original.");
                 return 0;
             }
             ui.Wrapped("  ", "This puts back what SL Auto-Tune changed, as it was before the tool first changed it:", ConsoleUi.Text);
-            foreach (var ch in planned) ui.Line(ConsoleUi.S($"    {ui.G.Bullet} ", ConsoleUi.Dim), ConsoleUi.S(Planned(ch), ConsoleUi.Text));
-            if (!ui.AskYesNo("Restore the original files now?", defaultYes: false, allowBack: true))
+            foreach (var ch in planned.Select(Planned).Concat(priority))
+                ui.Line(ConsoleUi.S($"    {ui.G.Bullet} ", ConsoleUi.Dim), ConsoleUi.S(ch, ConsoleUi.Text));
+            if (!ui.AskYesNo("Restore now?", defaultYes: false, allowBack: true))
                 throw new BackToMenuException();
         }
 
-        var changes = Restore(app, files, orig, write: true);
+        var changes = haveFiles ? Restore(app, files, orig, write: true) : new List<string>();
+        if (priority.Count > 0)
+        {
+            changes.AddRange(Priority.GamePriorityService.Remove());
+            changes.AddRange(Priority.GamePriorityConflicts.RestoreIfeo(app.Tool));
+        }
         if (changes.Count == 0) ui.Ok("Nothing to restore: the files already match the original.");
         foreach (var ch in changes) ui.Ok(ch);
-        ui.Info($"Original backup: {orig}");
+        if (haveFiles) ui.Info($"Original backup: {orig}");
         app.JsonResult = new { restored = changes };
         return 0;
     }

@@ -60,9 +60,65 @@ public static class TuneSummary
     {
         "bench" => "A/B test",
         "apitest" => "graphics API test",
-        "affinity" => "CPU affinity test",
+        "affinity" => s.Priority != null ? "CPU affinity and priority test" : "CPU affinity test",
         _ => $"{s.Mode.ToString().ToLowerInvariant()} tune",
     };
+
+    // ---- CPU clock ------------------------------------------------------------------------------------
+
+    /// <summary>The CPU clock over the session's measured runs, and what it means for the noise.</summary>
+    public sealed record ClockInfo(string Text, Tone Tone, double SpreadPct, double Correlation);
+
+    /// <summary>
+    /// The CPU's clock during the measured runs (null with fewer than 4 readings, and in older sessions): its range, and
+    /// whether the frame rate followed it from run to run, each run against the mean of the runs of the same settings
+    /// (settings measured at least 3 times). A clock that moves with the frame rate is a CPU that boosts less when it is
+    /// hot or at its power limit; a steady clock rules that out as the source of the noise.
+    /// </summary>
+    public static ClockInfo? Clock(TuneState s)
+    {
+        var runs = s.Runs.Where(r => r.Counted && r.Valid && r.Stats is { AvgFps: > 0 } && r.CpuMhz is > 0).ToList();
+        if (runs.Count < 4) return null;
+        double lo = runs.Min(r => r.CpuMhz!.Value), hi = runs.Max(r => r.CpuMhz!.Value);
+        string range = string.Create(Ci, $"{lo / 1000:0.00}-{hi / 1000:0.00} GHz");
+        var fps = new List<double>();
+        var mhz = new List<double>();
+        foreach (var g in runs.GroupBy(r => r.ConfigHash).Where(g => g.Count() >= 3))
+        {
+            double mf = g.Average(r => r.Stats!.AvgFps), mc = g.Average(r => r.CpuMhz!.Value);
+            foreach (var r in g)
+            {
+                fps.Add(r.Stats!.AvgFps / mf - 1);
+                mhz.Add(r.CpuMhz!.Value / mc - 1);
+            }
+        }
+        if (mhz.Count < 6) return new ClockInfo($"the CPU ran at {range} during the measurements", Tone.Info, 0, 0);
+        double spread = Math.Sqrt(mhz.Sum(x => x * x) / mhz.Count) * 100;
+        double corr = Correlation(fps, mhz);
+        if (spread >= 1.0 && corr >= 0.6)
+            return new ClockInfo(string.Create(Ci, $"the CPU clock varied by about {spread:0.0}% between runs of the same settings ({range}), and the ") +
+                                 "frame rate followed it: the CPU boosts less when it is hot or at its power limit, which is much of this PC's run-to-run " +
+                                 "noise; better cooling (or a fixed clock) makes runs steadier", Tone.Neutral, spread, corr);
+        if (spread < 0.5)
+            return new ClockInfo($"the CPU clock stayed steady ({range}), so the run-to-run noise does not come from it", Tone.Info, spread, corr);
+        return new ClockInfo(string.Create(Ci, $"the CPU ran at {range}, about {spread:0.0}% apart between runs of the same settings"), Tone.Info, spread, corr);
+    }
+
+    /// <summary>Pearson correlation of two equally long lists (0 when either does not vary).</summary>
+    public static double Correlation(IReadOnlyList<double> a, IReadOnlyList<double> b)
+    {
+        int n = Math.Min(a.Count, b.Count);
+        if (n < 2) return 0;
+        double ma = a.Take(n).Average(), mb = b.Take(n).Average();
+        double sab = 0, saa = 0, sbb = 0;
+        for (int i = 0; i < n; i++)
+        {
+            sab += (a[i] - ma) * (b[i] - mb);
+            saa += (a[i] - ma) * (a[i] - ma);
+            sbb += (b[i] - mb) * (b[i] - mb);
+        }
+        return saa <= 0 || sbb <= 0 ? 0 : sab / Math.Sqrt(saa * sbb);
+    }
 
     // ---- measurement noise ----------------------------------------------------------------------------
 
@@ -264,7 +320,41 @@ public static class TuneSummary
                 beats ? Tone.Good : Tone.Neutral, string.Join("; ", parts)));
         }
         if (s.Affinity is { } affinity) rows.Add(AffinityRow(s, affinity));
+        if (s.Priority is { } priority) rows.Add(PriorityRow(s, priority));
         return rows;
+    }
+
+    /// <summary>The high priority check: the result at normal vs at high priority (informational).</summary>
+    private static StepRow PriorityRow(TuneState s, AffinityResult p)
+    {
+        var nums = new List<string>();
+        if (p.ScreenAvgPct is double sa) nums.Add($"quick check {Pct(sa)} avg, {Pct(p.ScreenLow1Pct ?? 0)} 1% lows");
+        if (p.ConfirmAvgPct is double ca)
+            nums.Add($"full comparison {Pct(ca)} avg, {Pct(p.ConfirmLow1Pct ?? 0)} 1% lows" + (p.ConfirmLow01Pct is double l01 ? $", {Pct(l01)} 0.1% lows" : ""));
+        var (result, tone) = p.Outcome switch
+        {
+            AffinityOutcome.Faster => ("faster at high priority (Game priority)", Tone.Good),
+            AffinityOutcome.NotConfirmed => ("normal (not confirmed)", Tone.Neutral),
+            AffinityOutcome.NoGain => ("normal (no gain)", Tone.Neutral),
+            AffinityOutcome.Slower => ("normal (slower at high)", Tone.Neutral),
+            AffinityOutcome.Failed => ("normal (could not be measured at high)", Tone.Bad),
+            AffinityOutcome.NotMeasured => ("not measured", Tone.Neutral),
+            AffinityOutcome.Skipped => ("not tested", Tone.Info),
+            _ => ("not run", Tone.Info),
+        };
+        var (full, cand) = AffinityComparison(s, "priority", p.ConfigHash);
+        string reason = full != null && cand is { FailReason: null } ? ConfigText.Reason(full, cand) : "";
+        string details = p.Outcome switch
+        {
+            AffinityOutcome.Faster => string.Join("; ", nums) + ". Game priority (menu 7) sets it when you play",
+            AffinityOutcome.Failed or AffinityOutcome.NotMeasured or AffinityOutcome.Skipped or AffinityOutcome.Pending => p.Note,
+            _ when nums.Count == 0 => p.Note,
+            _ => (reason.Length > 0 ? reason + ": " : "") + string.Join("; ", nums),
+        };
+        if (p.Outcome != AffinityOutcome.Faster && cand != null && SmootherHint(cand))
+            details += $". The 1% and 0.1% lows were better in every round ({Pct(cand.Decision.MeanLow01Pct)} 0.1% lows): fewer stutters, " +
+                       "perhaps; the CPU affinity and priority test (menu 4) measures it with more rounds";
+        return new StepRow("High priority", "normal vs high priority", result, tone, details);
     }
 
     /// <summary>"Northwood's stock config" or "the rule-based config": what the final check kept instead of the tuned config.</summary>
@@ -301,7 +391,7 @@ public static class TuneSummary
         };
         if (a.Outcome != AffinityOutcome.Faster && cand != null && SmootherHint(cand))
             details += $". The 1% and 0.1% lows were better in every round ({Pct(cand.Decision.MeanLow01Pct)} 0.1% lows): fewer stutters, " +
-                       "perhaps; the CPU affinity test (menu 4) measures it with more rounds";
+                       "perhaps; the CPU affinity and priority test (menu 4) measures it with more rounds";
         return new StepRow("CPU affinity", tried, result, tone, details);
     }
 
@@ -382,6 +472,32 @@ public static class TuneSummary
         return rows;
     }
 
+    /// <summary>The high priority comparison of a CPU affinity and priority test (null when it did not run).</summary>
+    public static ComparisonRecord? PriorityTestComparison(TuneState s) => s.Comparisons.LastOrDefault(c => c.Phase == "priority-test");
+
+    /// <summary>The test's high priority comparison as a row like the sets' (null when the test did not measure it).</summary>
+    public static AffinityTestRow? PriorityTest(TuneState s)
+    {
+        if (s.Priority is not { } p || KindOf(s) != "affinity") return null;
+        var rec = PriorityTestComparison(s);
+        var c = rec?.Candidates.FirstOrDefault(x => x.Config.Hash == p.ConfigHash);
+        var (verdict, tone) = p.Outcome switch
+        {
+            AffinityOutcome.Faster => ("FASTER", Tone.Good),
+            AffinityOutcome.Slower => ("SLOWER", Tone.Bad),
+            AffinityOutcome.NoGain or AffinityOutcome.NotConfirmed => ("NO CLEAR DIFFERENCE", Tone.Neutral),
+            AffinityOutcome.Failed => ("FAILED", Tone.Bad),
+            AffinityOutcome.NotMeasured => ("NOT MEASURED", Tone.Neutral),
+            _ => ("NOT RUN", Tone.Info),
+        };
+        bool measured = rec != null && c is { FailReason: null };
+        string reason = measured && p.Outcome is AffinityOutcome.Faster or AffinityOutcome.Slower or AffinityOutcome.NoGain
+            ? ConfigText.Reason(rec!, c!) : p.Note;
+        bool smoother = p.Outcome == AffinityOutcome.NoGain && measured && SmootherHint(c!);
+        var (avg, low1, hitches) = rec == null ? (null, null, null) : Fps(s, new[] { rec }, p.ConfigHash);
+        return new AffinityTestRow(p, verdict, tone, reason, smoother, avg, low1, hitches);
+    }
+
     /// <summary>The frame rates on every CPU in the CPU affinity test, or null before it finished.</summary>
     public static AffinityBaseline? AffinityTestBaseline(TuneState s)
     {
@@ -395,8 +511,10 @@ public static class TuneSummary
     /// <summary>A set's name in a few words, for a table: "V-Cache CCD", "P-cores", "all but 1st core", "1 thread per core".</summary>
     public static string ShortTitle(AffinityResult a) => a.Kind switch
     {
-        CpuAffinity.KindCcd => a.Title.Contains("V-Cache", StringComparison.Ordinal) ? "V-Cache CCD" : "first CCD",
-        CpuAffinity.KindPCores => "P-cores",
+        GamePriority.KindPriority => "high priority",
+        CpuAffinity.KindCcd => a.Title.Contains("V-Cache", StringComparison.Ordinal) ? "V-Cache CCD"
+            : a.Title.Contains("larger L3", StringComparison.Ordinal) ? "larger-L3 cores" : "first CCD",
+        CpuAffinity.KindPCores => a.Title.Contains("full-size", StringComparison.Ordinal) ? "full-size cores" : "P-cores",
         CpuAffinity.KindReserve => "all but 1st core",
         CpuAffinity.KindReserveTwo => "all but 2 cores",
         CpuAffinity.KindOnePerCore => "1 thread per core",
@@ -406,10 +524,33 @@ public static class TuneSummary
     /// <summary>"every core but the first (CPUs 2-15)", or "CPUs 2-15" for a set someone named.</summary>
     public static string SetWords(AffinityResult a) => a.Kind == CpuAffinity.KindCustom ? a.Title : $"{a.Title} (CPUs {a.Cpus})";
 
-    /// <summary>The test's result in one sentence (null when no set was measured).</summary>
+    /// <summary>The test's result in one sentence (null when nothing was measured).</summary>
     private static (string, Tone)? AffinityHeadline(TuneState s)
     {
         if (s.Aborted && !s.Finished) return null;   // stopped: the headline says so, the rows show what was measured
+        var cpus = CpuSetsHeadline(s);
+        var prio = PriorityTest(s);
+        if (prio == null || prio.Result.Outcome is AffinityOutcome.Pending or AffinityOutcome.Skipped) return cpus;
+        var p = prio.Result;
+        if (p.Outcome == AffinityOutcome.Faster)
+        {
+            string fast = $"{Pct(p.ConfirmAvgPct ?? 0)} average FPS, {Pct(p.ConfirmLow1Pct ?? 0)} 1% lows";
+            if (cpus is { Item2: Tone.Good } good) return (good.Item1 + $"; at high priority {fast}", Tone.Good);
+            return ($"the game is faster at high priority: {fast}; no set of CPUs was clearly faster", Tone.Good);
+        }
+        string prioText = p.Outcome switch
+        {
+            AffinityOutcome.Slower => "slower at high priority",
+            AffinityOutcome.NoGain or AffinityOutcome.NotConfirmed => "no clear difference at high priority",
+            _ => "high priority not measured",
+        };
+        if (cpus == null) return (p.Outcome is AffinityOutcome.Failed or AffinityOutcome.NotMeasured ? p.Note : "the game is " + prioText, Tone.Neutral);
+        return (cpus.Value.Item1 + "; " + prioText, cpus.Value.Item2);
+    }
+
+    /// <summary>The CPU sets' result in one sentence (null when no set was measured).</summary>
+    private static (string, Tone)? CpuSetsHeadline(TuneState s)
+    {
         var rows = AffinityTest(s);
         if (rows.FirstOrDefault(r => r.Result.Best) is { } best)
             return ($"the game is faster kept on {SetWords(best.Result)}: {Pct(best.Result.ConfirmAvgPct ?? 0)} average FPS, " +

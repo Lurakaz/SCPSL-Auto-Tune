@@ -9,7 +9,8 @@ namespace SLAutoTune.Core.Config;
 /// "current,nobatch", "dx11 w2 m3 late flip", any "key=value" or "-key", or a path to a boot.config-style
 /// file (optionally "path@vulkan"). Values that are not given come from the rule-based prior for that API
 /// ("current": from the game's boot.config as it is). "cpus=2-11" (ranges joined with '+', "cpus=0-7+16-23") or
-/// "aff=FFC" (a hexadecimal mask, as start /affinity takes it) keeps the game on those CPUs.
+/// "aff=FFC" (a hexadecimal mask, as start /affinity takes it) keeps the game on those CPUs; "prio=high" runs it at
+/// high priority (<see cref="GamePriority"/>).
 /// </summary>
 public static class ConfigSpec
 {
@@ -42,10 +43,12 @@ public static class ConfigSpec
         if (stock && current) throw new FormatException("'stock' and 'current' cannot be combined");
         GraphicsApi api = defaultApi;
         ulong affinity = 0;
+        bool high = false;
         foreach (var t in tokens.ToList())
         {
             if (GraphicsApiExtensions.TryParse(t, out var a)) { api = a; tokens.Remove(t); }
             else if (AffinityToken(t, profile.Cpu) is ulong mask) { affinity = mask; tokens.Remove(t); }
+            else if (PriorityToken(t) is bool h) { high = h; tokens.Remove(t); }
         }
 
         TuneConfig cfg;
@@ -59,8 +62,22 @@ public static class ConfigSpec
 
         var settings = new List<KeySetting>();
         foreach (var t in tokens) settings.AddRange(Token(t, spec));
-        cfg = cfg.WithSettings(settings) with { AffinityMask = affinity };
+        cfg = cfg.WithSettings(settings) with { AffinityMask = affinity, HighPriority = high };
         return Validate(cfg, spec);
+    }
+
+    /// <summary>True for "prio=high" ("priority=high", "high-priority"), false for "prio=normal", null for any other token.</summary>
+    private static bool? PriorityToken(string t)
+    {
+        if (t is "high-priority" or "highpriority") return true;
+        if (t is "normal-priority") return false;
+        if (!t.StartsWith("prio=", StringComparison.Ordinal) && !t.StartsWith("priority=", StringComparison.Ordinal)) return null;
+        return t[(t.IndexOf('=') + 1)..] switch
+        {
+            "high" => true,
+            "normal" => false,
+            _ => throw new FormatException($"'{t}': the game's priority is prio=high or prio=normal"),
+        };
     }
 
     /// <summary>The mask of a "cpus=2-11" or "aff=FFC" token, or null for any other token.</summary>

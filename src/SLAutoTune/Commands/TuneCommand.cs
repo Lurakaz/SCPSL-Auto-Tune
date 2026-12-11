@@ -6,6 +6,7 @@ using SLAutoTune.Core.Stats;
 using SLAutoTune.Core.Util;
 using SLAutoTune.Detection;
 using SLAutoTune.Game;
+using SLAutoTune.Priority;
 using SLAutoTune.UI;
 using static SLAutoTune.UI.ConsoleUi;
 
@@ -103,6 +104,7 @@ public static class TuneCommand
             return 1;
         }
         var affinityCheck = a.Has("no-affinity-check") ? AffinityCheck.Off : a.Has("affinity-check") ? AffinityCheck.On : AffinityCheck.Auto;
+        bool priorityCheck = !a.Has("no-priority-check");
         var extras = ExtrasSelection.Default;
 
         // Detected before the resume question: a tune measured with another game build or GPU driver is not resumed.
@@ -207,7 +209,8 @@ public static class TuneCommand
         string pipelineKey = ExtraKeys.PipelineKey(k => baseValues.GetValueOrDefault(k));
         bool warm = BenchSession.ShaderCacheWarm(app, profile, game, pipelineKey);
         bool vulkanInvolved = apiChoice == ApiChoice.Vulkan || (apiChoice == ApiChoice.Auto && mode == TuneMode.Full);
-        ShowPlan(ui, mode, apiChoice, chosenHow, currentApi, measured, warm && vulkanInvolved, vulkanInvolved && !a.Has("skip-shader-warmup"), profile, keys, affinityCheck);
+        ShowPlan(ui, mode, apiChoice, chosenHow, currentApi, measured, warm && vulkanInvolved, vulkanInvolved && !a.Has("skip-shader-warmup"), profile, keys,
+            affinityCheck, priorityCheck);
         BenchSession.WarnAboutHooks(ui);
         ui.ConfirmStart($"{(resumed ? "resume" : "start")} the {mode.ToString().ToLowerInvariant()} tune");
 
@@ -251,6 +254,7 @@ public static class TuneCommand
             Extras = extras,
             BaseExtraValues = baseValues,
             AffinityCheck = affinityCheck,
+            PriorityCheck = priorityCheck,
         };
 
         var session = new BenchSession { App = app, Game = game, Profile = profile, SessionDir = sessionDir };
@@ -281,29 +285,37 @@ public static class TuneCommand
             }, afterRestore: () =>
             {
                 app.Tool.RecordApiMeasurement(state, "full tune");
+                app.Tool.RecordLaunchMeasurements(state, TuneSummary.Title(state));
                 if (result == null) return Task.CompletedTask;
+                ApplyResult(result);
+                // Offered after every finished tune, applied or not: it does not depend on boot.config.
+                GamePriorityOffer.AfterTuning(app, game, state);
+                return Task.CompletedTask;
+            }, ct);
+
+            void ApplyResult(TuneResult r)
+            {
                 if (a.Has("no-apply"))
                 {
                     ui.Info($"  --no-apply: nothing applied. Apply later with: slauto-tune apply --from \"{sessionDir}\"");
-                    return Task.CompletedTask;
+                    return;
                 }
-                if (result.Final.Api == GraphicsApi.DX12 && currentApi != GraphicsApi.DX12)
+                if (r.Final.Api == GraphicsApi.DX12 && currentApi != GraphicsApi.DX12)
                 {
                     ui.Warn(ConfigText.Dx12Caveat);
                     if (!ui.AskYesNo("Apply the DirectX 12 result anyway?", defaultYes: true))
                     {
                         ui.Info($"  Not applied. Apply later with: slauto-tune apply --from \"{sessionDir}\"");
-                        return Task.CompletedTask;
+                        return;
                     }
                 }
-                ui.Section("Applying the result", ConfigText.Describe(result.Final));
-                var applied = ApplyService.Apply(game, result.Final, ui, keys, removeHarmful, app.Tool);
+                ui.Section("Applying the result", ConfigText.Describe(r.Final));
+                var applied = ApplyService.Apply(game, r.Final, ui, keys, removeHarmful, app.Tool);
                 state.Applied = true;
                 state.AppliedChanges = applied.Changes;
                 OfferGameSettings(app, game, state);
                 store.Save(state);
-                return Task.CompletedTask;
-            }, ct);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -417,7 +429,7 @@ public static class TuneCommand
 
     /// <summary>What the tune is about to do, how long it takes, and what happens to the game files.</summary>
     private static void ShowPlan(ConsoleUi ui, TuneMode mode, ApiChoice api, string chosenHow, GraphicsApi? current, ApiMeasurement? measured,
-        bool cacheWarm, bool shaderWarmup, SystemProfile profile, IReadOnlySet<string> keys, AffinityCheck affinityCheck)
+        bool cacheWarm, bool shaderWarmup, SystemProfile profile, IReadOnlySet<string> keys, AffinityCheck affinityCheck, bool priorityCheck)
     {
         bool full = mode == TuneMode.Full;
         bool compare = full && api == ApiChoice.Auto;
@@ -458,8 +470,12 @@ public static class TuneCommand
             : CpuAffinity.Plan(profile.Cpu, closer: affinityCheck == AffinityCheck.On, out _);
         if (affinity != null)
             steps.Add($"then, for information, CPU affinity: the result on every CPU vs the game kept on {affinity.Title} ({CpuAffinity.Words(affinity.Mask)})");
+        if (priorityCheck)
+            steps.Add($"{(affinity != null ? "and" : "then, for information,")} high priority: the result at normal vs at high priority ({GamePriority.Words})");
         string time = full ? "about 2.5-3.5 hours" : final == GraphicsApi.DX11 ? "about 75-105 minutes" : "about 70-85 minutes";
-        if (affinity != null && !full) time += ", plus about 5-20 minutes for the CPU affinity check";
+        string checks = affinity != null && priorityCheck ? "the CPU affinity and high priority checks"
+            : affinity != null ? "the CPU affinity check" : priorityCheck ? "the high priority check" : "";
+        if (checks.Length > 0 && !full) time += $", plus about {(affinity != null && priorityCheck ? "10-40" : "5-20")} minutes for {checks}";
         var rows = new List<Span[]>
         {
             new[] { S("API       ", Dim), S(apiRow, Strong) },

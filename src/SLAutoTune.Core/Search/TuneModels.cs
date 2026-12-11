@@ -68,6 +68,8 @@ public sealed record TuneOptions
     public double ScreenLow1Pct { get; init; } = 3.0;
     /// <summary>The CPU affinity check after the final check (informational: it never changes the result).</summary>
     public AffinityCheck AffinityCheck { get; init; } = AffinityCheck.Auto;
+    /// <summary>The high priority check after the CPU affinity check (informational; off with --no-priority-check).</summary>
+    public bool PriorityCheck { get; init; } = true;
 }
 
 /// <summary>What the tuner asks the executor to do for one run.</summary>
@@ -160,6 +162,22 @@ public sealed class RunOutcome
     public string? CpuLimit { get; set; }
     /// <summary>Why no crash record was found for a crash, when that is known ("Windows Error Reporting is turned off ...").</summary>
     public string? CrashNote { get; set; }
+    /// <summary>
+    /// What another program (such as Process Lasso, or Windows' Image File Execution Options) had changed of the game's
+    /// priorities in a run at normal priority ("CPU priority High"); null when the game ran at Windows' defaults, or the
+    /// run set high priority itself (<see cref="TuneConfig.HighPriority"/>).
+    /// </summary>
+    public string? PriorityOther { get; set; }
+    /// <summary>
+    /// In a run at high priority: the parts of it Windows did not keep or refused ("GPU priority Normal"); the run then
+    /// measured the rest of high priority. Null when everything was set, and for runs at normal priority.
+    /// </summary>
+    public string? PriorityPartial { get; set; }
+    /// <summary>
+    /// The CPU's average effective clock during the measurement, in MHz (all cores; Windows' "% Processor Performance"
+    /// times the base clock, what Task Manager shows as Speed). Null when Windows did not report it.
+    /// </summary>
+    public double? CpuMhz { get; set; }
 }
 
 public sealed class RunRecord
@@ -206,6 +224,12 @@ public sealed class RunRecord
     public string? CpuLimit { get; set; }
     /// <summary>See <see cref="RunOutcome.CrashNote"/>.</summary>
     public string? CrashNote { get; set; }
+    /// <summary>See <see cref="RunOutcome.PriorityOther"/> (null in older sessions).</summary>
+    public string? PriorityOther { get; set; }
+    /// <summary>See <see cref="RunOutcome.PriorityPartial"/> (null in older sessions).</summary>
+    public string? PriorityPartial { get; set; }
+    /// <summary>See <see cref="RunOutcome.CpuMhz"/> (null in older sessions).</summary>
+    public double? CpuMhz { get; set; }
 }
 
 public sealed class CandidateResult
@@ -321,6 +345,13 @@ public sealed class TuneState
 
     /// <summary>The CPU affinity test (sessions of kind "affinity"): every CPU set it measured, in order.</summary>
     public List<AffinityResult> AffinityResults { get; set; } = new();
+
+    /// <summary>
+    /// The high priority check after the CPU affinity check in a tune, or the high priority comparison of the CPU affinity
+    /// and priority test: the config at Windows' default priorities vs at high priority (<see cref="Config.GamePriority"/>).
+    /// Kind "priority"; null when not measured, and in older sessions.
+    /// </summary>
+    public AffinityResult? Priority { get; set; }
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<AffinityOutcome>))]
@@ -349,13 +380,15 @@ public enum AffinityOutcome
 /// <summary>
 /// What the CPU affinity check (or one set of the CPU affinity test) found: the config on every CPU (Windows' own
 /// scheduling) vs the game kept on <see cref="Cpus"/>. Informational: boot.config cannot set it, so it never changes
-/// the result; when it is faster, <see cref="LaunchOption"/> does it.
+/// the result; when it is faster, <see cref="LaunchOption"/> (or Game priority) does it. The high priority check
+/// (<see cref="TuneState.Priority"/>, kind "priority") uses the same record: the config at normal priority vs at high
+/// priority, with no CPUs and no launch option.
 /// </summary>
 public sealed class AffinityResult
 {
     /// <summary>
-    /// "ccd", "p-cores", "reserve", "reserve-2", "one-per-core" or "custom" (see <see cref="Config.CpuAffinity"/>);
-    /// empty when skipped.
+    /// "ccd", "p-cores", "reserve", "reserve-2", "one-per-core" or "custom" (see <see cref="Config.CpuAffinity"/>),
+    /// or "priority" for the high priority check; empty when skipped.
     /// </summary>
     public string Kind { get; set; } = "";
     /// <summary>"the 3D V-Cache CCD but its first core", "the P-cores but the first", "every core but the first".</summary>

@@ -176,6 +176,8 @@ public sealed class BenchSession
 
         files.EnsureOriginalBackup();
         var guard = RestoreGuard.Begin(files, SessionDir, reason, serverDir);
+        // Game priority's background task leaves the games of this session alone: each run sets the priority it measures.
+        using var priorityPause = Priority.GamePriorityService.PauseForBenchmark();
         BenchContext? ctx = null;
         int rc;
         try

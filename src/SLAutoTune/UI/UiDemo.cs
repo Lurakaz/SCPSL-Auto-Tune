@@ -6,9 +6,10 @@ using SLAutoTune.Core.Search;
 namespace SLAutoTune.UI;
 
 /// <summary>
-/// ui-demo [apitest|bench|affinity|record] [--full] [--api X] [--measure ms] (not listed in help): plays a simulated
-/// tune, API test, A/B test, CPU affinity test or match recording with made-up numbers so the console UI can be
-/// previewed without the game. It launches nothing and touches no files.
+/// ui-demo [apitest|bench|affinity|record|priority] [--full] [--api X] [--measure ms] (not listed in help): plays a
+/// simulated tune, API test, A/B test, CPU affinity and priority test or match recording, or shows Game priority's
+/// card, with made-up numbers so the console UI can be previewed without the game. It launches nothing and touches no
+/// files.
 /// </summary>
 public static class UiDemo
 {
@@ -26,6 +27,8 @@ public static class UiDemo
             return await RecordDemoAsync(app, delayMs, ct);
         if (what == "affinity")
             return await AffinityDemoAsync(app, delayMs, ct);
+        if (what == "priority")
+            return PriorityDemo(app);
         ui.Title($"{(full ? "full" : "quick")} tune {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
         var state = new TuneState { SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, ToolVersion = App.Version };
@@ -138,9 +141,48 @@ public static class UiDemo
         var state = new TuneState { Kind = "affinity", SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, Rounds = 3, ToolVersion = App.Version, Prior = config };
         var tuner = new Tuner(new TuneOptions { Rounds = 3, AssumeYes = true }, state, new DemoExecutor(delayMs), ui, new NullStore());
         ui.Phase("CPU affinity test", $"every CPU vs {string.Join("; ", sets.Select(o => o.Label))}");
-        await tuner.AffinityTestAsync(config, sets, ct);
+        await tuner.AffinityTestAsync(config, sets, ct, runsAfter: 6);
+        ui.Phase("High priority test", $"on every CPU: Windows' default priorities vs high priority ({GamePriority.Words})");
+        await tuner.PriorityTestAsync(config, ct);
         state.Finished = true;
         ResultView.AffinityTest(ui, state, Path.Combine(Path.GetTempPath(), "ui-demo"));
+        return 0;
+    }
+
+    /// <summary>Game priority's card ("ui-demo priority") as it looks when it is on, with made-up history and conflicts.</summary>
+    private static int PriorityDemo(App app)
+    {
+        var ui = app.Ui;
+        ui.Title($"Game priority {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+        ui.Warn("Demo: nothing is installed or changed; the state is made up.");
+        string exe = @"C:\Program Files (x86)\Steam\steamapps\common\SCP Secret Laboratory\SCPSL.exe";
+        var settings = new GamePrioritySettings { GameExe = exe, HighPriority = true, Cpus = "FFFC" };
+        var started = DateTime.UtcNow.AddMinutes(-42);
+        var status = new GamePriorityAgentStatus
+        {
+            AgentVersion = App.Version,
+            Settings = settings.Words,
+            LastGame = new GamePriorityAgentStatus.GameStart
+            {
+                Pid = 12345, StartedUtc = started, StartedBy = "steam.exe", SetAfterSec = 0.6,
+                Set = { "CPU priority High", "I/O priority High", "priority boost on", "CPUs 2-15", "GPU priority High (4 s after the game started)" },
+                Changes = { "CPU priority Normal 31 s after the game started (another program, or the game itself, changed it): set again" },
+                CheckedUtc = DateTime.UtcNow.AddMinutes(-2),
+            },
+        };
+        var state = new Priority.GamePriorityService.State(true, true, settings, true, status, null);
+        var measured = new PriorityMeasurement { MeasuredUtc = DateTime.UtcNow.AddDays(-1), Source = "quick tune", Outcome = AffinityOutcome.NoGain, AvgPct = 0.4, Low1Pct = 1.2, Rounds = 2 };
+        var cpus = new CpuMeasurement { MeasuredUtc = DateTime.UtcNow.AddDays(-1), Source = "CPU affinity and priority test", Faster = true, Title = "every core but the first", Cpus = "2-15", Mask = "FFFC" };
+        Commands.PriorityCommand.StatusCard(ui, state, exe, measured, cpus);
+        Commands.PriorityCommand.Conflicts(ui, new List<Priority.GamePriorityConflicts.Conflict>
+        {
+            new(Priority.GamePriorityConflicts.Kind.ProcessLasso, "Process Lasso (running now)",
+                "rules for SCPSL.exe: CPU priority normal; CPU affinity 0,0-15. Process Lasso sets them when the game starts, and both programs would set the game's priority",
+                "set Game priority's settings again each time Process Lasso changes them back (better: remove the SCPSL.exe rules in Process Lasso)"),
+            new(Priority.GamePriorityConflicts.Kind.LaunchOptionCpus, "your Steam launch options",
+                "start the game on CPUs 0-15 (start /affinity FFFF), and Game priority would keep it on CPUs 2-15",
+                "move the game to CPUs 2-15 a second after it starts (better: remove '/affinity FFFF' from the launch option)"),
+        });
         return 0;
     }
 
@@ -196,6 +238,8 @@ public static class UiDemo
             if (c.AffinityMask == 0xFFF0) avg *= 1.035;
             if (c.AffinityMask == 0xFFFC) low *= 1.05;
             if (c.AffinityMask == 0x5554) { avg *= 0.95; low *= 0.97; }
+            // High priority: within the noise.
+            if (c.HighPriority) { avg *= 1.004; low *= 1.01; }
             return (avg, low);
         }
 
@@ -216,6 +260,7 @@ public static class UiDemo
                 Stats = new FrameStats { Frames = (int)(a * 60), AvgFps = a * (1 + common), Low1Fps = l * (1 + 0.5 * common + N(0.015)), Low01Fps = l * 0.7 * (1 + N(0.03)) },
                 MainThreadCpuPct = 98,
                 GpuBusyPct = 45,
+                CpuMhz = 5050 * (1 + N(0.002)),
             };
         }
 

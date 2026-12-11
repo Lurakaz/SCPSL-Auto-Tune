@@ -228,7 +228,7 @@ public static class BuildNameCommand
         ui.Note("It shows the next time SCP:SL starts. Nothing else in boot.config changed; the tune results don't depend on it.");
         ui.Note("SCP:SL's own code only displays this value. Unity also puts it in crash reports. The anti-cheat can't be inspected: if anything odd happens online, restore the GUID.");
         ui.Note($"Backup of the previous file: {backup}");
-        ui.Note("Undo: Build name (menu 11), Restore the build GUID; or 'slauto-tune restore'; or Steam's Verify integrity of game files.");
+        ui.Note("Undo: Build name (menu 12), Restore the build GUID; or 'slauto-tune restore'; or Steam's Verify integrity of game files.");
         app.JsonResult = new { buildGuid = value, replaced = original, backup };
         return 0;
     }

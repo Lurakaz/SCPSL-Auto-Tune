@@ -81,6 +81,101 @@ public sealed unsafe class GpuBusySampler : IDisposable
     }
 }
 
+/// <summary>
+/// The CPU's average effective clock over a window while it worked: for each logical processor, Windows' "% Processor
+/// Performance" (the share of the base clock it ran at while busy, from the CPU's own counters), weighted by its busy
+/// time ("% Processor Time"), times "Processor Frequency" (the base clock). The weighting keeps idle cores, which report
+/// low clocks, from making the figure follow the load (as Task Manager's Speed does): a clock that falls from run to run
+/// of the same settings is then a CPU that boosts less, when it is hot or at its power limit.
+/// </summary>
+public sealed unsafe class CpuClockSampler : IDisposable
+{
+    private IntPtr _query;
+    private IntPtr _performance;
+    private IntPtr _busy;
+    private IntPtr _frequency;
+
+    public CpuClockSampler()
+    {
+        try
+        {
+            if (Native.PdhOpenQueryW(null, IntPtr.Zero, out _query) != 0) { _query = IntPtr.Zero; return; }
+            if (Native.PdhAddEnglishCounterW(_query, @"\Processor Information(*)\% Processor Performance", IntPtr.Zero, out _performance) != 0 ||
+                Native.PdhAddEnglishCounterW(_query, @"\Processor Information(*)\% Processor Time", IntPtr.Zero, out _busy) != 0 ||
+                Native.PdhAddEnglishCounterW(_query, @"\Processor Information(_Total)\Processor Frequency", IntPtr.Zero, out _frequency) != 0)
+            {
+                Native.PdhCloseQuery(_query);
+                _query = IntPtr.Zero;
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            _query = IntPtr.Zero;
+        }
+    }
+
+    public void Begin()
+    {
+        if (_query != IntPtr.Zero) Native.PdhCollectQueryData(_query);
+    }
+
+    /// <summary>The average effective clock in MHz since <see cref="Begin"/>, or null when Windows does not report it.</summary>
+    public double? End()
+    {
+        if (_query == IntPtr.Zero || Native.PdhCollectQueryData(_query) != 0) return null;
+        try
+        {
+            if (Native.PdhGetFormattedCounterValue(_frequency, Native.PDH_FMT_DOUBLE, out _, out var freq) != 0 || freq.CStatus > 1) return null;
+            var perf = Values(_performance);
+            var busy = Values(_busy);
+            if (perf == null || busy == null) return null;
+            if (CpuClock.BusyWeighted(perf, busy) is not double pct) return null;
+            double mhz = freq.DoubleValue * pct / 100.0;
+            return mhz is > 100 and < 20000 ? mhz : null;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A wildcard counter's values by instance ("0,3", "0,_Total", "_Total"), or null.</summary>
+    private static Dictionary<string, double>? Values(IntPtr counter)
+    {
+        uint size = 0, count = 0;
+        const uint format = Native.PDH_FMT_DOUBLE | Native.PDH_FMT_NOCAP100;
+        if (Native.PdhGetFormattedCounterArrayW(counter, format, ref size, ref count, null) != Native.PDH_MORE_DATA || size == 0) return null;
+        byte* buf = (byte*)NativeMemory.Alloc(size);
+        try
+        {
+            if (Native.PdhGetFormattedCounterArrayW(counter, format, ref size, ref count, buf) != 0) return null;
+            var d = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            // PDH_FMT_COUNTERVALUE_ITEM_W: { LPWSTR szName; { DWORD CStatus; (pad); double doubleValue } } = 24 bytes
+            for (uint i = 0; i < count; i++)
+            {
+                byte* item = buf + i * 24;
+                string name = Marshal.PtrToStringUni(*(IntPtr*)item) ?? "";
+                if (*(uint*)(item + 8) > 1) continue;
+                d[name] = *(double*)(item + 16);
+            }
+            return d;
+        }
+        finally
+        {
+            NativeMemory.Free(buf);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_query != IntPtr.Zero)
+        {
+            Native.PdhCloseQuery(_query);
+            _query = IntPtr.Zero;
+        }
+    }
+}
+
 /// <summary>Per-thread CPU time of the game between two snapshots.</summary>
 public sealed class ThreadCpuSampler
 {

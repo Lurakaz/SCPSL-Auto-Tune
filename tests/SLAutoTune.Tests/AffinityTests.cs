@@ -352,7 +352,7 @@ public static class AffinityTests
             Run(Opts(TuneMode.Quick), four, e2);
             T.True(four.Affinity is { Outcome: AffinityOutcome.Skipped } && four.Affinity.Note.Contains("6 cores", StringComparison.Ordinal) && AffinityLaunches(e2) == 0,
                 "quick tune, 4 cores: skipped, nothing launched on other CPUs");
-            T.True(TuneSummary.Steps(four).Last() is { Step: "CPU affinity", Result: "not tested" }, "the report says so");
+            T.True(TuneSummary.Steps(four).Single(r => r.Step == "CPU affinity") is { Result: "not tested" }, "the report says so");
 
             var forced = NewState(Prof(I12100()));
             var e3 = new SimExecutor(WithAffinity(1.04), SimulationTests.Gauss1, 3702);
@@ -384,7 +384,7 @@ public static class AffinityTests
             var r1 = Run(Opts(TuneMode.Quick), rejected, e1);
             T.True(rejected.Finished && r1.Final.AffinityMask == 0, "finished");
             T.True(rejected.Affinity is { Outcome: AffinityOutcome.Failed } a && a.Note.Contains("simulated", StringComparison.Ordinal), "failed, with the reason");
-            T.True(TuneSummary.Steps(rejected).Last() is { Step: "CPU affinity", Tone: Tone.Bad }, "the report shows it");
+            T.True(TuneSummary.Steps(rejected).Single(r => r.Step == "CPU affinity") is { Tone: Tone.Bad }, "the report shows it");
 
             // The game stops starting right after the run on the chosen CPUs: the baseline runs fail until the check gives up.
             bool seen = false;
@@ -440,12 +440,14 @@ public static class AffinityTests
             var state = NewState(Prof(I13900K()));
             Run(Opts(TuneMode.Quick), state, new SimExecutor(WithAffinity(1.04), SimulationTests.Gauss1, 4100));
             T.Eq(AffinityOutcome.Faster, state.Affinity!.Outcome, "faster");
-            var row = TuneSummary.Steps(state).Last();
-            T.True(row.Step == "CPU affinity" && row.Tone == Tone.Good && row.Tried == "the P-cores but the first (CPUs 2-15)" && row.Details.Contains("/affinity FFFC", StringComparison.Ordinal),
+            var row = TuneSummary.Steps(state).Single(r => r.Step == "CPU affinity");
+            T.True(row.Tone == Tone.Good && row.Tried == "the P-cores but the first (CPUs 2-15)" && row.Details.Contains("/affinity FFFC", StringComparison.Ordinal),
                 $"step row: {row.Result} / {row.Details}");
             string text = ReportBuilder.Text(state);
+            string flatText = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
             T.True(text.Contains("CPU affinity", StringComparison.Ordinal) && text.Split('\n').Any(l => l.Trim() == @"C:\Windows\System32\cmd.exe /c start """" /affinity FFFC %command%") &&
-                   text.Contains("Launch Options", StringComparison.Ordinal), "text report: the launch option and where it goes");
+                   flatText.Contains("Launch Options", StringComparison.Ordinal) && flatText.Contains("Game priority (menu 7) keeps the game on these CPUs", StringComparison.Ordinal),
+                "text report: the launch option and where it goes, and Game priority");
             T.True(text.Contains("CPU affinity (quick check)", StringComparison.Ordinal), "text report: the comparisons");
             string html = ReportBuilder.Html(state);
             T.True(html.Contains("/affinity FFFC %command%", StringComparison.Ordinal) && html.Contains("<div>CPU affinity</div>", StringComparison.Ordinal), "html report");
@@ -468,9 +470,9 @@ public static class AffinityTests
                 var e = new SimExecutor(PerMask(new Dictionary<ulong, (double, double, double)> { [0xFFFC] = (1.0, 1.06, 1.4) }),
                     new NoiseModel("lows noisy", 0.006, 0.05, 0.10, false, _ => 1.0), 4600 + i);
                 Run(Opts(TuneMode.Quick), state, e);
-                var row = TuneSummary.Steps(state).Last();
-                T.True(row.Step == "CPU affinity" && state.Affinity!.Kind == CpuAffinity.KindReserve, "every core but the first");
-                if (row.Details.Contains("the CPU affinity test (menu 4)", StringComparison.Ordinal)) hinted++;
+                var row = TuneSummary.Steps(state).Single(r => r.Step == "CPU affinity");
+                T.True(state.Affinity!.Kind == CpuAffinity.KindReserve, "every core but the first");
+                if (row.Details.Contains("the CPU affinity and priority test (menu 4)", StringComparison.Ordinal)) hinted++;
                 if (state.Affinity!.ConfirmLow01Pct is not null) T.True(row.Details.Contains("0.1% lows", StringComparison.Ordinal), "the 0.1% lows are in the numbers");
             }
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        smoother on CPUs 2-15, avg unchanged: pointed to the test in {hinted}/{n} tunes"));

@@ -367,8 +367,8 @@ public static class FixCatalog
     /// <summary>Measured useless or harmful on the reference PC: shown, never offered as gains.</summary>
     public static readonly (string What, string Measured)[] NotOffered =
     {
-        ("CPU affinity / pinning", "-3...-4%"),
-        ("High process priority", "-2%"),
+        ("CPU affinity / pinning", "-3...-4% there; the tunes and the CPU affinity and priority test measure it on yours"),
+        ("High process priority", "-2% there; the tunes and the CPU affinity and priority test measure it on yours, Game priority sets it"),
         ("Main-thread pinning", "-1...-3%"),
         ("Game Mode off", "no gain"),
         ("Timer-resolution tools", "no gain"),

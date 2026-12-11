@@ -15,6 +15,8 @@ public sealed class ClientSession : IAsyncDisposable
     private DateTime _launchLocal;
     /// <summary>The CPUs the game is kept on (0: every CPU, Windows decides).</summary>
     private ulong _affinity;
+    /// <summary>The run sets high priority (<see cref="GamePriority"/>); else Windows' defaults.</summary>
+    private bool _high;
 
     /// <summary>Clients started by (or after) this launch: never touches a game the user started earlier.</summary>
     private List<GameProcesses.Found> OurClients() =>
@@ -60,6 +62,61 @@ public sealed class ClientSession : IAsyncDisposable
     /// </summary>
     public bool Relaunched { get; private set; }
 
+    /// <summary>
+    /// What could not be set of high priority the last time <see cref="ApplyPriority"/> ran ("I/O priority: ...");
+    /// empty when everything was set, and for runs at normal priority.
+    /// </summary>
+    public IReadOnlyList<string> PriorityProblems { get; private set; } = Array.Empty<string>();
+
+    /// <summary>The game's priorities now (null when it is not running or they cannot be read).</summary>
+    public GamePriority.Snapshot? CurrentPriority
+    {
+        get
+        {
+            try
+            {
+                Refresh();
+                return _process is { HasExited: false } p ? ProcessPriority.Read(p.Handle) : null;
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sets the game's priorities for this run: high priority (<see cref="GamePriority"/>), or for a run at normal
+    /// priority Windows' defaults where something had changed them (Windows' Image File Execution Options set a
+    /// priority when the process starts). Windows keeps the GPU priority only once the game has started its graphics,
+    /// so this runs again after the game's window appeared and when the benchmark scene is ready.
+    /// </summary>
+    public void ApplyPriority()
+    {
+        var p = _process;
+        if (p == null) return;
+        try
+        {
+            if (p.HasExited) return;
+            IntPtr h = p.Handle;
+            if (_high)
+            {
+                var problems = ProcessPriority.SetCpuIoBoost(h, high: true);
+                if (ProcessPriority.SetGpu(h, high: true) is string gpu) problems.Add("GPU priority: " + gpu);
+                PriorityProblems = problems;
+                return;
+            }
+            var now = ProcessPriority.Read(h);
+            if (GamePriority.Differences(now, high: false).Count == 0) return;
+            ProcessPriority.SetCpuIoBoost(h, high: false);
+            if (now.Gpu is int g && g != GamePriority.GpuNormal) ProcessPriority.SetGpu(h, high: false);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
+        {
+            if (_high) PriorityProblems = new[] { "CPU priority: " + ex.Message };
+        }
+    }
+
     /// <summary>The CPUs the client may run on now (an affinity mask), or null when it is not running or cannot be read.</summary>
     public ulong? CurrentAffinity
     {
@@ -81,7 +138,9 @@ public sealed class ClientSession : IAsyncDisposable
     /// The CPUs to keep the game on (an affinity mask; 0: every CPU). Set right after Windows creates the process,
     /// before the game has loaded anything, as Windows' start /affinity does (the Steam launch option).
     /// </param>
-    public static ClientSession Start(GameInstall game, string playerLog, int port, GraphicsApi api, string? gcLog, ulong affinity = 0)
+    /// <param name="highPriority">Run the game at high priority (<see cref="GamePriority"/>), set at the same moment.</param>
+    public static ClientSession Start(GameInstall game, string playerLog, int port, GraphicsApi api, string? gcLog, ulong affinity = 0,
+        bool highPriority = false)
     {
         var s = new ClientSession(game);
         var psi = new ProcessStartInfo(game.ExePath)
@@ -106,7 +165,9 @@ public sealed class ClientSession : IAsyncDisposable
         s._process = Process.Start(psi) ?? throw new InvalidOperationException("Could not start SCPSL.exe");
         s._pid = s._process.Id;
         s._affinity = affinity;
+        s._high = highPriority;
         if (affinity != 0) s.AffinityError = SetAffinity(s._process, affinity);
+        s.ApplyPriority();
         RestoreGuard.TrackClient(s._pid);
         return s;
     }
@@ -140,6 +201,7 @@ public sealed class ClientSession : IAsyncDisposable
                 Relaunched = true;
                 RestoreGuard.TrackClient(_pid);
                 if (_affinity != 0) AffinityError = SetAffinity(_process, _affinity);
+                ApplyPriority();
             }
             catch { }
         }

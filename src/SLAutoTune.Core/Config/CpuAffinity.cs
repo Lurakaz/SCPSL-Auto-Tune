@@ -184,21 +184,33 @@ public static class CpuAffinity
     private static AffinityOption? Ccd(CpuInfo cpu, int minCores)
     {
         if (!cpu.IsMultiCcd) return null;
-        var ccd = cpu.L3Domains.FirstOrDefault(d => d.IsX3D) ?? cpu.L3Domains.OrderBy(d => d.Index).First();
+        // Core complexes with L3 caches of different sizes and no 3D V-Cache: Ryzen AI chips, whose full-size Zen 5 cores
+        // share the larger L3 and whose compact Zen 5c cores the smaller one.
+        bool unequal = cpu.L3Domains.Select(d => d.SizeBytes).Distinct().Count() > 1;
+        var ccd = cpu.L3Domains.FirstOrDefault(d => d.IsX3D)
+                  ?? (unequal ? cpu.L3Domains.OrderByDescending(d => d.SizeBytes).ThenBy(d => d.Index).First()
+                              : cpu.L3Domains.OrderBy(d => d.Index).First());
         if (ccd.Group != 0) return null;
         ulong whole = ccd.Mask & cpu.AllMask;
         ulong m = whole & ~cpu.FirstCoreMask;
         if (m == 0 || m == cpu.AllMask || CoresIn(cpu, m) < minCores) return null;
         bool freed = m != whole;
-        return ccd.IsX3D
-            ? new AffinityOption(KindCcd, "the 3D V-Cache CCD" + (freed ? " but its first core" : ""), m,
+        if (ccd.IsX3D)
+            return new AffinityOption(KindCcd, "the 3D V-Cache CCD" + (freed ? " but its first core" : ""), m,
                 "the CCD with the 3D V-Cache, where AMD's chipset driver is meant to keep games (it does not recognise every game)" +
-                (freed ? FirstCoreFree : ""))
-            : new AffinityOption(KindCcd, "the first CCD" + (freed ? " but its first core" : ""), m,
-                "one CCD, so the game's threads share data within it instead of over the slower link between the two" + (freed ? FirstCoreFree : ""));
+                (freed ? FirstCoreFree : ""));
+        if (unequal)
+            return new AffinityOption(KindCcd, "the cores with the larger L3 cache" + (freed ? " but the first" : ""), m,
+                "the core complex with the larger L3 cache: on Ryzen AI chips these are the full-size Zen 5 cores, which clock higher than " +
+                "the compact Zen 5c cores (AMD's closest thing to Intel's E-cores)" + (freed ? FirstCoreFree : ""));
+        return new AffinityOption(KindCcd, "the first CCD" + (freed ? " but its first core" : ""), m,
+            "one CCD, so the game's threads share data within it instead of over the slower link between the two" + (freed ? FirstCoreFree : ""));
     }
 
-    /// <summary>The performance cores of an Intel hybrid CPU without the first core, or null.</summary>
+    /// <summary>
+    /// The performance cores of a hybrid CPU without the first core, or null: Intel's P-cores (not the E-cores), or on
+    /// AMD chips with two kinds of cores the full-size Zen cores (not the compact Zen 4c/5c ones).
+    /// </summary>
     private static AffinityOption? PCores(CpuInfo cpu, int minCores)
     {
         if (!cpu.IsHybrid || cpu.PerformanceMask == 0) return null;
@@ -206,9 +218,41 @@ public static class CpuAffinity
         ulong m = whole & ~cpu.FirstCoreMask;
         if (m == 0 || m == cpu.AllMask || CoresIn(cpu, m) < minCores) return null;
         bool freed = m != whole;
+        if (cpu.Vendor == CpuVendor.Amd)
+            return new AffinityOption(KindPCores, "the full-size cores" + (freed ? " but the first" : ""), m,
+                "the full-size Zen cores: the compact Zen c cores clock lower and have less cache, much like Intel's E-cores, and the game's " +
+                "job workers can land on them" + (freed ? FirstCoreFree : ""));
         return new AffinityOption(KindPCores, "the P-cores" + (freed ? " but the first" : ""), m,
             "the performance cores: Windows should give a game the P-cores, but its job workers can still land on the slower E-cores" +
             (freed ? FirstCoreFree : ""));
+    }
+
+    /// <summary>
+    /// The CPU's kinds of cores in words, and which ones the CPU affinity test keeps the game on: Intel's P- and
+    /// E-cores, AMD's full-size and compact cores, AMD's two CCDs (one with 3D V-Cache), or one kind of core (most
+    /// desktop Ryzen, older Intel), where the closest thing to avoiding E-cores is keeping the game off the first core.
+    /// </summary>
+    public static string CoreTypesWords(CpuInfo cpu)
+    {
+        if (cpu.AllMask == 0 || cpu.CoreMasks.Count == 0) return "unknown";
+        if (cpu.IsHybrid && cpu.PerformanceMask != 0)
+        {
+            ulong other = cpu.AllMask & ~cpu.PerformanceMask;
+            int p = CoresIn(cpu, cpu.PerformanceMask), e = CoresIn(cpu, other);
+            return cpu.Vendor == CpuVendor.Amd
+                ? $"{p} full-size cores ({Words(cpu.PerformanceMask)}) and {e} compact Zen c cores ({Words(other)}), which clock lower, " +
+                  "like Intel's E-cores"
+                : $"{p} P-cores ({Words(cpu.PerformanceMask)}) and {e} E-cores ({Words(other)}), which are slower";
+        }
+        if (cpu.IsMultiCcd)
+        {
+            var parts = cpu.L3Domains.Where(d => d.Group == 0).OrderBy(d => d.Index)
+                           .Select(d => $"{d.Cores} cores with {d.SizeBytes / (1024 * 1024)} MB L3{(d.IsX3D ? " (3D V-Cache)" : "")} ({Words(d.Mask & cpu.AllMask)})");
+            return (cpu.L3Domains.Select(d => d.SizeBytes).Distinct().Count() > 1 && !cpu.L3Domains.Any(d => d.IsX3D)
+                ? "two core complexes: " : "two CCDs: ") + string.Join(" and ", parts);
+        }
+        return $"{cpu.CoreMasks.Count} cores of one kind: no E-cores to avoid (keeping the game off the first core, which Windows uses most, " +
+               "is the closest thing)";
     }
 
     /// <summary>Every core but the first, or null when fewer than <paramref name="minCores"/> would be left.</summary>
@@ -259,7 +303,7 @@ public static class CpuAffinity
     {
         skip = Unusable(cpu) ?? "";
         if (skip.Length > 0) return null;
-        var plan = Ccd(cpu, MinCores) ?? PCores(cpu, MinCores);
+        var plan = PCores(cpu, MinCores) ?? Ccd(cpu, MinCores);
         if (plan != null) return plan;
         int need = closer ? MinCoresForTest + 1 : MinCoresForReserve;
         if (cpu.CoreMasks.Count < need || Reserve(cpu, need - 1) is not { } reserve)
@@ -272,8 +316,8 @@ public static class CpuAffinity
     }
 
     /// <summary>
-    /// The CPU sets the CPU affinity test measures (slauto-tune affinity), each leaving the first core free: the CCD or
-    /// the P-cores where the CPU has them, every core but the first, every core but the first two (8 cores or more),
+    /// The CPU sets the CPU affinity test measures (slauto-tune affinity), each leaving the first core free: the CCD,
+    /// the P-cores or AMD's full-size cores where the CPU has them, every core but the first, every core but the first two (8 cores or more),
     /// and one thread per core (with SMT/Hyper-Threading). Empty when the CPU has too few cores (<paramref name="skip"/>
     /// says why).
     /// </summary>
@@ -286,8 +330,12 @@ public static class CpuAffinity
         {
             if (o != null && list.All(x => x.Mask != o.Mask)) list.Add(o);
         }
-        Add(Ccd(cpu, MinCores));
-        Add(PCores(cpu, MinCores));
+        // The test may keep the game on as few as MinCoresForTest cores (a tune on MinCores): laptops with 4 full-size
+        // cores, or 4 P-cores, have 3 left once the first core is free.
+        // The P-cores first: on AMD chips with two kinds of cores the same CPUs are also the complex with the larger L3,
+        // and "the full-size cores" says better what they are.
+        Add(PCores(cpu, MinCoresForTest));
+        Add(Ccd(cpu, MinCoresForTest));
         Add(Reserve(cpu, MinCoresForTest));
         if (cpu.CoreMasks.Count >= 8) Add(ReserveTwo(cpu, MinCoresForTest));
         Add(OnePerCore(cpu, MinCoresForTest));

@@ -12,10 +12,11 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// affinity: the CPU affinity test. The game with the settings it has now, on every CPU as Windows schedules it, vs
-/// kept on several sets of CPUs that each leave the first core free (or on the sets named on the command line), in one
-/// interleaved session. It changes nothing on the PC: when a set is clearly faster, the result shows the Steam launch
-/// option that keeps the game there.
+/// affinity: the CPU affinity and priority test. The game with the settings it has now, on every CPU as Windows
+/// schedules it, vs kept on several sets of CPUs that each leave the first core free (or on the sets named on the
+/// command line), in one interleaved comparison; then the same settings at normal vs at high priority
+/// (<see cref="GamePriority"/>). It changes nothing on the PC: when something is clearly faster, the result says how to
+/// keep it when you play (Game priority, or a Steam launch option for the CPUs), and Game priority is offered.
 /// </summary>
 public static class AffinityCommand
 {
@@ -38,13 +39,25 @@ public static class AffinityCommand
         var keys = UnityKeyScanner.Scan(game, app.Tool);
         var current = files.CurrentApi();
         int rounds = Math.Max(2, a.GetInt("rounds", DefaultRounds));
+        bool priorityOnly = a.Has("priority-only");
+        bool priority = priorityOnly || !a.Has("no-priority");
 
-        ui.Title($"CPU affinity test {ui.G.Dot} every CPU vs some", "SL Auto-Tune " + App.Version);
+        ui.Title(priority ? $"CPU affinity and priority test {ui.G.Dot} every CPU vs some, normal vs high priority"
+                          : $"CPU affinity test {ui.G.Dot} every CPU vs some", "SL Auto-Tune " + App.Version);
         ui.Info("  " + profile.OneLine());
 
         // The sets: the ones named on the command line, else the ones that suit this CPU. Every one leaves the first core free.
         var sets = new List<AffinityOption>();
-        if (a.Positionals.Count > 0)
+        string noSets = "";
+        if (priorityOnly)
+        {
+            if (a.Positionals.Count > 0)
+            {
+                ui.Error("--priority-only measures high priority alone: leave out the CPUs.");
+                return 1;
+            }
+        }
+        else if (a.Positionals.Count > 0)
         {
             foreach (var p in a.Positionals)
             {
@@ -66,8 +79,13 @@ public static class AffinityCommand
             sets = CpuAffinity.TestOptions(profile.Cpu, out string skip);
             if (sets.Count == 0)
             {
-                ui.Error("The CPU affinity test can't run on this PC: " + skip + ".");
-                return 1;
+                if (!priority)
+                {
+                    ui.Error("The CPU affinity test can't run on this PC: " + skip + ".");
+                    return 1;
+                }
+                noSets = skip;
+                ui.Info($"  No set of CPUs to test on this PC ({skip}): the test measures high priority only.");
             }
         }
 
@@ -88,9 +106,9 @@ public static class AffinityCommand
         bool skipWarmup = a.Has("skip-shader-warmup");
         bool warm = BenchSession.ShaderCacheWarm(app, profile, game, ExtraKeys.PipelineKey(doc));
         bool warmup = config.Api == GraphicsApi.Vulkan && !warm && !skipWarmup;
-        ShowPlan(ui, profile, sets, settings, rounds, warmup, named: a.Positionals.Count > 0);
+        ShowPlan(ui, profile, sets, settings, rounds, warmup, named: a.Positionals.Count > 0, priority);
         BenchSession.WarnAboutHooks(ui);
-        ui.ConfirmStart("start the CPU affinity test");
+        ui.ConfirmStart(priority ? "start the CPU affinity and priority test" : "start the CPU affinity test");
 
         // ---- nothing was written before this point ----
         string dir = BenchSession.NewSessionDir("affinity");
@@ -127,10 +145,19 @@ public static class AffinityCommand
             rc = await session.RunAsync("affinity", async (ctx, runner, token) =>
             {
                 var tuner = new Tuner(options, state, runner, ui, store);
-                ui.Phase("CPU affinity test", $"{settings}: every CPU vs {string.Join("; ", sets.Select(o => o.Label))}");
                 try
                 {
-                    rec = await tuner.AffinityTestAsync(config, sets, token);
+                    if (sets.Count > 0)
+                    {
+                        ui.Phase("CPU affinity test", $"{settings}: every CPU vs {string.Join("; ", sets.Select(o => o.Label))}");
+                        rec = await tuner.AffinityTestAsync(config, sets, token, runsAfter: priority ? 2 * rounds : 0);
+                    }
+                    if (priority)
+                    {
+                        ui.Phase("High priority test", $"{settings}, on every CPU: Windows' default priorities vs high priority ({GamePriority.Words}). " +
+                                                       GamePriority.Why + ".");
+                        rec = await tuner.PriorityTestAsync(config, token);
+                    }
                     state.Finished = true;
                     return 0;
                 }
@@ -172,30 +199,42 @@ public static class AffinityCommand
                     r.Title, r.Cpus, r.Mask, outcome = r.Outcome.ToString(), r.Best, avgPct = r.ConfirmAvgPct, low1Pct = r.ConfirmLow1Pct,
                     low01Pct = r.ConfirmLow01Pct, r.Rounds, r.Note, r.LaunchOption,
                 }),
+                noSets = noSets.Length > 0 ? noSets : null,
+                priority = state.Priority is { } p
+                    ? new { outcome = p.Outcome.ToString(), avgPct = p.ConfirmAvgPct, low1Pct = p.ConfirmLow1Pct, low01Pct = p.ConfirmLow01Pct, p.Rounds, p.Note }
+                    : null,
             };
         }
+        app.Tool.RecordLaunchMeasurements(state, TuneSummary.Title(state));
+        if (state.Finished && rc == 0) Priority.GamePriorityOffer.AfterTuning(app, game, state);
         return rc;
     }
 
-    /// <summary>The plan card: the settings, the sets, the runs and what happens to the game.</summary>
-    public static void ShowPlan(ConsoleUi ui, SystemProfile profile, IReadOnlyList<AffinityOption> sets, string settings, int rounds, bool warmup, bool named)
+    /// <summary>The plan card: the settings, the sets, high priority, the runs and what happens to the game.</summary>
+    public static void ShowPlan(ConsoleUi ui, SystemProfile profile, IReadOnlyList<AffinityOption> sets, string settings, int rounds, bool warmup,
+        bool named, bool priority = true)
     {
-        int runs = 1 + 2 * rounds * sets.Count;
+        // The priority comparison reuses the last run on every CPU as its first baseline run when it follows the sets.
+        int runs = (sets.Count > 0 ? 1 + 2 * rounds * sets.Count : 0) + (priority ? 2 * rounds + (sets.Count > 0 ? 0 : 1) : 0);
         var rows = new List<Span[]>
         {
             new[] { S("Settings  ", Dim), S(settings, Strong), S("  (as they are now; nothing is changed)", Dim) },
-            new[] { S("Baseline  ", Dim), S($"every CPU ({CpuAffinity.CpuList(profile.Cpu.AllMask)}), as Windows schedules the game", Text) },
+            new[] { S("Baseline  ", Dim), S($"every CPU ({CpuAffinity.CpuList(profile.Cpu.AllMask)}), as Windows schedules the game, at normal priority", Text) },
         };
         for (int i = 0; i < sets.Count; i++)
             rows.Add(new[] { S(i == 0 ? "Sets      " : "          ", Dim), S($"{i + 1}. {Cap(sets[i].Label)}", Text) });
+        if (priority)
+            rows.Add(new[] { S("Priority  ", Dim), S($"{(sets.Count > 0 ? $"{sets.Count + 1}. " : "")}High priority ({GamePriority.Words}), on every CPU", Text) });
+        string turns = sets.Count > 0 ? "every CPU between each set" + (priority ? " and high priority" : "") : "normal priority between each high priority run";
         rows.Add(new[] { S("Runs      ", Dim), S((warmup ? "Vulkan shader warm-up (~8 min), " : "") + "one unmeasured launch, then " +
-                                                 $"{runs} measured runs in turns: every CPU between each set, {rounds} rounds ({Minutes(runs, warmup)})", Text) });
-        rows.Add(new[] { S("A winner  ", Dim), S($"is measured once more on fresh runs ({2 * rounds}-{2 * rounds + 1} runs, about {(int)Math.Round((2 * rounds + 1) * 2.2)} " +
-                                                 "minutes) and counts only if it wins again", Text) });
-        rows.Add(new[] { S("Your game ", Dim), S("boot.config is restored after every run and the CPUs are only set for the test's runs; if a set is " +
-                                                 "faster, the result shows a Steam launch option that keeps the game there", Text) });
+                                                 $"{runs} measured runs in turns: {turns}, {rounds} rounds ({Minutes(runs, warmup)})", Text) });
+        if (sets.Count > 0)
+            rows.Add(new[] { S("A winner  ", Dim), S($"set of CPUs is measured once more on fresh runs ({2 * rounds}-{2 * rounds + 1} runs, about " +
+                                                     $"{(int)Math.Round((2 * rounds + 1) * 2.2)} minutes) and counts only if it wins again", Text) });
+        rows.Add(new[] { S("Your game ", Dim), S("boot.config is restored after every run; the CPUs and priorities are only set for the test's runs. If " +
+                                                 "something is faster, the result says how to keep it when you play", Text) });
         ui.Card("Plan", Tone.Info, rows);
-        if (!named)
+        if (!named && sets.Count > 0)
             ui.Wrapped("    ", "Each set leaves the first core (CPU 0, and its second thread with SMT/Hyper-Threading) free for Windows. " +
                                "To test other sets: slauto-tune affinity 2-15 4-15 (CPU numbers as Task Manager shows them).", Dim);
     }

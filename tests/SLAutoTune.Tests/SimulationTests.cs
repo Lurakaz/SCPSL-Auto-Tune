@@ -120,11 +120,20 @@ public sealed class SimExecutor : IRunExecutor
             ProcessCpuCores = request.Purpose == RunPurpose.Measure ? GameCores : null,
             GameVersion = GameVersion,
             CpuLimit = config.AffinityMask == 0 ? CpuLimit : null,
+            PriorityOther = config.HighPriority ? null : PriorityOther,
+            PriorityPartial = config.HighPriority ? PriorityPartial : null,
+            CpuMhz = request.Purpose == RunPurpose.Measure ? ClockOnLaunch?.Invoke(Launches, stats.AvgFps) : null,
         });
     }
 
     /// <summary>The CPUs another program (such as Process Lasso) keeps the simulated game on ("0-5"; null: every CPU).</summary>
     public string? CpuLimit { get; init; }
+    /// <summary>What another program changed of the simulated game's priorities in runs at normal priority (null: nothing).</summary>
+    public string? PriorityOther { get; init; }
+    /// <summary>The parts of high priority Windows did not keep in runs at high priority (null: all of it held).</summary>
+    public string? PriorityPartial { get; init; }
+    /// <summary>The CPU clock (MHz) of launch n with the frame rate it measured (null: not reported).</summary>
+    public Func<int, double, double?>? ClockOnLaunch { get; init; }
 
     /// <summary>CPU cores the simulated benchmark server uses in each measured run (null: not recorded).</summary>
     public double? ServerCores { get; init; }
@@ -356,9 +365,10 @@ public static class SimulationTests
                 var p = ProfileTests.Ryzen7600X();
                 var exec = new SimExecutor(ReferenceTruth, Gauss1, 7 + i);
                 var state = NewState(p);
-                // The criterion is about the boot.config search; the informational CPU affinity check after it is timed in ExtrasTests.
+                // The criterion is about the boot.config search; the informational CPU affinity and priority checks after it are
+                // timed in ExtrasTests.
                 var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Quick, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true,
-                    AffinityCheck = AffinityCheck.Off }, state, exec, new SilentUi(), new NullStore());
+                    AffinityCheck = AffinityCheck.Off, PriorityCheck = false }, state, exec, new SilentUi(), new NullStore());
                 var res = tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
                 finals[res.Final.ShortName] = finals.GetValueOrDefault(res.Final.ShortName) + 1;
                 if (res.Final.ShortName == "vulkan w4 m6") ok++;

@@ -7,7 +7,7 @@ using SLAutoTune.UI;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// The game's crashes that Windows recorded ('crashes', menu 12): when, the module the crash happened in and the
+/// The game's crashes that Windows recorded ('crashes', menu 13): when, the module the crash happened in and the
 /// exception, from the Application event log, so nobody has to dig them out of Event Viewer or PowerShell. Covers
 /// crashes in normal play too, not only during a tune.
 /// </summary>
