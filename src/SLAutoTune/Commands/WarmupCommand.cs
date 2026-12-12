@@ -66,8 +66,8 @@ public static class WarmupCommand
             new[] { ConsoleUi.S("When      ", ConsoleUi.Dim), ConsoleUi.S("after GPU driver or game updates (the cache is per driver and per game build)", ConsoleUi.Text) },
             new[] { ConsoleUi.S("Your game ", ConsoleUi.Dim), ConsoleUi.S("boot.config and registry.txt are restored afterwards", ConsoleUi.Text) },
         });
-        BenchSession.WarnAboutHooks(ui);
         ui.ConfirmStart("start the shader warm-up");
+        app.ClosedForSession = HookCheck.BeforeSession(app, game);
         string dir = BenchSession.NewSessionDir("warmup");
         var session = new BenchSession { App = app, Game = game, Profile = profile, SessionDir = dir };
         return await session.RunAsync("warmup", async (ctx, runner, token) =>

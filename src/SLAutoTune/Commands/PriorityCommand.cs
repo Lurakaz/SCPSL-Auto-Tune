@@ -10,9 +10,9 @@ namespace SLAutoTune.Commands;
 
 /// <summary>
 /// priority [status|on|off] (menu 7): Game priority, which runs SCP:SL at high priority (CPU, GPU and I/O priority
-/// High, priority boost on) and optionally on some CPUs each time it starts, through a background task. Shows its
-/// state, what it did the last time the game started, the latest measurements and conflicting settings; turns it on
-/// (asking before it overrides a conflicting setting) or off.
+/// High, priority boost on) and optionally on some CPUs each time it starts, and keeps the tuned boot.config after game
+/// updates (Keep boot.config), through a background task. Shows its state, what it did the last time the game started,
+/// the latest measurements and conflicting settings; turns it on (asking before it overrides a conflicting setting) or off.
 /// </summary>
 public static class PriorityCommand
 {
@@ -47,24 +47,24 @@ public static class PriorityCommand
             };
             return 0;
         }
-        if (sub == "off") return Off(app);
+        if (sub == "off") return Off(app, game);
         if (sub == "on") return On(app, game, state);
 
         // The menu: what can be done from here.
         var options = new List<(string Label, string Note)>();
         if (state.On)
         {
-            options.Add(("Change", "turn high priority or the CPUs on or off"));
+            options.Add(("Change", "turn high priority, the CPUs or Keep boot.config on or off"));
             options.Add(("Turn off", "remove the background task"));
             options.Add(("Show the log", "what the background task did lately"));
         }
         else
         {
-            options.Add(("Turn on", "run the game at high priority each time it starts"));
+            options.Add(("Turn on", "high priority each time the game starts, your tuned boot.config kept after updates"));
         }
         int choice = ui.Choose("What do you want to do?", options, 0, allowBack: true);
         string label = options[choice].Label;
-        if (label == "Turn off") return Off(app);
+        if (label == "Turn off") return Off(app, game);
         if (label == "Show the log")
         {
             ui.Heading("Game priority's log (latest last)");
@@ -84,9 +84,9 @@ public static class PriorityCommand
         var profile = Detector.Detect(game, app.Tool, includeGame: false);
         var current = state.On ? state.Settings : null;
 
-        // High priority: on unless --cpus-only (asked in the menu).
+        // High priority: on unless --cpus-only or --keep-boot-config-only (asked in the menu).
         bool high;
-        if (a.Has("cpus-only")) high = false;
+        if (a.Has("cpus-only") || a.Has("keep-boot-config-only")) high = false;
         else if (!ui.InMenu || a.Has("yes")) high = true;
         else
         {
@@ -97,7 +97,13 @@ public static class PriorityCommand
 
         // CPUs: --cpus, --every-cpu, else the set a test found faster (asked), else as they are now.
         ulong mask = current?.CpuMask ?? 0;
-        if (a.Get("cpus") is string cpus)
+        int? workers = current?.CpusWorkers;
+        if (a.Has("keep-boot-config-only") || a.Has("every-cpu"))
+        {
+            mask = 0;
+            workers = null;
+        }
+        else if (a.Get("cpus") is string cpus)
         {
             if (!CpuAffinity.TryParseSet(cpus, out mask))
             {
@@ -109,59 +115,87 @@ public static class PriorityCommand
                 ui.Error($"'{cpus}' ({CpuAffinity.Words(mask)}): {problem}.");
                 return 1;
             }
-        }
-        else if (a.Has("every-cpu"))
-        {
-            mask = 0;
+            // The same CPUs keep their job worker count; the set a test measured gets the count it was measured with.
+            workers = mask == current?.CpuMask ? current.CpusWorkers
+                : app.Tool.LastCpuMeasurement is { Faster: true } lm && lm.MaskValue == mask ? lm.Workers : null;
         }
         else if (app.Tool.LastCpuMeasurement is { Faster: true } cm && cm.MaskValue != 0 && cm.MaskValue != mask &&
                  CpuAffinity.Problem(cm.MaskValue, profile.Cpu) == null)
         {
             string when = cm.MeasuredUtc.ToLocalTime().ToString("MMM d", System.Globalization.CultureInfo.InvariantCulture);
-            if (ui.AskYesNo($"Also keep the game on {cm.Title} (CPUs {cm.Cpus}), which measured faster ({cm.Source}, {when})?", defaultYes: true))
+            string workersNow = current?.CpusWorkers != null ? current.WorkersBefore ?? "" : GamePriorityOffer.WorkersNow(game) ?? "";
+            if (ui.AskYesNo($"Also keep the game on {GamePriorityOffer.CpusOffer(cm.Title, cm.Cpus, cm.Workers, workersNow)}, which measured faster " +
+                            $"({cm.Source}, {when})?", defaultYes: true))
+            {
                 mask = cm.MaskValue;
+                workers = cm.Workers;
+            }
         }
         else if (mask != 0 && ui.InMenu && !a.Has("yes"))
         {
-            if (!ui.AskYesNo($"Keep the game on {CpuAffinity.Words(mask)}, as now?", defaultYes: true)) mask = 0;
+            if (!ui.AskYesNo($"Keep the game on {CpuAffinity.Words(mask)}" + (current?.CpusWorkers is int cw ? $" with {cw} job workers" : "") + ", as now?",
+                    defaultYes: true))
+            {
+                mask = 0;
+                workers = null;
+            }
         }
 
-        var wanted = new GamePrioritySettings
+        // Keep boot.config: --keep-boot-config / --no-keep-boot-config, else asked in the menu when there is something to keep.
+        bool keepOn = current?.KeepsBootConfig ?? false;
+        bool keep = keepOn;
+        if (a.Has("no-keep-boot-config")) keep = false;
+        else if (a.Has("keep-boot-config") || a.Has("keep-boot-config-only")) keep = true;
+        else if (ui.InMenu && !a.Has("yes") && (keepOn || GamePriorityService.TunedBootLines(game) != null))
         {
-            GameExe = game.ExePath,
-            HighPriority = high,
-            Cpus = mask != 0 ? CpuAffinity.Hex(mask) : null,
-            Insist = a.Has("insist") || (current?.Insist ?? false),
-        };
-        if (!wanted.DoesAnything)
+            GamePriorityOffer.KeepText(ui);
+            keep = ui.AskYesNo(GamePriorityOffer.KeepQuestion, defaultYes: true);
+        }
+
+        if (!high && mask == 0 && !keep)
         {
-            ui.Info("  Nothing to set: Game priority stays " + (state.On ? "as it is." : "off."));
+            if (state.On)
+            {
+                ui.Info("  Nothing left to set: turning Game priority off.");
+                return Off(app, game);
+            }
+            ui.Info("  Nothing to set: Game priority stays off.");
             return 0;
         }
-        GamePriorityOffer.ResolveConflicts(app, game, wanted);
-        if (!wanted.DoesAnything)
-        {
-            ui.Info("  Nothing left to set after the conflicts: Game priority stays " + (state.On ? "as it is." : "off."));
-            return 0;
-        }
+        // The same few cores, but boot.config lost their job worker count (a result applied since): set again.
+        bool reapply = mask != 0 && mask == current?.CpuMask && current.CpusWorkers is int cw2 &&
+                       GamePriorityOffer.WorkersNow(game) != cw2.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        GamePrioritySettings? wanted;
         try
         {
-            GamePriorityService.Install(ui, wanted);
+            wanted = GamePriorityOffer.Commit(app, game, current,
+                new GamePriorityOffer.Plan(high, mask, workers, keep, a.Has("insist") || (current?.Insist ?? false))
+                    { ReapplyWorkers = reapply, WorkersReplaced = reapply });
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
             ui.Error(ex.Message);
             return 1;
         }
-        ui.Ok($"Game priority is on: {wanted.Words}, each time the game starts.");
-        if (GamePriorityOffer.GameRunning(game)) ui.Info("  SCP:SL runs now: it gets them within a second.");
-        app.JsonResult = new { on = true, settings = wanted };
+        app.JsonResult = new { on = wanted != null, settings = wanted };
         return 0;
     }
 
-    private static int Off(App app)
+    private static int Off(App app, GameInstall game)
     {
         var ui = app.Ui;
+        // The job workers of a set of only a few cores go back with it.
+        if (GamePriorityService.Read(checkTask: false).Settings is { CpusWorkers: not null } was)
+        {
+            try
+            {
+                if (CpuWorkers.Restore(game, was) is string back) ui.Ok(back + " (the job workers from before the CPUs)");
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                ui.Warn("The job workers from before the CPUs could not be put back: " + ex.Message);
+            }
+        }
         var removed = GamePriorityService.Remove();
         var ifeo = GamePriorityConflicts.RestoreIfeo(app.Tool);
         if (removed.Count == 0 && ifeo.Count == 0)
@@ -203,9 +237,25 @@ public static class PriorityCommand
             rows.Add(new[] { S("State     ", Dim), S("on", Good), S(state.AgentRunning ? "  (its background task runs)" : state.TaskExists
                 ? "  (its background task is not running now; it starts with Windows)" : "  (its scheduled task is missing: turn it on again)", Dim) });
             rows.Add(new[] { S("Sets      ", Dim), S(s.Words + (s.Insist ? "; set again whenever another program changes them" : ""), Strong) });
+            if (s.KeepsBootConfig)
+            {
+                var st = state.Status;
+                if (st?.BootConfigNote is string note)
+                    rows.Add(new[] { S("Kept      ", Dim), S("boot.config " + note + (st.BootConfigNoteUtc is DateTime nu ? $" ({Day(nu)})" : ""), Neutral) });
+                else if (st?.BootConfigSetUtc is DateTime set)
+                    rows.Add(new[] { S("Kept      ", Dim), S($"boot.config: tuned lines set again {Day(set)} ({st.BootConfigChanges?.Count ?? 0} line" +
+                                                                (st.BootConfigChanges?.Count == 1 ? "" : "s") + ")" +
+                                                                (st.BootConfigAfterStart ? ", after the game had started: they counted from its next start" : ""), Text) });
+                else
+                    rows.Add(new[] { S("Kept      ", Dim), S("boot.config: no game update has reset it since", Dim) });
+            }
             if (!GamePrioritySettings.SamePath(s.GameExe, gameExe))
                 rows.Add(new[] { S("Game      ", Dim), S($"set up for {s.GameExe}, but the game is now in {gameExe}: turn it on again", Bad) });
-            if (state.Status?.LastGame is { } g)
+            if (!s.HighPriority && s.CpuMask == 0)
+            {
+                // Keep boot.config alone: nothing is set on the game itself.
+            }
+            else if (state.Status?.LastGame is { } g)
             {
                 string when = g.StartedUtc.ToLocalTime().ToString("MMM d, HH:mm", System.Globalization.CultureInfo.InvariantCulture);
                 rows.Add(new[] { S("Last game ", Dim), S($"{when}{(g.StartedBy.Length > 0 ? ", started by " + g.StartedBy : "")}: set {string.Join(", ", g.Set)}", Text) });
@@ -224,14 +274,17 @@ public static class PriorityCommand
         if (state.Problem != null) rows.Add(new[] { S("Problem   ", Dim), S(state.Problem, Bad) });
         if (state.Status?.Problem is string ap) rows.Add(new[] { S("Problem   ", Dim), S(ap, Bad) });
         rows.Add(new[] { S("Measured  ", Dim), S(measured is { } m ? "high priority " + m.Words()
-            : "high priority not measured yet (the tunes check it; menu 4 measures it with more rounds)", Text) });
+            : "high priority not measured yet (the full tune checks it; menu 4 measures it with more rounds)", Text) });
         if (cpus is { } cm)
             rows.Add(new[] { S("          ", Dim), S(cm.Faster ? $"CPUs: the game was faster kept on {cm.Title} (CPUs {cm.Cpus}) ({cm.Source})"
                 : $"CPUs: no set of CPUs was clearly faster ({cm.Source})", Text) });
         ui.Card("Game priority", state.On ? Tone.Good : Tone.Info, rows);
         ui.Wrapped("    ", $"{Cap(GamePriority.Title)} is {GamePriority.Words}: {GamePriority.Why}. A scheduled task ({Core.Util.GamePriorityTask.Name}) " +
-                           "sets it, and the CPUs if chosen, each time the game starts; it leaves the dedicated server and SL Auto-Tune's benchmark runs alone.", Dim);
+                           "sets it, and the CPUs if chosen, each time the game starts; it leaves the dedicated server and SL Auto-Tune's benchmark runs alone. " +
+                           "Keep boot.config sets your tuned boot.config lines again when a game update puts the game's own file back.", Dim);
     }
+
+    private static string Day(DateTime utc) => utc.ToLocalTime().ToString("MMM d, HH:mm", System.Globalization.CultureInfo.InvariantCulture);
 
     private static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 }

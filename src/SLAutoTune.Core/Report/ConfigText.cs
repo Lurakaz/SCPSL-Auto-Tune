@@ -196,12 +196,15 @@ public static class ConfigText
         "mode" => "Threading mode",
         "sync" => "Graphics-jobs sync",
         "bg" => "Background workers",
+        "bg-screen" => "Background workers (quick check)",
         "spin" => "Worker spin wait",
+        "spin-screen" => "Worker spin wait (quick check)",
         "extras-screen" => "Fine-tuning (quick check)",
         "extras" => "Fine-tuning (full comparison)",
         "extras-check" => "Fine-tuning (combined check)",
         "confirm" => "Final check",
         "affinity-screen" => "CPU affinity (quick check)",
+        "affinity-test-screen" => "CPU affinity test (quick round)",
         "affinity" => "CPU affinity",
         "affinity-test" => "CPU affinity test",
         "affinity-confirm" => "CPU affinity test (second comparison)",
@@ -218,7 +221,8 @@ public static class ConfigText
     /// A one-round screen (fine-tuning, CPU affinity or high priority quick check): it never decides, it picks what gets
     /// a full comparison.
     /// </summary>
-    public static bool IsScreen(string phase) => phase is "extras-screen" or "affinity-screen" or "priority-screen";
+    public static bool IsScreen(string phase) => phase is "extras-screen" or "affinity-screen" or "priority-screen" or "bg-screen" or "spin-screen"
+        or "affinity-test-screen";
 
     /// <summary>
     /// A comparison that changes nothing by itself (A/B and API tests, the CPU affinity and priority checks and tests):
@@ -342,9 +346,11 @@ public static class ConfigText
     {
         string what = Change(rec.Baseline, c.Config);
         string avg = Pct(c.Decision.MeanAvgPct);
-        return c.Decision.Reason.StartsWith("marginal", StringComparison.Ordinal)
-            ? $"{what}: a small gain ({avg} avg); one confirming round before it counts"
-            : $"{what}: the two rounds disagree ({avg} avg); one more round decides";
+        string r = c.Decision.Reason;
+        if (r.StartsWith("marginal", StringComparison.Ordinal)) return $"{what}: a small gain ({avg} avg); one confirming round before it counts";
+        if (r.StartsWith("close", StringComparison.Ordinal))
+            return $"{what}: faster in every round ({avg} avg), just under what this PC's noise needs; two more rounds decide";
+        return $"{what}: the two rounds disagree ({avg} avg); one more round decides";
     }
 
     /// <summary>What the spec knows about DirectX 12 on the reference PC (spec section 10).</summary>

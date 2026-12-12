@@ -56,42 +56,6 @@ public sealed class BenchSession
         return true;
     }
 
-    /// <summary>Overlay and capture programs that hook into games (process name, display name).</summary>
-    private static readonly (string Process, string Program)[] HookingPrograms =
-    {
-        ("obs64", "OBS Studio"),
-        ("obs32", "OBS Studio"),
-        ("CapFrameX", "CapFrameX"),
-        ("HudSight", "HudSight"),
-        ("RTSS", "RivaTuner Statistics Server"),
-    };
-
-    /// <summary>Overlay or capture programs running now that hook into the game.</summary>
-    public static List<string> RunningHookPrograms()
-    {
-        var found = new List<string>();
-        foreach (var (process, program) in HookingPrograms)
-        {
-            try
-            {
-                var procs = System.Diagnostics.Process.GetProcessesByName(process);
-                if (procs.Length > 0 && !found.Contains(program)) found.Add(program);
-                foreach (var p in procs) p.Dispose();
-            }
-            catch (InvalidOperationException) { }
-        }
-        return found;
-    }
-
-    /// <summary>Warns before a session when overlay or capture programs that hook into games are running.</summary>
-    public static void WarnAboutHooks(ConsoleUi ui)
-    {
-        var running = RunningHookPrograms();
-        if (running.Count == 0) return;
-        ui.Warn($"Running now: {string.Join(", ", running)}. Overlay and capture programs hook into the game: they are a common cause of crashes " +
-                "during runs and can add work to every frame. Close them for this session if you can (a crashed run is retried).");
-    }
-
     /// <summary>
     /// True if a Vulkan shader warm-up ran for this GPU driver, game build and pipeline set, and the driver's cache
     /// folder still exists (a driver clean-install wipes it).
@@ -174,10 +138,11 @@ public sealed class BenchSession
                     "mains power, and a run during which the power state changes is not counted. Plug the PC in (and turn battery saver off) " +
                     "for the session if you can.");
 
+        // Game priority's background task leaves the games of this session alone (each run sets the priority it measures)
+        // and boot.config too (Keep boot.config): paused before the files are snapshotted.
+        using var priorityPause = Priority.GamePriorityService.PauseForBenchmark();
         files.EnsureOriginalBackup();
         var guard = RestoreGuard.Begin(files, SessionDir, reason, serverDir);
-        // Game priority's background task leaves the games of this session alone: each run sets the priority it measures.
-        using var priorityPause = Priority.GamePriorityService.PauseForBenchmark();
         BenchContext? ctx = null;
         int rc;
         try
@@ -231,6 +196,11 @@ public sealed class BenchSession
                 ui.Error("Files could not be restored now; the restore marker is kept and will be retried on next start ('slauto-tune restore').");
             }
             App.EmergencyCleanup = null;
+            if (App.ClosedForSession.Count > 0)
+            {
+                ui.Info($"Closed for this session: {string.Join(", ", App.ClosedForSession)}. Start them again when you need them.");
+                App.ClosedForSession = new List<string>();
+            }
         }
         if (afterRestore != null && RestoreGuard.ReadMarker() == null)
             await afterRestore();

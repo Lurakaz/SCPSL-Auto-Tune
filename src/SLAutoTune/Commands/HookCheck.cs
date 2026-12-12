@@ -1,0 +1,164 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using SLAutoTune.Game;
+using SLAutoTune.UI;
+using static SLAutoTune.UI.ConsoleUi;
+
+namespace SLAutoTune.Commands;
+
+/// <summary>
+/// Right before a session: programs that hook into games (overlays, capture and clip recorders, frame counters) are a
+/// common cause of crashed runs and add work to every frame. Those running are listed and, when the user agrees,
+/// closed for the session (Discord is asked separately and kept by default: it is often in use); proxy DLLs in the
+/// game's folder (ReShade, mod loaders) are named. With --yes, or without a console to answer, it only warns.
+/// </summary>
+public static class HookCheck
+{
+    /// <summary>A program that hooks into games: its processes, and what it does to the game.</summary>
+    public sealed record HookProgram(string Name, string[] Processes, string What, bool CloseByDefault = true);
+
+    public static readonly HookProgram[] Known =
+    {
+        new("RivaTuner Statistics Server", new[] { "RTSS", "RTSSHooksLoader64", "RTSSHooksLoader" },
+            "its on-screen display hooks into the game, and its frame limiter would cap the FPS the runs measure"),
+        new("OBS Studio", new[] { "obs64", "obs32" }, "its game capture hooks into the game"),
+        new("CapFrameX", new[] { "CapFrameX" }, "its frame capture competes with SL Auto-Tune's own"),
+        new("HudSight", new[] { "HudSight" }, "its crosshair overlay hooks into the game"),
+        new("Overwolf", new[] { "Overwolf", "OverwolfBrowser", "OverwolfHelper", "OverwolfHelper64" }, "its overlay hooks into games"),
+        new("Medal", new[] { "Medal", "MedalEncoder" }, "its clip recording hooks into the game"),
+        new("Fraps", new[] { "fraps" }, "it hooks into the game to count and record frames"),
+        new("Bandicam", new[] { "bdcam" }, "its game recording hooks into the game"),
+        new("Special K", new[] { "SKIF" }, "it injects into games"),
+        new("FPS Monitor", new[] { "FPSMonitor" }, "its overlay hooks into the game"),
+        new("Lossless Scaling", new[] { "LosslessScaling" }, "it captures and scales the game's frames"),
+        new("Discord", new[] { "Discord" }, "its in-game overlay hooks into the game when it is on", CloseByDefault: false),
+    };
+
+    /// <summary>Overlays that cannot simply be closed: named, with what to do.</summary>
+    private static readonly (string Name, string[] Processes, string Advice)[] WarnOnly =
+    {
+        ("NVIDIA's in-game overlay", new[] { "NVIDIA Share" }, "if runs crash, turn the in-game overlay off in the NVIDIA app (or GeForce Experience)"),
+    };
+
+    /// <summary>DLLs that games load from their own folder instead of Windows': there, a proxy (ReShade, a mod loader).</summary>
+    private static readonly string[] ProxyDlls =
+        { "dxgi.dll", "d3d11.dll", "d3d12.dll", "d3d9.dll", "dinput8.dll", "opengl32.dll", "version.dll", "winmm.dll", "winhttp.dll", "ReShade64.dll" };
+
+    /// <summary>The known programs running now.</summary>
+    public static List<HookProgram> Running()
+        => Known.Where(p => p.Processes.Any(IsRunning)).ToList();
+
+    private static bool IsRunning(string process)
+    {
+        try
+        {
+            var procs = Process.GetProcessesByName(process);
+            foreach (var p in procs) p.Dispose();
+            return procs.Length > 0;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Proxy DLLs in the game's folder (file names).</summary>
+    public static List<string> ProxyDllsIn(string gameDir)
+        => ProxyDlls.Where(d => File.Exists(Path.Combine(gameDir, d))).ToList();
+
+    /// <summary>Lists, asks, closes. The programs closed (to name again at the end of the session).</summary>
+    public static List<string> BeforeSession(App app, GameInstall game) => BeforeSession(app, game.Dir);
+
+    public static List<string> BeforeSession(App app, string gameDir)
+    {
+        var ui = app.Ui;
+        var closed = new List<string>();
+        var running = Running();
+        var warnOnly = WarnOnly.Where(w => w.Processes.Any(IsRunning)).ToList();
+        var dlls = ProxyDllsIn(gameDir);
+        if (running.Count == 0 && warnOnly.Count == 0 && dlls.Count == 0) return closed;
+
+        ui.Heading("Programs that hook into the game");
+        foreach (var p in running) ui.Bullet($"{p.Name}: {p.What}.");
+        foreach (var w in warnOnly) ui.Bullet($"{w.Name} is on: {w.Advice}.");
+        foreach (var d in dlls)
+            ui.Bullet($"{d} in the game's folder: the game loads it instead of Windows' own (ReShade or a mod loader). If runs crash, move it out of " +
+                      "the folder for the session.");
+        if (running.Count == 0) return closed;
+        ui.Wrapped("    ", "Programs that hook into the game are a common cause of crashed runs, and they add work to every frame. Closing them for the " +
+                           "session makes the runs safer and the results closer to the game alone; start them again afterwards.", Dim);
+
+        bool canAsk = !ui.AssumeYes && !Console.IsInputRedirected && !app.Args.Has("json");
+        if (!canAsk)
+        {
+            ui.Warn("Not closed (no one to ask): close them yourself for the session if you can (a crashed run is retried).");
+            return closed;
+        }
+        var usual = running.Where(p => p.CloseByDefault).ToList();
+        var asked = new List<HookProgram>();
+        if (usual.Count > 0 && ui.AskYesNo($"Close {Join(usual.Select(p => p.Name))} for this session?", defaultYes: true)) asked.AddRange(usual);
+        foreach (var p in running.Where(p => !p.CloseByDefault))
+            if (ui.AskYesNo($"Close {p.Name} too ({p.What}; you may be in a call)?", defaultYes: false)) asked.Add(p);
+        if (asked.Count == 0) return closed;
+
+        foreach (var p in asked)
+        {
+            if (Close(p)) closed.Add(p.Name);
+            else ui.Warn($"{p.Name} could not be closed: close it yourself if you can.");
+        }
+        // Some come back on their own (MSI Afterburner starts RivaTuner again, for one).
+        Thread.Sleep(1500);
+        foreach (var p in asked.Where(p => closed.Contains(p.Name) && p.Processes.Any(IsRunning)).ToList())
+        {
+            closed.Remove(p.Name);
+            ui.Warn($"{p.Name} started again by itself" + (p.Name.StartsWith("RivaTuner", StringComparison.Ordinal)
+                ? " (MSI Afterburner starts it: close Afterburner too, or turn its on-screen display off)." : "."));
+        }
+        if (closed.Count > 0) ui.Ok($"Closed for this session: {Join(closed)}.");
+        return closed;
+    }
+
+    /// <summary>Asks each process of <paramref name="p"/> to close (its window), then ends what is left.</summary>
+    private static bool Close(HookProgram p)
+    {
+        var procs = p.Processes.SelectMany(n =>
+        {
+            try { return Process.GetProcessesByName(n); }
+            catch (InvalidOperationException) { return Array.Empty<Process>(); }
+        }).ToList();
+        try
+        {
+            foreach (var proc in procs)
+            {
+                try { if (proc.MainWindowHandle != IntPtr.Zero) proc.CloseMainWindow(); }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
+            }
+            var until = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            foreach (var proc in procs)
+            {
+                try
+                {
+                    var left = until - DateTime.UtcNow;
+                    if (left > TimeSpan.Zero && proc.WaitForExit(left)) continue;
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                        proc.WaitForExit(5000);
+                    }
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException) { }
+            }
+            return !p.Processes.Any(IsRunning);
+        }
+        finally
+        {
+            foreach (var proc in procs) proc.Dispose();
+        }
+    }
+
+    private static string Join(IEnumerable<string> names)
+    {
+        var list = names.ToList();
+        return list.Count <= 1 ? string.Join("", list) : string.Join(", ", list.Take(list.Count - 1)) + " and " + list[^1];
+    }
+}

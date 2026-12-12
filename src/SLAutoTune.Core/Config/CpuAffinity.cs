@@ -10,13 +10,18 @@ namespace SLAutoTune.Core.Config;
 /// </summary>
 public sealed record AffinityOption(string Kind, string Title, ulong Mask, string Why)
 {
+    /// <summary>
+    /// The job worker count measured with these CPUs (a set of only a few cores: the workers sized to fit them), or null
+    /// for the config's own.
+    /// </summary>
+    public int? Workers { get; init; }
     /// <summary>The mask as Windows' start /affinity takes it, e.g. "FFC".</summary>
     public string Hex => CpuAffinity.Hex(Mask);
     /// <summary>The CPU numbers, e.g. "2-11".</summary>
     public string Cpus => CpuAffinity.CpuList(Mask);
     public string LaunchOption => CpuAffinity.LaunchOption(Mask);
     /// <summary>"every core but the first (CPUs 2-15)", or "CPUs 2-15" for a set someone named.</summary>
-    public string Label => Kind == CpuAffinity.KindCustom ? Title : $"{Title} (CPUs {Cpus})";
+    public string Label => (Kind == CpuAffinity.KindCustom ? Title : $"{Title} (CPUs {Cpus})") + (Workers is int w ? $" with {w} job workers" : "");
 }
 
 /// <summary>
@@ -29,8 +34,12 @@ public static class CpuAffinity
     public const string KindCcd = "ccd";
     public const string KindPCores = "p-cores";
     public const string KindReserve = "reserve";
+    /// <summary>Every core but the first two: measured by versions before 1.4 (their reports still name it).</summary>
     public const string KindReserveTwo = "reserve-2";
     public const string KindOnePerCore = "one-per-core";
+    public const string KindCompact = "compact";
+    /// <summary>Not a set of CPUs: every CPU with the job workers of a <see cref="KindCompact"/> set, which tells their share apart.</summary>
+    public const string KindWorkers = "workers";
     public const string KindCustom = "custom";
 
     /// <summary>
@@ -264,16 +273,6 @@ public static class CpuAffinity
             "Windows does much of its own work and handles many device interrupts on the first core; keeping the game off it leaves that core to them");
     }
 
-    /// <summary>Every core but the first two, or null when fewer than <paramref name="minCores"/> would be left.</summary>
-    private static AffinityOption? ReserveTwo(CpuInfo cpu, int minCores)
-    {
-        if (cpu.CoreMasks.Count < 2) return null;
-        ulong m = cpu.AllMask & ~(cpu.CoreMasks[0] | cpu.CoreMasks[1]);
-        if (m == 0 || CoresIn(cpu, m) < minCores) return null;
-        return new AffinityOption(KindReserveTwo, "every core but the first two", m,
-            "two cores left to Windows and other programs (Discord, a browser, overlays) instead of one");
-    }
-
     /// <summary>
     /// One logical processor of each core but the first, on CPUs with SMT/Hyper-Threading (the cores' second threads
     /// left to everything else), or null.
@@ -287,6 +286,27 @@ public static class CpuAffinity
         return new AffinityOption(KindOnePerCore, "one thread of each core but the first", m,
             "one thread of each core: the game's threads never share a core with each other and the cores' second threads are left to " +
             "everything else, much like SMT/Hyper-Threading off for the game alone" + FirstCoreFree);
+    }
+
+    /// <summary>
+    /// The game on only <paramref name="cores"/> cores, the last ones of its best group (the P-cores, the CCD with the
+    /// V-Cache or the larger L3, else every core but the first), with the job workers sized to them (the cores minus 2
+    /// for the main and render threads, at least 2); null when the group has no more cores than that. A few busy cores
+    /// stay at full clock between frames instead of the game's threads waking sleeping cores, and the rest of the CPU is
+    /// left to everything else.
+    /// </summary>
+    private static AffinityOption? Compact(CpuInfo cpu, int cores)
+    {
+        ulong group = (PCores(cpu, MinCoresForTest) ?? Ccd(cpu, MinCoresForTest))?.Mask ?? (cpu.AllMask & ~cpu.FirstCoreMask);
+        var inGroup = cpu.CoreMasks.Where(c => c != 0 && (c & group) == c && (c & cpu.FirstCoreMask) == 0).ToList();
+        if (inGroup.Count <= cores) return null;
+        ulong m = 0;
+        foreach (var c in inGroup.TakeLast(cores)) m |= c;
+        int workers = Math.Max(PriorRules.MinWorkers, cores - 2);
+        return new AffinityOption(KindCompact, $"only {cores} cores", m,
+            $"the game on {cores} cores with {workers} job workers (the main and render threads take a core each): fewer cores stay busy and at " +
+            "full clock between frames instead of waking from sleep, and the rest of the CPU is left to everything else")
+            { Workers = workers };
     }
 
     /// <summary>CPUs someone named for the CPU affinity test (slauto-tune affinity 2-15).</summary>
@@ -305,6 +325,15 @@ public static class CpuAffinity
         if (skip.Length > 0) return null;
         var plan = PCores(cpu, MinCores) ?? Ccd(cpu, MinCores);
         if (plan != null) return plan;
+        // Cores all of one kind: keeping the game off the first core never measured faster (Ryzen 7 7800X3D four times,
+        // 9800X3D once, all within 1%), so tunes leave it to the CPU affinity test unless --affinity-check asks.
+        bool kinds = cpu.IsHybrid || cpu.IsMultiCcd || PCores(cpu, MinCoresForTest) != null || Ccd(cpu, MinCoresForTest) != null;
+        if (!closer && !kinds)
+        {
+            skip = "this CPU's cores are all of one kind, where keeping the game off the first core has never measured faster; the CPU affinity & " +
+                   "priority test (menu 4) measures it and smaller sets of cores (--affinity-check runs it in the tune)";
+            return null;
+        }
         int need = closer ? MinCoresForTest + 1 : MinCoresForReserve;
         if (cpu.CoreMasks.Count < need || Reserve(cpu, need - 1) is not { } reserve)
         {
@@ -317,9 +346,9 @@ public static class CpuAffinity
 
     /// <summary>
     /// The CPU sets the CPU affinity test measures (slauto-tune affinity), each leaving the first core free: the CCD,
-    /// the P-cores or AMD's full-size cores where the CPU has them, every core but the first, every core but the first two (8 cores or more),
-    /// and one thread per core (with SMT/Hyper-Threading). Empty when the CPU has too few cores (<paramref name="skip"/>
-    /// says why).
+    /// the P-cores or AMD's full-size cores where the CPU has them, every core but the first, one thread per core (with
+    /// SMT/Hyper-Threading), and only 4 and only 3 cores (with job workers sized to them). Empty when the CPU has too few
+    /// cores (<paramref name="skip"/> says why).
     /// </summary>
     public static List<AffinityOption> TestOptions(CpuInfo cpu, out string skip)
     {
@@ -337,8 +366,12 @@ public static class CpuAffinity
         Add(PCores(cpu, MinCoresForTest));
         Add(Ccd(cpu, MinCoresForTest));
         Add(Reserve(cpu, MinCoresForTest));
-        if (cpu.CoreMasks.Count >= 8) Add(ReserveTwo(cpu, MinCoresForTest));
+        // Every core but the first two is not measured any more: in every test so far it did no better than every core
+        // but the first (and never better than every CPU).
         Add(OnePerCore(cpu, MinCoresForTest));
+        // A few cores only, with the workers sized to them (measured with a quick round first, like every set).
+        Add(Compact(cpu, 4));
+        Add(Compact(cpu, 3));
         if (list.Count == 0)
             skip = $"this CPU has {cpu.CoreMasks.Count} cores: with the first one left free the game would keep fewer than {MinCoresForTest}";
         return list;

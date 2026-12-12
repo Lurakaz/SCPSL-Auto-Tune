@@ -148,6 +148,22 @@ public static class PriorityTests
                    p.Note.Contains("CPU priority High", StringComparison.Ordinal), "the runs at normal priority were not: not measured");
             T.True(lasso.Runs.Where(r => r.Counted && !r.Config.HighPriority).All(r => r.PriorityOther == "CPU priority High"), "the runs record it");
 
+            // This version sets the priority back within a second: a change that did not come back is noted, the result counts.
+            var setBack = NewState(ProfileTests.Ryzen7600X());
+            var e4 = new SimExecutor(WithPriority(1.05), SimulationTests.Gauss1, 5203)
+                { PriorityOther = "CPU priority High, I/O priority High, GPU priority High", PriorityBy = "Process Lasso (running)", PriorityResets = 0 };
+            Run(Opts(), setBack, e4);
+            T.True(setBack.Priority is { Outcome: not AffinityOutcome.NotMeasured } sb && sb.Note.Contains("set by Process Lasso (running)", StringComparison.Ordinal) &&
+                   sb.Note.Contains("set its own priority back", StringComparison.Ordinal), $"set back once at the start: measured, with a note: {setBack.Priority?.Note}");
+            var fought = NewState(ProfileTests.Ryzen7600X());
+            var e5 = new SimExecutor(WithPriority(1.05), SimulationTests.Gauss1, 5204)
+                { PriorityOther = "CPU priority High", PriorityBy = "Process Lasso (running)", PriorityResets = 7 };
+            Run(Opts(), fought, e5);
+            T.True(fought.Priority is { Outcome: AffinityOutcome.NotMeasured } fp && fp.Note.Contains("set back 7 times", StringComparison.Ordinal) &&
+                   fp.Note.Contains("set by Process Lasso", StringComparison.Ordinal), $"changed again and again: not measured: {fought.Priority?.Note}");
+            T.True(fought.Runs.First(r => r.PriorityOther != null).PriorityContested && !setBack.Runs.First(r => r.PriorityOther != null).PriorityContested,
+                "contested from 3 resets on");
+
             var partial = NewState(ProfileTests.Ryzen7600X());
             var e3 = new SimExecutor(WithPriority(1.05), SimulationTests.Gauss1, 5202) { PriorityPartial = "GPU priority Normal" };
             Run(Opts(), partial, e3);
@@ -257,6 +273,62 @@ public static class PriorityTests
             T.True(back.SameAs(s) && !back.SameAs(new GamePrioritySettings { GameExe = s.GameExe, HighPriority = true }), "JSON round trip, SameAs");
         });
 
+        T.Run("Keep boot.config: the tuned lines set again on a reset file, every other line kept", () =>
+        {
+            static byte[] B(string x) => System.Text.Encoding.UTF8.GetBytes(x);
+            const string stock = "gfx-enable-gfx-jobs=1\ngfx-threading-mode=3\nwait-for-native-debugger=0\nhdr-display-enabled=0\nbuild-guid=aa\ngc-max-time-slice=3\n";
+            const string tuned = "gfx-enable-gfx-jobs=1\ngfx-threading-mode=6\nwait-for-native-debugger=0\nhdr-display-enabled=0\nbuild-guid=aa\n" +
+                                 "job-worker-count=3\n";
+            var lines = KeptBootConfig.FromDocument(BootConfigDocument.Parse(B(tuned)));
+            T.True(KeptBootConfig.Problem(lines) == null, "the lines of a tuned file can be kept");
+            T.True(lines.Single(l => l.Key == "job-worker-count").Value == "3" && lines.Single(l => l.Key == "gfx-threading-mode").Value == "6", "tuned values");
+            T.True(lines.All(l => l.Key != "build-guid" && l.Key != "hdr-display-enabled"), "lines it does not tune are not kept");
+
+            // A game update: the game's own file, with a new build-guid and a line it did not have before.
+            var reset = BootConfigDocument.Parse(B(stock.Replace("build-guid=aa", "build-guid=bb", StringComparison.Ordinal) + "new-unity-line=1\n"));
+            var changes = KeptBootConfig.Apply(reset, lines);
+            T.True(changes.SequenceEqual(new[] { "gfx-threading-mode: 3 -> 6", "job-worker-count: (absent) -> 3", "gc-max-time-slice: 3 -> (removed)" }),
+                string.Join("; ", changes));
+            T.Eq("3", reset.Get("job-worker-count"), "job workers set again");
+            T.Eq("6", reset.Get("gfx-threading-mode"), "threading mode set again");
+            T.Eq("bb", reset.Get("build-guid"), "the new build-guid stays");
+            T.Eq("1", reset.Get("new-unity-line"), "a line the update added stays");
+            T.True(UnityBootReader.Problem(reset.ToBytesForGame()) == null, "the game reads the result");
+            T.True(KeptBootConfig.Apply(reset, lines).Count == 0, "nothing to do the second time");
+
+            // A tuned file that removed a line: the line is removed again.
+            var removed = KeptBootConfig.WithLine(lines, "job-worker-count", null);
+            var again = BootConfigDocument.Parse(B(tuned));
+            T.True(KeptBootConfig.Apply(again, removed).SequenceEqual(new[] { "job-worker-count: 3 -> (removed)" }), "a removed line goes again");
+
+            T.True(KeptBootConfig.Problem(new[] { new BootLine("build-guid", "x") }) != null, "never a key it does not tune");
+            T.True(KeptBootConfig.Problem(new[] { new BootLine("job-worker-count", "3\nbuild-guid=x") }) != null, "never a value with a line break");
+            T.True(KeptBootConfig.Problem(new[] { new BootLine("job-worker-count", "3 ") }) != null, "never a value with spaces");
+
+            var settings = new GamePrioritySettings { GameExe = @"D:\SteamLibrary\steamapps\common\SCP Secret Laboratory\SCPSL.exe", BootConfig = lines, BootConfigEngine = "6000.0.43f1 (97272b72f107)" };
+            T.True(settings.Problem() == null && settings.DoesAnything && settings.KeepsBootConfig, "Keep boot.config alone is something to set");
+            T.Eq(@"D:\SteamLibrary\steamapps\common\SCP Secret Laboratory\SCPSL_Data\boot.config", settings.BootConfigPath, "the game's boot.config");
+            T.Eq("your tuned boot.config kept after game updates", settings.Words, "words");
+            var back = Json.Deserialize<GamePrioritySettings>(Json.Serialize(settings))!;
+            T.True(back.SameAs(settings) && back.BootConfig!.SequenceEqual(lines), "JSON round trip");
+            T.True(!back.SameAs(new GamePrioritySettings { GameExe = settings.GameExe, BootConfig = lines }), "another engine is other settings");
+            T.True(new GamePrioritySettings { GameExe = settings.GameExe, BootConfig = new() { new BootLine("build-guid", "x") } }.Problem() != null, "bad lines are refused");
+            T.True(new GamePrioritySettings { GameExe = settings.GameExe, BootConfig = lines, BootConfigEngine = "6000\u0007" }.Problem() != null, "an odd engine text is refused");
+        });
+
+        T.Run("Game priority: a set of few cores keeps its job workers, and the count to put back", () =>
+        {
+            var s = new GamePrioritySettings { GameExe = @"C:\x\SCPSL.exe", Cpus = "F0", CpusWorkers = 2, WorkersBefore = "3" };
+            T.True(s.Problem() == null, "valid");
+            T.Eq("the game kept on CPUs 4-7 (with 2 job workers)", s.Words, "words");
+            T.True(new GamePrioritySettings { GameExe = @"C:\x\SCPSL.exe", HighPriority = true, CpusWorkers = 2 }.Problem() != null, "workers without CPUs");
+            T.True(new GamePrioritySettings { GameExe = @"C:\x\SCPSL.exe", Cpus = "F0", CpusWorkers = 1 }.Problem() != null, "fewer than 2 workers");
+            T.True(new GamePrioritySettings { GameExe = @"C:\x\SCPSL.exe", Cpus = "F0", CpusWorkers = 2, WorkersBefore = "3;x" }.Problem() != null, "an odd count to put back");
+            T.True(new GamePrioritySettings { GameExe = @"C:\x\SCPSL.exe", Cpus = "F0", CpusWorkers = 2, WorkersBefore = "" }.Problem() == null, "no line before: fine");
+            var back = Json.Deserialize<GamePrioritySettings>(Json.Serialize(s))!;
+            T.True(back.SameAs(s) && !back.SameAs(new GamePrioritySettings { GameExe = s.GameExe, Cpus = "F0" }), "JSON round trip, SameAs");
+        });
+
         T.Run("the scheduled task: SYSTEM, at startup and sign-in, no time limit, the agent argument", () =>
         {
             string xml = GamePriorityTask.Xml(@"C:\Program Files\SL Auto-Tune\slauto-tune.exe", @"C:\Program Files\SL Auto-Tune");
@@ -279,6 +351,15 @@ public static class PriorityTests
             var doc2 = new XmlDocument();
             doc2.LoadXml(odd);
             T.True(doc2.InnerXml.Contains("A&amp;B &lt;x&gt;", StringComparison.Ordinal), "a path with & and < is escaped");
+        });
+
+        T.Run("Game priority's task knows a benchmark run by its command line", () =>
+        {
+            T.True(GamePriority.IsBenchmarkLaunch("\"C:\\Games\\SCPSL.exe\" -logFile C:\\x\\runs\\004-dx11\\player.log -force-d3d11 +connect 127.0.0.1:7779"),
+                "a benchmark launch");
+            T.True(!GamePriority.IsBenchmarkLaunch("\"C:\\Games\\SCPSL.exe\" -steam"), "a normal launch from Steam");
+            T.True(!GamePriority.IsBenchmarkLaunch("\"C:\\Games\\SCPSL.exe\" +connect 51.68.1.2:7777"), "joining a server from a link");
+            T.True(!GamePriority.IsBenchmarkLaunch(null), "unknown");
         });
 
         T.Run("Process Lasso rules for SCPSL.exe", () =>
@@ -341,7 +422,7 @@ public static class PriorityTests
         T.Run("the last measurements: high priority and CPUs", () =>
         {
             var state = NewState(ProfileTests.Ryzen7600X());
-            Run(Opts() with { AffinityCheck = AffinityCheck.Auto }, state, new SimExecutor(c =>
+            Run(Opts() with { AffinityCheck = AffinityCheck.On }, state, new SimExecutor(c =>
             {
                 var (a, l, l01) = SimulationTests.ReferenceTruth(c);
                 return c.AffinityMask != 0 ? (a * 1.05, l * 1.05, l01 * 1.05) : (a, l, l01);
@@ -349,7 +430,7 @@ public static class PriorityTests
             var cpus = CpuMeasurement.FromState(state, "quick tune")!;
             T.True(cpus.Faster && cpus.MaskValue == 0xFFC && cpus.Cpus == "2-11", $"the faster CPUs ({cpus.Cpus})");
             var none = NewState(ProfileTests.Ryzen7600X());
-            Run(Opts() with { AffinityCheck = AffinityCheck.Auto }, none, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 5601));
+            Run(Opts() with { AffinityCheck = AffinityCheck.On }, none, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 5601));
             T.True(CpuMeasurement.FromState(none, "quick tune") is { Faster: false }, "none faster: recorded as such");
             T.True(CpuMeasurement.FromState(NewState(ProfileTests.Ryzen7600X()), "x") == null && PriorityMeasurement.FromState(NewState(ProfileTests.Ryzen7600X()), "x") == null,
                 "nothing measured: nothing");

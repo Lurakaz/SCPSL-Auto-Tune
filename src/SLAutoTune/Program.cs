@@ -105,8 +105,12 @@ internal static class Entry
         {
             InstallSignalHandlers(app);
             if (cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo" or "crashes"))
+            {
                 RestoreGuard.RecoverIfNeeded(app.Ui);
+                SLAutoTune.Priority.GamePriorityService.UpdateIfOutdated(app.Ui);
+            }
 
+            OwnsInstance = owned;
             int rc = cmd == "menu" ? await MenuAsync(app) : await DispatchAsync(app, cmd);
             if (args.Has("json") && app.JsonResult != null)
                 Console.Out.WriteLine(Json.Serialize(app.JsonResult));
@@ -133,7 +137,23 @@ internal static class Entry
         }
     }
 
+    /// <summary>This process is the one SL Auto-Tune instance (no session runs in another).</summary>
+    private static bool OwnsInstance;
+
     public static async Task<int> DispatchAsync(App app, string cmd)
+    {
+        try
+        {
+            return await DispatchCoreAsync(app, cmd);
+        }
+        finally
+        {
+            // Personal details (IP addresses, SteamIDs, names) out of the results folder, once a command is done.
+            if (OwnsInstance) ResultsPrivacy.Sweep();
+        }
+    }
+
+    private static async Task<int> DispatchCoreAsync(App app, string cmd)
     {
         var ct = app.Cts.Token;
         return cmd switch
@@ -169,13 +189,13 @@ internal static class Entry
     /// <summary>The interactive menu: (key, command, extra args, title, note, group).</summary>
     private static readonly (string Key, string Cmd, string[] Extra, string Title, string Note, string Group)[] MenuItems =
     {
-        ("1", "tune", new[] { "--quick" }, "Quick tune", "~1.5-2.5 h  tunes the API you choose, then CPUs and priority", "TUNE"),
-        ("2", "tune", new[] { "--full" }, "Full tune", "~2.5-3.75 h  Vulkan vs DX12 vs DX11, wider search, CPUs, priority", "TUNE"),
+        ("1", "tune", new[] { "--quick" }, "Quick tune", "~45-90 min  tunes the API you choose", "TUNE"),
+        ("2", "tune", new[] { "--full" }, "Full tune", "~2.25-3.5 h  Vulkan vs DX12 vs DX11, wider search, high priority", "TUNE"),
         ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~25-40 min  which API is fastest on your PC", "TEST"),
-        ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~45-75 min  faster off the first core, or at high priority?", "TEST"),
+        ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h  sets of CPUs (down to 3 cores), then high priority", "TEST"),
         ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min  after GPU driver or game updates", "TEST"),
         ("6", "record", Array.Empty<string>(), "Match recording", "FPS of a real match on a server you join", "TEST"),
-        ("7", "priority", Array.Empty<string>(), "Game priority", "high CPU/GPU/I-O priority each time the game starts", "PLAY"),
+        ("7", "priority", Array.Empty<string>(), "Game priority", "high priority, CPUs, boot.config kept after updates", "PLAY"),
         ("8", "detect", Array.Empty<string>(), "Detect my PC", "hardware, game files and the starting config", "INFO"),
         ("9", "reports", Array.Empty<string>(), "Reports", "every tune, test and match recording so far", "INFO"),
         ("10", "params", Array.Empty<string>(), "What gets tested", "every tuned setting and why", "INFO"),
@@ -300,9 +320,15 @@ internal static class Entry
             var gp = SLAutoTune.Priority.GamePriorityService.Read(checkTask: false);
             if (gp.On && gp.Settings is { } settings)
             {
-                string what = (settings.HighPriority ? "high priority" : "") +
-                              (settings.CpuMask != 0 ? (settings.HighPriority ? ", " : "") + CpuAffinity.Words(settings.CpuMask) : "");
-                ui.Line(S("   PRIO   ", Dim), S("Game priority on", Good), S($"  ({what}{(gp.AgentRunning ? "" : "; its task is not running now")}, menu 7)", Dim));
+                var parts = new List<string>();
+                if (settings.HighPriority) parts.Add("high priority");
+                if (settings.CpuMask != 0) parts.Add(CpuAffinity.Words(settings.CpuMask));
+                if (settings.KeepsBootConfig) parts.Add("boot.config kept");
+                ui.Line(S("   PRIO   ", Dim), S("Game priority on", Good),
+                    S($"  ({string.Join(", ", parts)}{(gp.AgentRunning ? "" : "; its task is not running now")}, menu 7)", Dim));
+                // Keep boot.config stopped (the game's engine changed, the file is a link...): worth seeing at a glance.
+                if (settings.KeepsBootConfig && gp.Status?.BootConfigNote is string note)
+                    ui.Line(S("          ", Dim), S(Fit("Keep boot.config: " + note, ui.Width - 10), Neutral));
             }
         }
         catch (Exception) { }
@@ -469,33 +495,39 @@ Commands
                                Quick: asks which graphics API to tune (or --api; auto = the fastest in your
                                last API test, else the API the game uses). Full: measures Vulkan, DX12 and
                                DX11 first and steps finer. Both tune job workers, threading mode (Vulkan,
-                               DX12), graphics-jobs sync (DX11; full: every API), background workers, worker
-                               spin wait, job batching and the DX11 flip model. Then, for information only, the
-                               result on every CPU vs the game kept off the first core (on the rest of one CCD,
-                               of the P-cores or of AMD's full-size cores, else on every other core; CPUs with 6
-                               or more cores, with --affinity-check 4 or more, with --no-affinity-check never),
-                               and at normal vs high priority (--no-priority-check skips it). At the end it
-                               offers Game priority (--game-priority answers yes, --no-game-priority skips it).
+                               DX12), graphics-jobs sync (DX11; full: every API), job batching and the DX11
+                               flip model; the full tune also background workers and the worker spin wait.
+                               Then, for information only, the result on every CPU vs the game kept on its
+                               best cores (the P-cores, the V-Cache CCD, AMD's full-size cores; CPUs with two
+                               kinds of cores, other CPUs with --affinity-check, never with --no-affinity-
+                               check), and (full tune, or --priority-check) at normal vs high priority. At the
+                               end it offers Game priority and Keep boot.config (--game-priority and
+                               --keep-boot-config answer yes, --no-game-priority skips both).
                                A stopped tune continues with --resume (menu R); --fresh starts over.
        [--api auto|vulkan|dx11|dx12] [--resume|--fresh] [--no-apply]
        [--game-settings|--no-game-settings] [--strict-spec-rule] [--skip-shader-warmup]
-       [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check] [--no-priority-check]
+       [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check]
+       [--priority-check|--no-priority-check] [--game-priority] [--keep-boot-config|--no-keep-boot-config]
   apitest                      Vulkan shader warm-up (if needed), then Vulkan, DX12 and DX11 compared, each
        [--rounds N] [--no-apply]  with the settings that suit it; offers to switch to the winner.
   affinity [cpus ...]          CPU affinity and priority test (menu 4): your settings on every CPU vs the game
        [--rounds N]            kept on several sets of CPUs, each leaving the first core free (one CCD, the
-       [--no-priority]         P-cores or AMD's full-size cores, every core but the first, every core but the
-       [--priority-only]       first two, one thread per core), 3 rounds; a set that wins is measured again.
-                               Then normal vs high priority (CPU, GPU and I/O priority High, priority boost on).
-                               Or name the sets: "affinity 2-15 4-15" (CPU numbers as Task Manager shows them;
-                               "2-7+10-15" joins ranges). Changes nothing by itself; offers Game priority.
+       [--no-priority]         P-cores or AMD's full-size cores, every core but the first, one thread per
+       [--priority-only]       core, only 4 and only 3 cores with job workers sized to them, beside those
+                               workers on every CPU), a quick round first, then 3 rounds; a set that wins is
+                               measured again. Then normal vs high priority (CPU, GPU and I/O priority High,
+                               priority boost on). Or name the sets: "affinity 2-15 4-15" (CPU numbers as Task
+                               Manager shows them; "2-7+10-15" joins ranges). Changes nothing by itself;
+                               offers Game priority.
   priority [status|on|off]     Game priority (menu 7): a background task (a scheduled task that runs as SYSTEM
        [--cpus <set>]          from a copy of the tool in Program Files) sets the game's CPU, GPU and I/O
        [--every-cpu]           priority High and priority boost on (not with --cpus-only), and keeps it on the
        [--cpus-only]           CPUs a test found faster or --cpus, each time the game starts. It asks before
        [--insist]              it overrides another program's setting (Process Lasso, a launch option, Image
-                               File Execution Options); --insist sets them again whenever one changes them
-                               back. 'off' (or restore) removes it.
+       [--keep-boot-config]    File Execution Options); --insist sets them again whenever one changes them
+       [--no-keep-boot-config] back. Keep boot.config sets your tuned boot.config lines again when a game
+       [--keep-boot-config-only]  update (or Steam's file check) puts the game's own file back. 'off' (or
+                               restore) removes it.
   bench <configA> <configB>    Manual interleaved A/B (A B A B A). Config: "vulkan,w4,m6", "dx11,w2,m3,late",
         [--rounds N]           "stock,vulkan", "current", "current,nobatch", "dx11 w2 m3 late flip",
                                any key=value or -key boot.config reads, or a path to a boot.config file;

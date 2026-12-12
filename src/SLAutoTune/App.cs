@@ -18,8 +18,8 @@ public sealed class Args
         "skip-shader-warmup", "gc-log", "no-gc-log", "backup-cache", "restore-cache", "game-settings", "no-game-settings",
         "keep-harmful", "remove-harmful", "exact", "no-pause", "help", "h", "version", "i-understand",
         "all", "no-color", "ascii", "full-text", "basic-color", "bold", "italic", "reset",
-        "affinity-check", "no-affinity-check", "no-priority-check", "priority-only", "no-priority", "game-priority",
-        "no-game-priority", "every-cpu", "cpus-only", "insist",
+        "affinity-check", "no-affinity-check", "priority-check", "no-priority-check", "priority-only", "no-priority", "game-priority",
+        "no-game-priority", "every-cpu", "cpus-only", "insist", "keep-boot-config", "no-keep-boot-config", "keep-boot-config-only",
     };
 
     public string? Command { get; private set; }
@@ -110,6 +110,8 @@ public sealed class App
 
     public Args Args { get; set; }
     public ConsoleUi Ui { get; }
+    /// <summary>Programs that hook into the game, closed for the session that starts (named again when it ends).</summary>
+    public List<string> ClosedForSession { get; set; } = new();
     public ToolState Tool { get; } = ToolState.Load();
     public CancellationTokenSource Cts { get; private set; } = new();
 

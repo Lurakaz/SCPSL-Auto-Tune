@@ -84,7 +84,7 @@ public static class LadderTests
             T.Eq("", J(Tuner.Neighbours(new long[] { 2 }, 2, 2)), "nothing to compare on a one-value ladder");
         });
 
-        T.Run("the tunes find planted gains and follow them along the ladder", () =>
+        T.Run("the full tune finds planted gains and follows them to the fine steps; the quick tune leaves them out", () =>
         {
             // Clear steps, so this checks the search path rather than the decision rule's power (tested elsewhere):
             // bg: 4 is +4%, 5 and 6 are +8%. spin: 1 ms +2%, 2 ms +4%, 4 ms +8%.
@@ -93,14 +93,14 @@ public static class LadderTests
             for (int i = 0; i < n; i++)
             {
                 var q = Run(Opts(TuneMode.Quick, ApiChoice.Vulkan), new SimExecutor(truth, SimulationTests.Gauss1, 1100 + i)).Final;
-                if (q.BackgroundWorkers == 4) qBg++;          // 2 vs 1 and 4; 8 is above this CPU's ladder
-                if (q.SpinTimeNs == 2_000_000) qSpin++;       // 0.5 ms vs 125 us and 2 ms; 2 ms is the top of the quick ladder
+                if (q.BackgroundWorkers == 2) qBg++;          // the quick tune leaves both out (no gain on any PC so far)
+                if (q.SpinTimeNs == 500_000) qSpin++;
                 var f = Run(Opts(TuneMode.Full, ApiChoice.Auto), new SimExecutor(truth, SimulationTests.Gauss1, 1300 + i)).Final;
-                if (f.BackgroundWorkers == 5) fBg++;          // 2 vs 1, 3 and 4; then 5 (+4% more); 6 ties
-                if (f.SpinTimeNs == 4_000_000) fSpin++;       // 0.5 ms vs 125 us ... 2 ms; then 4 ms (+4% more)
+                if (f.BackgroundWorkers == 5) fBg++;          // quick round 1 and 4; 4 wins; its neighbours 3 and 5: 5 (+4% more); 6 ties
+                if (f.SpinTimeNs == 4_000_000) fSpin++;       // quick round 125 us and 2 ms; 2 ms wins; its neighbours: 4 ms (+4% more)
             }
-            Console.WriteLine($"        quick: bg 4 in {qBg}/{n}, spin 2 ms in {qSpin}/{n}; full: bg 5 in {fBg}/{n}, spin 4 ms in {fSpin}/{n}");
-            T.True(qBg >= n * 0.9 && qSpin >= n * 0.9, "the quick tune finds both");
+            Console.WriteLine($"        quick: bg 2 in {qBg}/{n}, spin 0.5 ms in {qSpin}/{n}; full: bg 5 in {fBg}/{n}, spin 4 ms in {fSpin}/{n}");
+            T.True(qBg == n && qSpin == n, "the quick tune leaves both as they are");
             T.True(fBg >= n * 0.85 && fSpin >= n * 0.85, "the full tune steps on to the better values");
         });
 

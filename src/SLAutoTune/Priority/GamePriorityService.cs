@@ -57,6 +57,78 @@ public static class GamePriorityService
         return new State(installed, task, settings, installed && AgentRunning(), status, problem);
     }
 
+    /// <summary>
+    /// After SL Auto-Tune wrote a new boot.config <paramref name="doc"/> (a tune's result, a set of CPUs' job workers):
+    /// Keep boot.config, when on, keeps that file from now on instead of the lines it kept before. True when updated.
+    /// </summary>
+    public static bool KeepNewBootConfig(BootConfigDocument doc)
+    {
+        var st = Read(checkTask: false);
+        if (st.Settings is not { KeepsBootConfig: true } settings || settings.Problem() != null) return false;
+        settings.BootConfig = KeptBootConfig.FromDocument(doc);
+        settings.BootConfigEngine = Platform.GameEngine.Version(settings.GameExe);
+        settings.ChangedUtc = DateTime.UtcNow;
+        Json.WriteFileAtomic(SettingsPath, Json.Serialize(settings));
+        return true;
+    }
+
+    /// <summary>
+    /// After SL Auto-Tune changed one line of boot.config (the job workers of a set of CPUs): Keep boot.config, when on,
+    /// keeps that line from now on (the other kept lines stay as they are). True when updated.
+    /// </summary>
+    public static bool KeepLine(string key, string? value)
+    {
+        var st = Read(checkTask: false);
+        if (st.Settings is not { KeepsBootConfig: true } settings || settings.Problem() != null) return false;
+        settings.BootConfig = KeptBootConfig.WithLine(settings.BootConfig!, key, value);
+        settings.ChangedUtc = DateTime.UtcNow;
+        Json.WriteFileAtomic(SettingsPath, Json.Serialize(settings));
+        return true;
+    }
+
+    /// <summary>
+    /// The lines Keep boot.config would keep from the game's boot.config as it is now, or null when it has nothing tuned
+    /// to keep (SL Auto-Tune has not changed it: it matches the original in every line kept) or cannot be read.
+    /// </summary>
+    public static List<BootLine>? TunedBootLines(Game.GameInstall game)
+    {
+        try
+        {
+            string orig = Path.Combine(AppPaths.OriginalBackup, "boot.config");
+            if (!File.Exists(orig)) return null;
+            var now = KeptBootConfig.FromDocument(BootConfigDocument.Parse(File.ReadAllBytes(game.BootConfigPath)));
+            var was = KeptBootConfig.FromDocument(BootConfigDocument.Parse(File.ReadAllBytes(orig)));
+            return now.SequenceEqual(was) ? null : now;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Game priority installed by an older version of SL Auto-Tune: its background task is updated to this version (its
+    /// fixes, and what new settings need), with the same settings. Quietly does nothing otherwise.
+    /// </summary>
+    public static void UpdateIfOutdated(ConsoleUi ui)
+    {
+        try
+        {
+            if (!File.Exists(SettingsPath)) return;
+            var st = Read(checkTask: false);
+            if (st.Settings is not { } settings || settings.Problem() != null) return;
+            if (!System.Version.TryParse(settings.ToolVersion, out var installed) || !System.Version.TryParse(App.Version, out var mine) ||
+                installed >= mine)
+                return;
+            Install(ui, settings);
+            ui.Info($"Game priority: its background task was updated from version {settings.ToolVersion} to {App.Version}.");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            ui.Warn("Game priority: its background task could not be updated to this version: " + ex.Message);
+        }
+    }
+
     /// <summary>The background agent runs now.</summary>
     public static bool AgentRunning()
     {

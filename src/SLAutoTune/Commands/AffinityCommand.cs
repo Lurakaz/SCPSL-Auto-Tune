@@ -106,9 +106,9 @@ public static class AffinityCommand
         bool skipWarmup = a.Has("skip-shader-warmup");
         bool warm = BenchSession.ShaderCacheWarm(app, profile, game, ExtraKeys.PipelineKey(doc));
         bool warmup = config.Api == GraphicsApi.Vulkan && !warm && !skipWarmup;
-        ShowPlan(ui, profile, sets, settings, rounds, warmup, named: a.Positionals.Count > 0, priority);
-        BenchSession.WarnAboutHooks(ui);
+        ShowPlan(ui, profile, sets, settings, rounds, warmup, named: a.Positionals.Count > 0, priority, doc.Get(ManagedKeys.JobWorkerCount));
         ui.ConfirmStart(priority ? "start the CPU affinity and priority test" : "start the CPU affinity test");
+        app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
         // ---- nothing was written before this point ----
         string dir = BenchSession.NewSessionDir("affinity");
@@ -150,7 +150,9 @@ public static class AffinityCommand
                     if (sets.Count > 0)
                     {
                         ui.Phase("CPU affinity test", $"{settings}: every CPU vs {string.Join("; ", sets.Select(o => o.Label))}");
-                        rec = await tuner.AffinityTestAsync(config, sets, token, runsAfter: priority ? 2 * rounds : 0);
+                        rec = await tuner.AffinityTestAsync(config, sets, token, runsAfter: priority ? 2 * rounds : 0,
+                            currentWorkers: int.TryParse(doc.Get(ManagedKeys.JobWorkerCount), System.Globalization.NumberStyles.Integer,
+                                System.Globalization.CultureInfo.InvariantCulture, out int cw) ? cw : null);
                     }
                     if (priority)
                     {
@@ -212,10 +214,21 @@ public static class AffinityCommand
 
     /// <summary>The plan card: the settings, the sets, high priority, the runs and what happens to the game.</summary>
     public static void ShowPlan(ConsoleUi ui, SystemProfile profile, IReadOnlyList<AffinityOption> sets, string settings, int rounds, bool warmup,
-        bool named, bool priority = true)
+        bool named, bool priority = true, string? currentWorkers = null)
     {
-        // The priority comparison reuses the last run on every CPU as its first baseline run when it follows the sets.
-        int runs = (sets.Count > 0 ? 1 + 2 * rounds * sets.Count : 0) + (priority ? 2 * rounds + (sets.Count > 0 ? 0 : 1) : 0);
+        // A set of only a few cores brings its job workers on every CPU along (unless your settings have that count).
+        int? fileWorkers = int.TryParse(currentWorkers, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture,
+            out int fw) ? fw : null;
+        int controls = sets.Where(s => s.Kind == CpuAffinity.KindCompact && s.Workers != null && s.Workers != fileWorkers)
+                           .Select(s => s.Workers).Distinct().Count();
+        int candidates = sets.Count + controls;
+        // With several, a quick round first; then 3 rounds for those that look faster (all of them at most). The priority
+        // comparison reuses the last run on every CPU as its first baseline run when it follows the sets.
+        int screenRuns = candidates > 1 ? 1 + 2 * candidates : 0;
+        int fullRuns = candidates > 0 ? 1 + 2 * rounds * candidates : 0;
+        int priorityRuns = priority ? 2 * rounds + (candidates > 0 ? 0 : 1) : 0;
+        int runsMin = (candidates > 1 ? screenRuns : fullRuns) + priorityRuns;
+        int runsMax = screenRuns + fullRuns + priorityRuns;
         var rows = new List<Span[]>
         {
             new[] { S("Settings  ", Dim), S(settings, Strong), S("  (as they are now; nothing is changed)", Dim) },
@@ -223,11 +236,17 @@ public static class AffinityCommand
         };
         for (int i = 0; i < sets.Count; i++)
             rows.Add(new[] { S(i == 0 ? "Sets      " : "          ", Dim), S($"{i + 1}. {Cap(sets[i].Label)}", Text) });
+        if (controls > 0)
+            rows.Add(new[] { S("          ", Dim), S("+ the smaller sets' job workers on every CPU, so what the cores themselves add shows", Dim) });
         if (priority)
             rows.Add(new[] { S("Priority  ", Dim), S($"{(sets.Count > 0 ? $"{sets.Count + 1}. " : "")}High priority ({GamePriority.Words}), on every CPU", Text) });
         string turns = sets.Count > 0 ? "every CPU between each set" + (priority ? " and high priority" : "") : "normal priority between each high priority run";
-        rows.Add(new[] { S("Runs      ", Dim), S((warmup ? "Vulkan shader warm-up (~8 min), " : "") + "one unmeasured launch, then " +
-                                                 $"{runs} measured runs in turns: {turns}, {rounds} rounds ({Minutes(runs, warmup)})", Text) });
+        string runsText = candidates > 1
+            ? $"a quick round of every set first ({screenRuns} runs); {rounds} rounds for each set that looks faster or smoother" +
+              (priority ? $", then high priority ({priorityRuns} runs)" : "") + $": {runsMin}-{runsMax} measured runs in turns, {turns} " +
+              $"({Minutes(runsMin, warmup, runsMax)})"
+            : $"{runsMin} measured runs in turns: {turns}, {rounds} rounds ({Minutes(runsMin, warmup)})";
+        rows.Add(new[] { S("Runs      ", Dim), S((warmup ? "Vulkan shader warm-up (~8 min), " : "") + "one unmeasured launch, then " + runsText, Text) });
         if (sets.Count > 0)
             rows.Add(new[] { S("A winner  ", Dim), S($"set of CPUs is measured once more on fresh runs ({2 * rounds}-{2 * rounds + 1} runs, about " +
                                                      $"{(int)Math.Round((2 * rounds + 1) * 2.2)} minutes) and counts only if it wins again", Text) });
@@ -239,11 +258,14 @@ public static class AffinityCommand
                                "To test other sets: slauto-tune affinity 2-15 4-15 (CPU numbers as Task Manager shows them).", Dim);
     }
 
-    /// <summary>"about 40-50 minutes": two minutes or so per run, the unmeasured launch, and the shader warm-up.</summary>
-    internal static string Minutes(int runs, bool warmup)
+    /// <summary>
+    /// "about 40-50 minutes": two minutes or so per run, the unmeasured launch, and the shader warm-up; from
+    /// <paramref name="runs"/> to <paramref name="runsMax"/> runs when how many depends on the results.
+    /// </summary>
+    internal static string Minutes(int runs, bool warmup, int? runsMax = null)
     {
         int min = (int)Math.Round((runs + 1) * 2.1) + (warmup ? 8 : 0);
-        int max = (int)Math.Round((runs + 1) * 2.5) + 3 + (warmup ? 8 : 0);
+        int max = (int)Math.Round(((runsMax ?? runs) + 1) * 2.5) + 3 + (warmup ? 8 : 0);
         return $"about {min}-{max} minutes";
     }
 

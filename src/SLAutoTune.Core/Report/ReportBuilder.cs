@@ -27,10 +27,13 @@ public static class ReportBuilder
         "baseline. Every test run is compared with the baseline runs right before and after it, so slow drift (heat, " +
         "background tasks) cancels out.",
         "FASTER means: faster in both rounds and at least 1.5% faster on average (1% lows at most 2% worse), or 1% lows at " +
-        "least 4% better in both rounds (average at most 1% worse). Small wins get one confirming round. Anything else is " +
-        "within run-to-run noise, and the current setting stays. On a PC whose runs vary by more than about 1%, all of these " +
-        "thresholds grow in proportion; on a quieter PC the average thresholds shrink the same way, down to +0.9%, once " +
-        "earlier comparisons have shown it (the noise line at the top says how much).",
+        "least 4% better in both rounds (average at most 1% worse). Small wins get one confirming round. A graphics API, job " +
+        "worker count or threading mode that is faster in both rounds but just under that (and the tuned config in the final " +
+        "check) gets two more rounds: over 4 rounds it must be faster in 3 and about a quarter less faster on average, as " +
+        "a mean of 4 rounds varies less. Anything else is within run-to-run noise, and the current setting stays. On a PC " +
+        "whose runs vary by more than about 1%, all of these thresholds grow in proportion; on a quieter PC the average " +
+        "thresholds shrink the same way, down to +0.9%, once earlier comparisons have shown it (the noise line at the top " +
+        "says how much).",
         "± after a difference: its 95% margin, from this session's run-to-run noise and the number of rounds. A " +
         "difference smaller than its margin can be chance.",
         "Quick check (fine-tuning): one round first; only promising settings (+0.5% avg or +3% 1% lows) get the full test.",

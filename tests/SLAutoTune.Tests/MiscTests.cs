@@ -9,6 +9,44 @@ public static class MiscTests
 {
     public static void All()
     {
+        T.Run("results folder: IP addresses, SteamIDs, names, the Windows user and PC name are hidden", () =>
+        {
+            const string server = "[2026-12-11 17:59:52.931 +03:00] Done, your server IP address is 95.12.225.77\n" +
+                                  "[2026-12-11 17:59:55.876 +03:00] Your server won't be visible on the public server list - (95.12.225.77)\n" +
+                                  "[x] 76561198967127797@steam authenticated from endpoint 127.0.0.1:57163. Player ID assigned: 3. Auth token serial number: Cc5IN2wM-SdsG1RJ9.\n" +
+                                  "[x] Nickname of 76561198967127797@steam is now the little birdie who told.\n" +
+                                  "[x] 123456789012345678@discord joined\n";
+            const string player = "Started Steam Client (Aerondight - 76561198967127797)\nOwner:Aerondight (76561198967127797)\n" +
+                                  "Connection IP set to 127.0.0.1, port: 7790\nConnecting to 81.226.60.76:7777!\n" +
+                                  "Driver 32.0.16.210 loaded, version 1.2.3.4\n" +
+                                  "Vulkan PSO: cache data not found [path=C:/Users/Lunar/AppData/Local/Temp/Northwood/SCPSL/vulkan_pso_cache.bin]\n" +
+                                  "Launch arguments: \"c:\\program files (x86)\\steam\\SCPSL.exe\" -logFile C:\\Users\\John Smith\\x\\player.log\n" +
+                                  "Hello DESKTOP-8NLHRG6, Aerondight's Lunaria\n";
+            const string registry = "07hint_keycard::-%(|::1\r\n13nickname::-%(|::Player DESKTOP-8NLHRG6\r\n00HideIP::-%(|::true\r\n";
+            const string json = "{\"sessionDir\": \"C:\\\\Users\\\\Lunar\\\\Downloads\\\\results\\\\x\", \"driver\": \"32.0.16.210\"}";
+
+            var names = new HashSet<string>(Redactor.Names(server).Concat(Redactor.Names(player)).Concat(Redactor.Names(registry)));
+            T.True(names.SetEquals(new[] { "Aerondight", "the little birdie who told", "Player DESKTOP-8NLHRG6" }), string.Join(" | ", names));
+
+            string s = Redactor.Redact(server, names, allIps: true, "Lunar", "DESKTOP-8NLHRG6");
+            T.True(!s.Contains("95.12.225.77") && s.Contains("server IP address is [ip]") && s.Contains("list - ([ip])"), s);
+            T.True(s.Contains("[steamid]@steam authenticated from endpoint 127.0.0.1:57163") && s.Contains("serial number: [hidden]"), s);
+            T.True(s.Contains("is now [name].") && s.Contains("[id]@discord"), s);
+
+            string p = Redactor.Redact(player, names, allIps: false, "Lunar", "DESKTOP-8NLHRG6");
+            T.True(!p.Contains("Aerondight") && !p.Contains("7656119") && !p.Contains("81.226.60.76") && p.Contains("Connecting to [ip]:7777!"), p);
+            T.True(p.Contains("Connection IP set to 127.0.0.1") && p.Contains("Driver 32.0.16.210 loaded, version 1.2.3.4"), "loopback and versions stay");
+            T.True(p.Contains("C:/Users/[user]/AppData") && p.Contains(@"C:\Users\[user]\x\player.log") && p.Contains("[pc]") && p.Contains("Lunaria"), p);
+
+            string r = Redactor.Redact(registry, names, allIps: false);
+            T.Eq("07hint_keycard::-%(|::1\r\n13nickname::-%(|::[name]\r\n00HideIP::-%(|::true\r\n", r, "registry.txt: the nickname only");
+
+            string j = Redactor.Redact(json, null, allIps: false, "Lunar", "PC");
+            T.Eq("{\"sessionDir\": \"C:\\\\Users\\\\[user]\\\\Downloads\\\\results\\\\x\", \"driver\": \"32.0.16.210\"}", j, "JSON paths");
+            T.True(Json.Deserialize<Dictionary<string, string>>(j) != null, "still valid JSON");
+            T.Eq(s, Redactor.Redact(s, names, allIps: true, "Lunar", "DESKTOP-8NLHRG6"), "a second pass changes nothing");
+        });
+
         T.Section("bench config specs");
         T.Run("specs fill missing values from the prior", () =>
         {
@@ -63,7 +101,7 @@ public static class MiscTests
             T.Eq("faster on average, but the 1% lows got worse: keeps the current setting", R(Cand(vk with { Workers = 5 }, false, (3.0, -4.0), (3.5, -3.0))), "faster, worse lows");
             // A noisy session: the decision and its words use the scaled thresholds.
             var noisyRec = new SLAutoTune.Core.Search.ComparisonRecord { Phase = "workers", Baseline = vk, NoiseAvgPct = 2.0, NoiseLow1Pct = 3.0 };
-            var noisyOpts = new SLAutoTune.Core.Stats.DecisionOptions { NoiseAvgPct = 2.0, NoiseLow1Pct = 3.0 };
+            var noisyOpts = new SLAutoTune.Core.Stats.DecisionOptions { NoiseAvgPct = 2.0, NoiseLow1Pct = 3.0, EscalateNearMisses = false };
             var nd = new[] { (3.0, 0.0), (2.4, 0.0) }.Select((r, i) => new SLAutoTune.Core.Stats.RoundDelta { RunIndex = i + 2, DAvgPct = r.Item1, DLow1Pct = r.Item2 }).ToList();
             var noisyCand = new SLAutoTune.Core.Search.CandidateResult { Config = vk with { Workers = 5 }, Rounds = nd, Decision = SLAutoTune.Core.Stats.DecisionRule.Decide(nd, noisyOpts) };
             T.Eq("faster, but within this PC's run-to-run noise (about 2.0% per run): keeps the current setting",

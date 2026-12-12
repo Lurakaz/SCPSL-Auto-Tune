@@ -116,7 +116,8 @@ public static unsafe class ProcessPriority
     /// when it cannot be opened.
     /// </summary>
     public static IntPtr Open(int pid, bool write = true)
-        => OpenProcess((write ? PROCESS_SET_INFORMATION : 0) | PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, pid);
+        => OpenProcess((write ? PROCESS_SET_INFORMATION | PROCESS_VM_READ : 0) | PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+            false, pid);
 
     public static void Close(IntPtr handle)
     {
@@ -250,6 +251,68 @@ public static unsafe class ProcessPriority
         }
         long parent = *(long*)(pbi + 40);
         return parent is > 0 and <= int.MaxValue ? (int)parent : null;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ReadProcessMemory(IntPtr process, IntPtr address, void* buffer, nuint size, out nuint read);
+
+    public const uint PROCESS_VM_READ = 0x0010;
+
+    /// <summary>
+    /// The process's command line, or null: Windows' ProcessCommandLineInformation (8.1 and later), else read from its
+    /// PEB (the handle then needs <see cref="PROCESS_VM_READ"/>).
+    /// </summary>
+    public static string? CommandLine(IntPtr process) => CommandLineQuery(process) ?? CommandLineFromPeb(process);
+
+    /// <summary>The command line from the process's PEB (x64: PEB.ProcessParameters at 0x20, its CommandLine at 0x70).</summary>
+    private static string? CommandLineFromPeb(IntPtr process)
+    {
+        byte* pbi = stackalloc byte[48];
+        try
+        {
+            if (NtQueryInformationProcess(process, 0, pbi, 48, out _) < 0) return null;
+            IntPtr peb = *(IntPtr*)(pbi + 8);
+            IntPtr parameters;
+            if (peb == IntPtr.Zero || !ReadProcessMemory(process, peb + 0x20, &parameters, (nuint)sizeof(IntPtr), out _) || parameters == IntPtr.Zero) return null;
+            byte* us = stackalloc byte[16];
+            if (!ReadProcessMemory(process, parameters + 0x70, us, 16, out _)) return null;
+            int length = *(ushort*)us;
+            IntPtr text = *(IntPtr*)(us + 8);
+            if (length == 0 || text == IntPtr.Zero) return "";
+            if (length > 65534) return null;
+            char* chars = stackalloc char[length / 2];
+            return ReadProcessMemory(process, text, chars, (nuint)length, out _) ? new string(chars, 0, length / 2) : null;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    private static string? CommandLineQuery(IntPtr process)
+    {
+        const int ProcessCommandLineInformation = 60;
+        int size = 4096;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            byte* buf = (byte*)NativeMemory.Alloc((nuint)size);
+            try
+            {
+                int status;
+                try { status = NtQueryInformationProcess(process, ProcessCommandLineInformation, buf, size, out int needed); if (status < 0 && needed > size) { size = needed; continue; } }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return null; }
+                if (status < 0) return null;
+                // UNICODE_STRING: Length (bytes), MaximumLength, padding, Buffer (pointing into this buffer).
+                int length = *(ushort*)buf;
+                char* text = *(char**)(buf + 8);
+                return length == 0 || text == null ? "" : new string(text, 0, length / 2);
+            }
+            finally
+            {
+                NativeMemory.Free(buf);
+            }
+        }
+        return null;
     }
 
     private static string Win32Message()

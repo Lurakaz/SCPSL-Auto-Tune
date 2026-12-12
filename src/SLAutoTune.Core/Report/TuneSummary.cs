@@ -95,10 +95,16 @@ public static class TuneSummary
         if (mhz.Count < 6) return new ClockInfo($"the CPU ran at {range} during the measurements", Tone.Info, 0, 0);
         double spread = Math.Sqrt(mhz.Sum(x => x * x) / mhz.Count) * 100;
         double corr = Correlation(fps, mhz);
+        // 1.3 recorded Task Manager's Speed (the average over every core, idle ones too), which also rises with the load.
+        bool allCores = s.ToolVersion.StartsWith("1.3.", StringComparison.Ordinal);
         if (spread >= 1.0 && corr >= 0.6)
-            return new ClockInfo(string.Create(Ci, $"the CPU clock varied by about {spread:0.0}% between runs of the same settings ({range}), and the ") +
-                                 "frame rate followed it: the CPU boosts less when it is hot or at its power limit, which is much of this PC's run-to-run " +
-                                 "noise; better cooling (or a fixed clock) makes runs steadier", Tone.Neutral, spread, corr);
+            return new ClockInfo(allCores
+                ? string.Create(Ci, $"the CPU clock (the average over all cores, which also follows the load) varied by about {spread:0.0}% between runs ") +
+                  $"of the same settings ({range}), and the frame rate moved with it: the CPU may boost less when it is hot or at its power limit " +
+                  "(SL Auto-Tune 1.4 and later measure the clock of the working cores, which tells the two apart)"
+                : string.Create(Ci, $"the CPU clock varied by about {spread:0.0}% between runs of the same settings ({range}), and the ") +
+                  "frame rate followed it: the CPU boosts less when it is hot or at its power limit, which is much of this PC's run-to-run " +
+                  "noise; better cooling (or a fixed clock) makes runs steadier", Tone.Neutral, spread, corr);
         if (spread < 0.5)
             return new ClockInfo($"the CPU clock stayed steady ({range}), so the run-to-run noise does not come from it", Tone.Info, spread, corr);
         return new ClockInfo(string.Create(Ci, $"the CPU ran at {range}, about {spread:0.0}% apart between runs of the same settings"), Tone.Info, spread, corr);
@@ -287,8 +293,8 @@ public static class TuneSummary
         AddSearchRow(rows, s, keptInstead, "Job workers", new[] { "workers", "workers-recheck" }, c => c.Workers.ToString(Ci), c => $"{c.Workers}");
         AddSearchRow(rows, s, keptInstead, "Threading mode", new[] { "mode" }, ModeValue, c => $"mode {ModeValue(c)}", lows: true);
         AddSearchRow(rows, s, keptInstead, "Graphics-jobs sync", new[] { "sync" }, SyncValue, SyncValue);
-        AddSearchRow(rows, s, keptInstead, "Background workers", new[] { "bg" }, c => c.BackgroundWorkers.ToString(Ci), c => $"{c.BackgroundWorkers}");
-        AddSearchRow(rows, s, keptInstead, "Worker spin wait", new[] { "spin" }, c => ConfigText.SpinWords(c.SpinTimeNs), c => ConfigText.SpinWords(c.SpinTimeNs));
+        AddSearchRow(rows, s, keptInstead, "Background workers", new[] { "bg-screen", "bg" }, c => c.BackgroundWorkers.ToString(Ci), c => $"{c.BackgroundWorkers}");
+        AddSearchRow(rows, s, keptInstead, "Worker spin wait", new[] { "spin-screen", "spin" }, c => ConfigText.SpinWords(c.SpinTimeNs), c => ConfigText.SpinWords(c.SpinTimeNs));
 
         foreach (var r in s.ExtraResults)
             rows.Add(ExtraRow(r, keptInstead));
@@ -460,6 +466,9 @@ public static class TuneSummary
             bool second = again != null && c2 is { FailReason: null };
             string reason = a.Outcome switch
             {
+                // A smaller set and its job workers on every CPU: what the CPUs themselves added (the attribution's note).
+                AffinityOutcome.NoGain or AffinityOutcome.Slower when a.Kind is CpuAffinity.KindCompact or CpuAffinity.KindWorkers && a.Note.Length > 0 => a.Note,
+                AffinityOutcome.Faster when a.Kind == CpuAffinity.KindCompact && a.Note.Length > 0 => a.Note,
                 AffinityOutcome.Faster when first && second => $"faster in both comparisons (the second one: {ConfigText.Reason(again!, c2!)})",
                 AffinityOutcome.NotConfirmed when first && second => $"faster in the first comparison, but not in a second one on fresh runs ({ConfigText.Reason(again!, c2!)})",
                 AffinityOutcome.Slower or AffinityOutcome.NoGain when first => ConfigText.Reason(rec!, c1!),
@@ -518,11 +527,14 @@ public static class TuneSummary
         CpuAffinity.KindReserve => "all but 1st core",
         CpuAffinity.KindReserveTwo => "all but 2 cores",
         CpuAffinity.KindOnePerCore => "1 thread per core",
+        CpuAffinity.KindCompact or CpuAffinity.KindWorkers => a.Title.Replace("only ", "", StringComparison.Ordinal)
+                                                                     .Replace(" with ", ", ", StringComparison.Ordinal)
+                                                                     .Replace(" job workers", " workers", StringComparison.Ordinal),
         _ => a.Title,
     };
 
     /// <summary>"every core but the first (CPUs 2-15)", or "CPUs 2-15" for a set someone named.</summary>
-    public static string SetWords(AffinityResult a) => a.Kind == CpuAffinity.KindCustom ? a.Title : $"{a.Title} (CPUs {a.Cpus})";
+    public static string SetWords(AffinityResult a) => a.Kind is CpuAffinity.KindCustom or CpuAffinity.KindWorkers ? a.Title : $"{a.Title} (CPUs {a.Cpus})";
 
     /// <summary>The test's result in one sentence (null when nothing was measured).</summary>
     private static (string, Tone)? AffinityHeadline(TuneState s)
@@ -555,7 +567,9 @@ public static class TuneSummary
         if (rows.FirstOrDefault(r => r.Result.Best) is { } best)
             return ($"the game is faster kept on {SetWords(best.Result)}: {Pct(best.Result.ConfirmAvgPct ?? 0)} average FPS, " +
                     $"{Pct(best.Result.ConfirmLow1Pct ?? 0)} 1% lows vs every CPU, in two comparisons", Tone.Good);
-        var measured = rows.Where(r => r.Result.Outcome is AffinityOutcome.Slower or AffinityOutcome.NoGain or AffinityOutcome.NotConfirmed).ToList();
+        // The smaller sets' workers on every CPU are not a set of CPUs: they only tell the CPUs' share apart.
+        var measured = rows.Where(r => r.Result.Kind != CpuAffinity.KindWorkers &&
+                                       r.Result.Outcome is AffinityOutcome.Slower or AffinityOutcome.NoGain or AffinityOutcome.NotConfirmed).ToList();
         if (measured.Count == 0)
         {
             if (rows.Count > 0 && rows.All(r => r.Result.Outcome is AffinityOutcome.Failed or AffinityOutcome.NotMeasured))
@@ -618,6 +632,7 @@ public static class TuneSummary
                     ? c.EnvironmentFailure ? "not measured (the game kept failing to start, also with other settings)" : "dropped (the game could not run it)"
                     : lows ? $"{Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows"
                     : Pct(c.Decision.MeanAvgPct);
+                if (c.FailReason == null && ConfigText.IsScreen(r.Phase)) d += " (quick check)";
                 details.Add($"{label(c.Config)} vs {value(r.Baseline)}: {d}");
             }
         }

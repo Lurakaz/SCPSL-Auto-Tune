@@ -60,7 +60,7 @@ public sealed class GameFiles
         if (readOnly) File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
         try
         {
-            using (var fs = new FileStream(path, mustExist ? FileMode.Open : FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
+            using (var fs = OpenForWrite(path, mustExist))
             {
                 fs.Position = 0;
                 fs.Write(bytes, 0, bytes.Length);
@@ -74,6 +74,25 @@ public sealed class GameFiles
         finally
         {
             if (readOnly) File.SetAttributes(path, attrs);
+        }
+    }
+
+    /// <summary>
+    /// Opens a file to rewrite it; a moment's sharing violation (Game priority's task checking boot.config, an antivirus
+    /// scan) is waited out.
+    /// </summary>
+    private static FileStream OpenForWrite(string path, bool mustExist)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(path, mustExist ? FileMode.Open : FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            }
+            catch (IOException ex) when (attempt < 20 && (ex.HResult & 0xFFFF) is 32 or 33)
+            {
+                Thread.Sleep(50);
+            }
         }
     }
 

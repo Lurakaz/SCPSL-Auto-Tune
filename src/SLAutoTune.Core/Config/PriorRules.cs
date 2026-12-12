@@ -38,15 +38,26 @@ public static class PriorRules
             workersWhy = $"a third of the {sizingText}, rounded (at least {MinWorkers}) on DirectX 11. On the reference PC (6 cores, SMT) " +
                          "2 measured best, on an 8-core CPU with SMT 3 (2 and 4 were slower).";
         }
-        else
+        else if (cpu.IsHybrid)
         {
-            // Without SMT every worker has a core of its own, so more of them pay off: on three 8-core CPUs with SMT
-            // or hyper-threading off (Ryzen 7 7700, Ryzen 7 7800X3D, i9-13900KS P-cores) 4 workers beat 3 by +0.8,
-            // +1.1 and +2.0%, 5 beat 3 by +2.6 and +3.5%, and 6 was no better than 5 (+0.8%, -0.3%).
+            // Without hyper-threading every worker has a P-core of its own, and the E-cores take the game's other threads:
+            // on an i9-13900KS (8 P-cores, hyper-threading off) 5 workers beat 3 by +3.5% and 4 by +1.5%; 6 was no better.
             workers = Math.Max(MinWorkers, sizing - 3);
             workersWhy = $"the {sizingText} minus 3 (the main thread, the render thread and one for the rest; at least {MinWorkers}) on " +
-                         "DirectX 11 without SMT (hyper-threading): each worker gets a core of its own. On three 8-core CPUs with SMT off, " +
-                         "5 workers measured best (+2.6% and +3.5% over 3; 6 was no better).";
+                         "DirectX 11 without hyper-threading: each worker gets a P-core of its own. On an i9-13900KS with hyper-threading off " +
+                         "5 workers measured best (+3.5% over 3; 6 was no better).";
+        }
+        else
+        {
+            // Without SMT the main thread, the render thread and the workers share the cores with nothing else: half of
+            // them. On a Ryzen 7 7800X3D with SMT off, 3 workers beat 5 in all four rounds of two full tunes (+1.3, +1.5,
+            // +1.6, +1.5%), 4 beat 3 (+1.4% over four rounds of two quick tunes) and 6 was 4.4% slower than 5; 5 had been
+            // the start (the cores minus 3) and stayed, each time just inside the noise. Half the cores starts in the
+            // middle, so the search measures both neighbours.
+            workers = Math.Max(MinWorkers, (int)Math.Round(sizing / 2.0, MidpointRounding.AwayFromZero));
+            workersWhy = $"half the {sizingText} (at least {MinWorkers}) on DirectX 11 without SMT (hyper-threading): the main thread, the " +
+                         "render thread and the workers then share the cores with nothing else. On a Ryzen 7 7800X3D with SMT off 3 and 4 " +
+                         "workers measured about 1.5% faster than 5, and 6 was 4% slower.";
         }
         workers = Math.Min(workers, MaxWorkers(p));
         reasons.Add($"job-worker-count {workers}: {workersWhy}");

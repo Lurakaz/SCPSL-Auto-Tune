@@ -103,6 +103,32 @@ public static class GamePriorityConflicts
         ("WiseGameBooster", "Wise Game Booster"),
     };
 
+    /// <summary>
+    /// What may have set the priority of the game with id <paramref name="pid"/> (a benchmark run) when the run did
+    /// not: Game priority's own task (sure when its status names this game), Process Lasso or another such program
+    /// running, or Image File Execution Options for SCPSL.exe; null when none of these is found.
+    /// </summary>
+    public static string? WhoSets(string gameExe, int pid)
+    {
+        var who = new List<string>();
+        try
+        {
+            var gp = GamePriorityService.Read(checkTask: false);
+            if (gp.Status?.LastGame?.Pid == pid)
+                who.Add("Game priority's background task (menu 7), which should leave benchmark runs alone: please report this");
+            else if (gp.On && gp.AgentRunning)
+                who.Add("perhaps Game priority's background task (menu 7, on now)");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+        if (Running("ProcessGovernor", "ProcessLasso")) who.Add("Process Lasso (running)");
+        foreach (var (proc, name) in PriorityPrograms)
+            if (Running(proc)) who.Add($"{name} (running)");
+        var ifeo = IfeoValues(gameExe);
+        if (ifeo.Count > 0)
+            who.Add("Windows' Image File Execution Options for SCPSL.exe (" + string.Join(", ", ifeo.Select(v => $"{v.Name}={v.Data}").Distinct()) + ")");
+        return who.Count > 0 ? string.Join("; ", who) : null;
+    }
+
     private static bool Running(params string[] names)
     {
         foreach (var n in names)

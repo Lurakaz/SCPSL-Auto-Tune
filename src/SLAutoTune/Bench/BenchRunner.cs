@@ -94,11 +94,32 @@ public sealed class BenchRunner : IRunExecutor
             client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, _c.GcLog ? Path.Combine(runDir, "gc.log") : null, cfg.AffinityMask,
                 cfg.HighPriority);
             _c.CurrentClient = client;
+            NoteOtherPriority(o, client, client.FoundAtStart);
             if (client.AffinityError is string affinityError)
                 return Reject(o, $"the game could not be kept on {CpuAffinity.Words(cfg.AffinityMask)} ({affinityError})");
             capture.AddTargetPid(client.Pid);
             var localClient = client;
-            string? Abort() => localClient.HasExited ? "the game exited during the run" : !_c.Server.IsRunning ? "the benchmark server stopped" : null;
+            // From the scene on, once a second: the run keeps the priority it measures (another program may change it).
+            bool guardOn = false, measuring = false;
+            long guardNext = 0;
+            o.PriorityResets = 0;
+            string? Abort()
+            {
+                if (localClient.HasExited) return "the game exited during the run";
+                if (!_c.Server.IsRunning) return "the benchmark server stopped";
+                if (guardOn && Stopwatch.GetTimestamp() >= guardNext)
+                {
+                    guardNext = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+                    var drift = localClient.PriorityDrift();
+                    if (drift.Count > 0)
+                    {
+                        NoteOtherPriority(o, localClient, drift);
+                        if (measuring) o.PriorityResets++;
+                        localClient.ApplyPriority();
+                    }
+                }
+                return null;
+            }
             void OnLine(StatusLine l)
             {
                 statusLines.Add(l.Raw);
@@ -109,7 +130,7 @@ public sealed class BenchRunner : IRunExecutor
                 return StartupFail(o, client.HasExited ? await ExitReasonAsync(cfg, playerLog, client, sceneReady, o) : "the game window did not appear");
             capture.AddTargetPid(client.Pid);
             // The game has started its graphics by now: Windows keeps a GPU priority from here on.
-            client.ApplyPriority();
+            NoteOtherPriority(o, client, client.ApplyPriority());
             client.BringToForeground();
 
             // The join: up to the join timeout, then longer (up to JoinGraceMax more) for a client that is still getting
@@ -169,16 +190,18 @@ public sealed class BenchRunner : IRunExecutor
                 return Reject(o, early);
             if (CpusProblem(cfg, client, o, atStart: true) is string cpus)
                 return Reject(o, cpus);
-            client.ApplyPriority();
+            NoteOtherPriority(o, client, client.ApplyPriority());
             ServerPriority(cfg.HighPriority, client.Pid);
             if (PriorityProblem(cfg, client, o, atStart: true) is string priority)
                 return Reject(o, priority);
+            guardOn = true;
             client.BringToForeground();
             focus = new FocusSampler(() => localClient.Pid);
 
             var ms = await tail.WaitForAsync(l => l.Event == "measure-start", TimeSpan.FromSeconds(_c.Scenario.WarmupSec + 40), ct, OnLine, Abort);
             if (ms == null) return Fail(o, "no 'measure-start' from the plugin");
             long msTool = Stopwatch.GetTimestamp();
+            measuring = true;
             if (PowerProblem() is string powerAtStart) return Fail(o, powerAtStart);
             if (!client.IsForeground) client.BringToForeground();
             focus.Begin();
@@ -206,6 +229,8 @@ public sealed class BenchRunner : IRunExecutor
             var me = await tail.WaitForAsync(l => l.Event == "measure-end", TimeSpan.FromSeconds(_c.Scenario.MeasureSec + 40), ct, OnLine, Abort);
             if (me == null) return Fail(o, "no 'measure-end' from the plugin");
             long meTool = Stopwatch.GetTimestamp();
+            measuring = false;
+            guardOn = false;
             o.FocusPct = focus.End();
             var cpuRes = cpu.End(client.MainThreadId);
             o.GpuBusyPct = gpu.End();
@@ -558,17 +583,27 @@ public sealed class BenchRunner : IRunExecutor
             }
             return null;
         }
+        // Changed after the last look (the measurement itself was watched once a second): noted, not counted.
         if (now != null && GamePriority.Differences(now, high: false) is { Count: > 0 } other)
-        {
-            o.PriorityOther = string.Join(", ", other);
-            if (_priorityOtherNoted != o.PriorityOther)
-            {
-                _priorityOtherNoted = o.PriorityOther;
-                o.Notes.Add($"the game had {o.PriorityOther} although the run set Windows' default priorities: another program (such as Process " +
-                            "Lasso) sets the game's priority; the runs measure the game that way");
-            }
-        }
+            NoteOtherPriority(o, client, other);
         return null;
+    }
+
+    /// <summary>
+    /// Records that another program changed the game's priority in this run (<paramref name="found"/>, from
+    /// <see cref="ClientSession.ApplyPriority"/> or <see cref="ClientSession.PriorityDrift"/>; nothing when empty): what
+    /// it set, what may have done it (looked up once per run), and a note once per session.
+    /// </summary>
+    private void NoteOtherPriority(RunOutcome o, ClientSession client, List<string> found)
+    {
+        if (found.Count == 0) return;
+        o.PriorityOther ??= string.Join(", ", found);
+        o.PriorityBy ??= Priority.GamePriorityConflicts.WhoSets(_c.Game.ExePath, client.Pid) ?? "";
+        if (_priorityOtherNoted == o.PriorityOther) return;
+        _priorityOtherNoted = o.PriorityOther;
+        o.Notes.Add($"the game had {o.PriorityOther}, which this run did not set" +
+                    (o.PriorityBy.Length > 0 ? $" (set by {o.PriorityBy})" : " (another program set it)") +
+                    "; each run sets its own priority back within a second");
     }
 
     /// <summary>The priority change of another program that a run's notes already mentioned (said once).</summary>

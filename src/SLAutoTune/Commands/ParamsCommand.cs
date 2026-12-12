@@ -7,110 +7,119 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// params: what the tuner tests and why. With --all: every boot.config key this game build reads and what the tool
-/// does with each.
+/// params (menu 10, "What gets tested"): how a tune decides, the settings each tune measures, what is checked after
+/// it, the other tests and the fine-tuning checks, in short. With --all: the fine-tuning checks in full and every
+/// boot.config key this game build reads, with what the tool does with each.
 /// </summary>
 public static class ParamsCommand
 {
     public static int Run(App app)
     {
         var ui = app.Ui;
+        bool all = app.Args.Has("all");
         GameInstall? game = null;
         try { game = GameInstall.Locate(app.Args.Get("game-dir")); } catch { }
         HashSet<string>? keys = null;
         try { if (game != null) keys = UnityKeyScanner.Scan(game, app.Tool); } catch { }
 
-        ui.Title("what the tuner tests", "SL Auto-Tune " + App.Version);
-        ui.Line();
-        ui.Table(new[] { "step", "key", "tried", "quick tune", "full tune" }, new IReadOnlyList<Span>[]
-        {
-            Row("Graphics API", "registry.txt", "Vulkan, DX11, DX12", "you pick one", "all three"),
-            Row("Job workers", ManagedKeys.JobWorkerCount, "start, then up/down", "+/-1", "+/-2"),
-            Row("Threading mode", ManagedKeys.GfxThreadingMode, "6 vs 3 (full: 2 too)", "Vulkan/DX12", "Vulkan/DX12"),
-            Row("Gfx-jobs sync", ManagedKeys.GfxJobsSync, "default vs late-update", "DX11", "every API"),
-            Row("Background workers", ManagedKeys.BackgroundJobWorkerCount, "2, then up/down", "1, 2, 4, 8", "1, 2, 3, ..."),
-            Row("Worker spin wait", ManagedKeys.JobSystemWaitSpinTimeNs, "0.5 ms, then up/down", "x4 steps", "x2 steps"),
-            Row("Job batching", ManagedKeys.JobBatching, "on vs off", "yes", "yes"),
-            Row("DX11 flip model", ExtraKeys.D3D11FlipMode, "game's choice vs flip", "DX11", "if DX11 wins"),
-            Row("Final check", "-", "tuned vs stock", "yes", "yes"),
-            Row("CPU affinity", "Game priority", "every CPU vs some", "6+ cores", "6+ cores"),
-            Row("High priority", "Game priority", "normal vs high", "yes", "yes"),
-        }, new[] { false, false, false, false, false });
-        ui.Wrapped("    ", "A new value is kept only if it is clearly faster (at least 1.5% on average and faster in both rounds) or clearly " +
-                           "smoother (1% lows at least 4% better); close calls get a third round. On a PC whose runs vary by more than " +
-                           "about 1% these thresholds grow in proportion, so noise is not mistaken for a gain; on a quieter PC they " +
-                           "shrink (to as little as +0.9%), so smaller real gains count. The final check keeps a " +
-                           "safer config if the result does not beat Northwood's stock config.", Dim);
-        ui.Wrapped("    ", "Threading mode 2 (render thread) only runs with graphics jobs off: with gfx-enable-gfx-jobs=1 Unity runs it as " +
-                           "mode 3. The full tune therefore tests 2 with graphics jobs off.", Dim);
-        ui.Wrapped("    ", "Background workers: threads for background work such as async loading (Unity's default is 16). The quick tune " +
-                           "compares 2 with 1 and 4 and doubles further (8) while that keeps winning; the full tune compares 2 with 1, 3 " +
-                           "and 4 and goes on in single steps. Both stop at half your CPU's threads (of the P-cores on Intel hybrid CPUs, of " +
-                           "one CCD on multi-CCD AMD), at most 8.", Dim);
-        ui.Wrapped("    ", "Worker spin wait (job-system-wait-spin-time-ns): how long an idle job worker keeps spinning for new work before " +
-                           "it sleeps. Spinning reacts faster to the next job; sleeping frees the core. The quick tune compares 0.5 ms " +
-                           "(Unity's default) with 125 µs and 2 ms (steps of x4) and goes on to no spin when 125 µs wins; the full tune " +
-                           "compares it with 125 µs, 250 µs, 1 ms and 2 ms (steps of x2) and goes on down to 62.5 µs and no spin, or up " +
-                           "to 4 ms.", Dim);
-        ui.Wrapped("    ", "A setting the game cannot run is dropped and the tune goes on; a crashed run is retried and never counted.", Dim);
-        ui.Wrapped("    ", "CPU affinity (after the final check of both tunes, for information): the result on every CPU, as Windows " +
-                           "schedules it, vs the game kept off the first core (CPU 0, and its second thread with SMT/Hyper-Threading), " +
-                           "which Windows uses most for its own work and for device interrupts: on Intel CPUs with E-cores the rest of " +
-                           "the P-cores, on AMD chips with two kinds of cores the rest of the full-size cores, on AMD CPUs with two CCDs " +
-                           "the rest of the one with the 3D V-Cache (else the first), on other CPUs with 6 or more cores every core but " +
-                           "the first. A quick round first, a full comparison if it looks faster or smoother. boot.config cannot set " +
-                           "this, so it never changes the result: if it is faster, Game priority (menu 7) can keep the game there when " +
-                           "you play, or a Steam launch option. --affinity-check runs it on CPUs with 4 or 5 cores too, " +
-                           "--no-affinity-check skips it. The CPU affinity and priority test (menu 4, 'slauto-tune affinity') measures " +
-                           "several sets of CPUs with more rounds.", Dim);
-        ui.Wrapped("    ", "E-cores and AMD: Intel's E-cores are slower cores a game's threads can land on; keeping the game on the " +
-                           "P-cores avoids them (8 P-cores with Hyper-Threading off: CPUs 1-7, the first core left free). Desktop " +
-                           "Ryzen CPUs have no E-cores: every core is the same kind, so the closest thing is keeping the game off the " +
-                           "first core. Ryzen CPUs with two CCDs (7900X, 7950X, 9950X3D...) have a second CCD that is slower to share " +
-                           "data with (and, on X3D models, has no V-Cache); Ryzen AI and some Ryzen 8000 chips have compact Zen 4c/5c " +
-                           "cores, the closest thing to E-cores. 'Detect my PC' (menu 8) shows which kinds your CPU has.", Dim);
-        ui.Wrapped("    ", $"High priority (after the CPU affinity check, for information): the result at Windows' default priorities " +
-                           $"vs at high priority ({GamePriority.Words}): {GamePriority.Why}. A quick round first, a full comparison " +
-                           "if it looks faster or smoother; --no-priority-check skips it (the local benchmark server gets the same priority " +
-                           "in those runs: a real match's server is not on your PC). It matters most when other programs are busy while " +
-                           "you play, which the benchmark leaves out. Game priority (menu 7) sets it each time the game starts.", Dim);
+        ui.Title("what gets tested", "SL Auto-Tune " + App.Version);
 
-        ui.Heading("Always");
-        ui.Wrapped("    ", $"Fixed: {ManagedKeys.GfxEnableGfxJobs}=1 (0 only with threading mode 2, which needs graphics jobs off).", Text);
-        foreach (var (k, why) in ManagedKeys.InertRemoved)
-            ui.Wrapped("    ", $"Removed: {k} ({why}).", Text);
-        ui.Wrapped("    ", "Every other line of boot.config, build-guid included, is kept. Your files are restored after every run; " +
-                           "a tune applies its result at the end, 'slauto-tune restore' undoes everything.", Text);
-
-        ui.Heading("Fine-tuning checks");
-        ui.Wrapped("    ", "After the main steps, each check gets a one-round quick check; anything promising gets a full comparison, " +
-                           "and when something is adopted, everything adopted is measured together once more.", Dim);
-        foreach (var p in ExtraParameters.All)
+        // ---- 1. how a tune decides ---------------------------------------------------------------
+        ui.Card("How a tune decides", Tone.Info, new[]
         {
-            var own = p.Keys.Where(k => !ManagedKeys.All.Contains(k)).ToList();
-            bool missing = keys != null && own.Count > 0 && !keys.Contains(own[0]);
-            ui.Line();
-            ui.Line(S("    " + ui.G.Arrow + " ", Accent), S(Cap(p.Title), Strong), S($"   ({(p.Apis != null ? string.Join("/", p.Apis.Select(a => a.DisplayName())) + " only" : "every API")})", Dim),
-                S(missing ? "   [not in your UnityPlayer.dll: skipped]" : "", Neutral));
-            ui.Wrapped("      ", $"Keys: {string.Join(", ", p.Keys)}. Default: {p.Default}. Tested: {p.Tested}.", Dim);
-            ui.Wrapped("      ", p.What, Text);
-            ui.Wrapped("      ", "Why: " + p.Why, Text);
+            Row("Runs      ", "each run is the same 2-minute walk through the game on a local server; a setting and the best so far take turns, " +
+                              "so the PC warming up or slowing down hits both alike"),
+            Row("Kept if   ", "clearly faster: at least +1.5% average FPS and faster in every round, or 1% lows at least 4% better. On a quiet PC " +
+                              "the bar drops (to +0.9%); on a noisy one it rises, so noise is never taken for a gain"),
+            Row("Close     ", "a close call gets a third round; just under the bar and faster in both rounds: two more"),
+            Row("Crashes   ", "a crashed or failed run is retried and never counted; a setting the game cannot run is dropped"),
+            Row("At the end", "the result against Northwood's stock boot.config: if it is not faster, a safer config is kept"),
+            Row("Your files", "restored after every run; the result is applied at the end, and Restore (menu 11) undoes everything"),
+        });
+
+        // ---- 2. the settings --------------------------------------------------------------------------
+        ui.Heading("The settings");
+        var rows = new List<IReadOnlyList<Span>>
+        {
+            Setting("Graphics API", "registry.txt", "the one you pick", "Vulkan, DX12, DX11"),
+            Setting("Job workers", ManagedKeys.JobWorkerCount, "1 up, 1 down", "2 up, 2 down"),
+            Setting("Threading mode", ManagedKeys.GfxThreadingMode, "6 vs 3", "6, 3, 2"),
+            Setting("Graphics-jobs sync", ManagedKeys.GfxJobsSync, "DX11", "every API"),
+            Setting("Background workers", ManagedKeys.BackgroundJobWorkerCount, "-", "quick round first"),
+            Setting("Worker spin wait", ManagedKeys.JobSystemWaitSpinTimeNs, "-", "quick round first"),
+            Setting("Job batching", ManagedKeys.JobBatching, "quick round first", "quick round first"),
+            Setting("DX11 flip model", ExtraKeys.D3D11FlipMode, "DX11, quick round", "if DX11 wins"),
+            Setting("Final check", "-", "vs stock", "vs stock"),
+        };
+        ui.Table(new[] { "setting", "boot.config key", "quick tune", "full tune" }, rows);
+        Explain(ui, "Job workers", "threads that run Unity's jobs (animation, physics, culling). Too few and work waits; too many and they take cores " +
+                                   "from the main and render threads. A step that wins is followed further in the same direction.");
+        Explain(ui, "Threading mode", "Vulkan and DX12 only: how rendering is spread over threads. 6 = split graphics jobs, 3 = legacy graphics " +
+                                      "jobs, 2 = one render thread (only with graphics jobs off, which the full tune sets for it).");
+        Explain(ui, "Graphics-jobs sync", "when graphics jobs wait for the game's scripts: Unity's default, or after LateUpdate.");
+        Explain(ui, "Background workers", "threads for background work such as loading (Unity's default 16; the start is 2, measured against 1 and 4).");
+        Explain(ui, "Worker spin wait", "how long an idle job worker keeps looking for work before it sleeps (Unity's default 0.5 ms; measured " +
+                                        "against 0.125 ms and 2 ms).");
+        Explain(ui, "Job batching", "off starts jobs at once instead of in batches (measured +1-1.6% on some 3D V-Cache CPUs, just under the bar).");
+        Explain(ui, "DX11 flip model", "hands each frame to Windows without a copy; changes nothing when the game already uses it.");
+        ui.Wrapped("    ", "Background workers and the spin wait never changed anything in any tune so far (5 PCs, 9 tunes), so only the full tune " +
+                           "measures them, with a quick round first. 'Quick round first': one round; only what looks faster or smoother gets a " +
+                           "full comparison.", Dim);
+        ui.Wrapped("    ", $"Always: {ManagedKeys.GfxEnableGfxJobs}=1 (0 only with threading mode 2); " +
+                           string.Join("; ", ManagedKeys.InertRemoved.Select(x => $"{x.Key} removed ({x.Reason})")) +
+                           ". Every other line of boot.config, build-guid included, stays as it is.", Dim);
+
+        // ---- 3. checked after the tune ------------------------------------------------------------------
+        ui.Heading("Checked after the tune (information: boot.config cannot set these)");
+        ui.Bullet("CPU affinity, on CPUs with two kinds of cores (P- and E-cores, two CCDs, AMD's full-size and compact cores): every CPU vs the " +
+                  "game kept on its best cores, the first core left free. Other CPUs: the CPU affinity test (menu 4), or --affinity-check.");
+        ui.Bullet($"High priority, in the full tune (the quick tune with --priority-check): Windows' default vs {GamePriority.Words}. It matters " +
+                  "most when other programs are busy while you play, which the benchmark leaves out.");
+        ui.Wrapped("    ", "Faster CPUs or high priority: Game priority (menu 7) sets them each time the game starts.", Dim);
+
+        // ---- 4. the other tests ---------------------------------------------------------------------------
+        ui.Heading("The other tests");
+        ui.Bullet("Graphics API test (menu 3): Vulkan, DX12 and DX11, each with the settings that suit it on your PC.");
+        ui.Bullet("CPU affinity & priority test (menu 4): every CPU vs the game kept on the best cores, on every core but the first, on one " +
+                  "thread per core (with SMT/Hyper-Threading), and on only 4 or only 3 cores with job workers sized to them. Those job " +
+                  "workers also run on every CPU, so what the cores themselves add shows. A quick round first, 3 rounds for what looks " +
+                  "faster, and a second comparison before a set counts; then normal vs high priority.");
+
+        // ---- 5. after a tune ---------------------------------------------------------------------------------
+        ui.Heading("After a tune");
+        ui.Bullet("Game priority (menu 7): high priority, and the CPUs a test found faster, each time the game starts.");
+        ui.Bullet("Keep boot.config: a game update (or Steam's Verify integrity) puts the game's own boot.config back; with this on, your tuned " +
+                  "lines are set again within seconds (not after an update to a new Unity version: tune again then).");
+        ui.Bullet("Before each session, programs that hook into the game (RivaTuner, OBS, Overwolf, Medal...) are named; closing them for the " +
+                  "session makes crashes less likely.");
+
+        // ---- 6. the fine-tuning checks in full (--all) -----------------------------------------------------------
+        if (all)
+        {
+            ui.Heading("Fine-tuning checks in full");
+            foreach (var p in ExtraParameters.All)
+            {
+                var own = p.Keys.Where(k => !ManagedKeys.All.Contains(k)).ToList();
+                bool missing = keys != null && own.Count > 0 && !keys.Contains(own[0]);
+                ui.Line(S("    " + ui.G.Arrow + " ", Accent), S(Cap(p.Title), Strong),
+                    S($"   ({(p.Apis != null ? string.Join("/", p.Apis.Select(x => x.DisplayName())) + " only" : "every API")})", Dim),
+                    S(missing ? "   [not in your UnityPlayer.dll: skipped]" : "", Neutral));
+                ui.Wrapped("      ", p.What, Text);
+                ui.Wrapped("      ", $"Keys: {string.Join(", ", p.Keys)}. Default: {p.Default}. Tested: {p.Tested}.", Dim);
+                ui.Wrapped("      ", "Why: " + p.Why, Dim);
+            }
         }
 
+        // ---- 7. examples ------------------------------------------------------------------------------------------
         ui.Heading("Examples");
         var examples = new[]
         {
-            ("slauto-tune tune --quick --api dx11", "quick tune on DirectX 11 (asks for the API without --api)"),
+            ("slauto-tune tune --quick --api dx11", "quick tune on DirectX 11"),
             ("slauto-tune tune --full", "everything, all three graphics APIs"),
-            ("slauto-tune apitest", "Vulkan shader warm-up if needed, then Vulkan, DX12 and DX11 compared"),
+            ("slauto-tune affinity", "the CPU affinity and priority test"),
+            ("slauto-tune affinity 4-6", "every CPU vs CPUs 4-6 only"),
             ("slauto-tune bench current \"current,nobatch\"", "A/B of one setting on top of your file"),
-            ("slauto-tune bench \"dx11 w2 m3 late\" \"dx11 w2 m3 late flip\"", "A/B of the DX11 flip model"),
-            ("slauto-tune bench current \"current cpus=2-11\"", "A/B of keeping the game on CPUs 2-11"),
-            ("slauto-tune affinity", "every CPU vs several sets that leave the first core free, then high priority"),
-            ("slauto-tune affinity 2-15 4-15", "every CPU vs CPUs 2-15 and vs CPUs 4-15, then high priority"),
-            ("slauto-tune affinity --priority-only", "normal vs high priority only"),
-            ("slauto-tune bench current \"current prio=high\"", "A/B of high priority"),
-            ("slauto-tune priority on --cpus 2-15", "Game priority: high priority and CPUs 2-15 each time the game starts"),
+            ("slauto-tune priority on --keep-boot-config", "Game priority with Keep boot.config"),
         };
         int cw = examples.Max(e => e.Item1.Length) + 3;
         bool oneLine = examples.All(e => 4 + cw + e.Item2.Length <= ui.Width);
@@ -120,7 +129,7 @@ public static class ParamsCommand
             else { ui.Line(S("    " + cmd, Strong)); ui.Line(S("      " + what, Dim)); }
         }
 
-        if (app.Args.Has("all"))
+        if (all)
         {
             ui.Title($"every key this game build reads (Unity {BootKeys.ReferenceUnityVersion})");
             foreach (var g in BootKeys.All.GroupBy(k => k.Group))
@@ -143,7 +152,8 @@ public static class ParamsCommand
         else
         {
             ui.Line();
-            ui.Info($"  'slauto-tune params --all' lists all {BootKeys.All.Count} keys the game reads and what the tool does with each.");
+            ui.Info($"  'slauto-tune params --all' adds job batching and the flip model in full (keys, defaults, why) and all {BootKeys.All.Count} " +
+                    "keys the game reads.");
         }
         app.JsonResult = new
         {
@@ -153,13 +163,19 @@ public static class ParamsCommand
                 presentInUnityPlayer = keys == null ? (bool?)null : p.Keys.Where(k => !ManagedKeys.All.Contains(k)).All(keys.Contains),
             }),
             alwaysRemoved = ManagedKeys.InertRemoved.Select(x => new { key = x.Key, reason = x.Reason }),
-            reference = app.Args.Has("all") ? BootKeys.All.Concat(BootKeys.NoConsumer) : null,
+            reference = all ? BootKeys.All.Concat(BootKeys.NoConsumer) : null,
         };
         return 0;
     }
 
-    private static IReadOnlyList<Span> Row(string step, string key, string values, string quick, string full)
-        => new[] { S(step, Strong), S(key, Dim), S(values), S(quick, quick == "-" ? Dim : Good), S(full, Good) };
+    private static Span[] Row(string label, string text) => new[] { S(label + "  ", Dim), S(text, Text) };
+
+    private static IReadOnlyList<Span> Setting(string name, string key, string quick, string full)
+        => new[] { S(name, Strong), S(key, Dim), S(quick, quick == "-" ? Dim : Good), S(full, Good) };
+
+    /// <summary>"Job workers: threads that run ..." under the table, the name in bold.</summary>
+    private static void Explain(ConsoleUi ui, string name, string text)
+        => ui.Wrapped("    " + ui.G.Bullet + " ", "      ", name + ": " + text, Text);
 
     private static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 

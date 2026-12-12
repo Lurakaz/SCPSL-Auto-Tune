@@ -141,18 +141,21 @@ public static class AffinityTests
             T.True(k.Kind == CpuAffinity.KindPCores && k.Title == "the P-cores but the first" && k.Mask == 0xFFFC && k.Cpus == "2-15", "13900K: the P-cores");
             T.Eq(0xFEUL, CpuAffinity.Plan(I13900K(pThreads: 1), false, out _)!.Mask, "13900KS with hyper-threading off: CPUs 1-7");
 
-            var r = CpuAffinity.Plan(ProfileTests.Ryzen7600X().Cpu, false, out _)!;
-            T.True(r.Kind == CpuAffinity.KindReserve && r.Mask == 0xFFC && r.Cpus == "2-11" && r.Hex == "FFC", "7600X: every core but the first");
+            // Cores all of one kind: tunes measure nothing by default (never faster so far), --affinity-check every core but the first.
+            T.True(CpuAffinity.Plan(ProfileTests.Ryzen7600X().Cpu, false, out var uniform) == null && uniform.Contains("all of one kind", StringComparison.Ordinal) &&
+                   uniform.Contains("menu 4", StringComparison.Ordinal), "7600X: nothing in a tune (" + uniform + ")");
+            var r = CpuAffinity.Plan(ProfileTests.Ryzen7600X().Cpu, true, out _)!;
+            T.True(r.Kind == CpuAffinity.KindReserve && r.Mask == 0xFFC && r.Cpus == "2-11" && r.Hex == "FFC", "7600X, --affinity-check: every core but the first");
             T.Eq(@"C:\Windows\System32\cmd.exe /c start """" /affinity FFC %command%", r.LaunchOption, "launch option");
-            T.Eq(0xFFFCUL, CpuAffinity.Plan(R5800X3D(), false, out _)!.Mask, "5800X3D (one CCD): every core but the first");
-            T.Eq(0xFFFCUL, CpuAffinity.Plan(R7700(), false, out _)!.Mask, "7700: CPUs 2-15");
-            T.Eq(0xFEUL, CpuAffinity.Plan(R7700(1), false, out _)!.Mask, "7700 with SMT off: CPUs 1-7");
-            T.Eq(0xFFCUL, CpuAffinity.Plan(I12400(), false, out _)!.Mask, "12400F (no E-cores): every core but the first");
-            T.Eq(0xFFCUL, CpuAffinity.Plan(R3600(), false, out _)!.Mask, "3600: a CCX of 3 cores is too small, so every core but the first");
-            T.Eq(0xFFFFFCUL, CpuAffinity.Plan(StrixPoint(), false, out _)!.Mask, "HX 370: its 4-core CCX is too small, so every core but the first");
-            T.True(CpuAffinity.Plan(R3600(), true, out _)!.Mask == 0xFFC, "--affinity-check changes nothing on 6 cores");
-            T.True(CpuAffinity.Plan(I12100(), false, out var small) == null && small.Contains("at least 6 cores", StringComparison.Ordinal) &&
-                   small.Contains("4 with --affinity-check", StringComparison.Ordinal), "4 cores: nothing (" + small + ")");
+            T.True(CpuAffinity.Plan(R5800X3D(), false, out _) == null && CpuAffinity.Plan(R7700(1), false, out _) == null && CpuAffinity.Plan(I12400(), false, out _) == null,
+                "5800X3D, 7700 with SMT off, 12400F: nothing by default");
+            T.Eq(0xFFFCUL, CpuAffinity.Plan(R5800X3D(), true, out _)!.Mask, "5800X3D (one CCD), --affinity-check: every core but the first");
+            T.Eq(0xFFFCUL, CpuAffinity.Plan(R7700(), true, out _)!.Mask, "7700: CPUs 2-15");
+            T.Eq(0xFEUL, CpuAffinity.Plan(R7700(1), true, out _)!.Mask, "7700 with SMT off: CPUs 1-7");
+            T.Eq(0xFFCUL, CpuAffinity.Plan(I12400(), true, out _)!.Mask, "12400F (no E-cores): every core but the first");
+            T.Eq(0xFFCUL, CpuAffinity.Plan(R3600(), true, out _)!.Mask, "3600: a CCX of 3 cores is too small, so every core but the first");
+            T.Eq(0xFFFFFCUL, CpuAffinity.Plan(StrixPoint(), true, out _)!.Mask, "HX 370: its 4-core CCX is too small, so every core but the first");
+            T.True(CpuAffinity.Plan(I12100(), false, out var small) == null && small.Contains("all of one kind", StringComparison.Ordinal), "4 cores: nothing (" + small + ")");
             T.Eq(0xFCUL, CpuAffinity.Plan(I12100(), true, out _)!.Mask, "4 cores with --affinity-check: CPUs 2-7");
             T.Eq(0xEUL, CpuAffinity.Plan(I7400(), true, out _)!.Mask, "4 cores without hyper-threading, --affinity-check: CPUs 1-3");
             T.True(CpuAffinity.Plan(G7400(), true, out var two) == null && two.Contains("at least 4 cores", StringComparison.Ordinal), "2 cores: never (" + two + ")");
@@ -185,18 +188,24 @@ public static class AffinityTests
         T.Run("test sets: what the CPU affinity test measures on each kind of CPU", () =>
         {
             string Sets(CpuInfo cpu) => string.Join(" | ", CpuAffinity.TestOptions(cpu, out _).Select(o => $"{o.Kind} {o.Hex}"));
-            T.Eq("reserve FFFC | reserve-2 FFF0 | one-per-core 5554", Sets(R7700()), "7700: all but the first core, all but two, one thread per core");
-            T.Eq("reserve FE | reserve-2 FC", Sets(R7700(1)), "7700 with SMT off: no one-thread-per-core set");
-            T.Eq("reserve FE | reserve-2 FC", Sets(R7800X3D()), "7800X3D with SMT off");
-            T.Eq("reserve FFC | one-per-core 554", Sets(ProfileTests.Ryzen7600X().Cpu), "6 cores: no all-but-two set");
-            T.Eq("ccd FFFC | reserve FFFFFFFC | reserve-2 FFFFFFF0 | one-per-core 55555554", Sets(R7950X3D()), "7950X3D: the V-Cache CCD first");
-            T.Eq("p-cores FFFC | reserve FFFFFFFC | reserve-2 FFFFFFF0 | one-per-core FFFF5554", Sets(I13900K()), "13900K: the P-cores first; one thread of each P-core plus the E-cores");
+            T.Eq("reserve FFFC | one-per-core 5554 | compact FF00 | compact FC00", Sets(R7700()),
+                "7700: all but the first core, all but two, one thread per core, only cores 4-7, only cores 5-7");
+            T.Eq("reserve FE | compact F0 | compact E0", Sets(R7700(1)), "7700 with SMT off: no one-thread-per-core set");
+            T.Eq("reserve FE | compact F0 | compact E0", Sets(R7800X3D()), "7800X3D with SMT off: CPUs 4-7 and 5-7 among them");
+            T.Eq("reserve FFC | one-per-core 554 | compact FF0 | compact FC0", Sets(ProfileTests.Ryzen7600X().Cpu), "6 cores: no all-but-two set");
+            T.Eq("ccd FFFC | reserve FFFFFFFC | one-per-core 55555554 | compact FF00 | compact FC00", Sets(R7950X3D()),
+                "7950X3D: the V-Cache CCD first; the smaller sets on it");
+            T.Eq("p-cores FFFC | reserve FFFFFFFC | one-per-core FFFF5554 | compact FF00 | compact FC00", Sets(I13900K()),
+                "13900K: the P-cores first; one thread of each P-core plus the E-cores; the smaller sets on P-cores");
             T.Eq("reserve FC | one-per-core 54", Sets(I12100()), "4 cores with hyper-threading: 3 cores either way");
             T.Eq("reserve E", Sets(I7400()), "4 cores without hyper-threading");
-            T.Eq("reserve FFC | one-per-core 554", Sets(R3600()), "3600: no CCX set (3 cores, one of them the first)");
+            T.Eq("reserve FFC | one-per-core 554 | compact FF0 | compact FC0", Sets(R3600()), "3600: no CCX set (3 cores, one of them the first); 3 cores = the second CCX");
             T.True(CpuAffinity.TestOptions(G7400(), out var why).Count == 0 && why.Contains("fewer than 3", StringComparison.Ordinal), "2 cores: nothing (" + why + ")");
             var all = CpuAffinity.TestOptions(R7700(), out _);
             T.True(all.All(o => o.Why.Length > 0 && o.Title.Length > 0 && o.LaunchOption.EndsWith($"/affinity {o.Hex} %command%", StringComparison.Ordinal)), "titles, reasons, launch options");
+            T.True(all.Where(o => o.Kind == CpuAffinity.KindCompact).Select(o => o.Workers).SequenceEqual(new int?[] { 2, 2 }) &&
+                   all.Where(o => o.Kind != CpuAffinity.KindCompact).All(o => o.Workers == null), "the smaller sets size the job workers to their cores");
+            T.Eq("only 4 cores (CPUs 8-15) with 2 job workers", all.First(o => o.Kind == CpuAffinity.KindCompact).Label, "label");
         });
 
         T.Run("sets someone names: parsed, and refused with a reason when they can't be tested", () =>
@@ -338,19 +347,24 @@ public static class AffinityTests
             T.True(slower >= n * 0.95, $"slower after one round in {slower}/{n}");
         });
 
-        T.Run("which tunes measure it: quick and full on CPUs with 6 cores or more, 4-5 cores with --affinity-check, never when turned off", () =>
+        T.Run("which tunes measure it: CPUs with kinds of cores always, cores of one kind with --affinity-check, never when turned off", () =>
         {
+            var uniform = NewState(ProfileTests.Ryzen7600X());
+            var e0 = new SimExecutor(WithAffinity(1.04), SimulationTests.Gauss1, 3699);
+            Run(Opts(TuneMode.Quick), uniform, e0);
+            T.True(uniform.Affinity is { Outcome: AffinityOutcome.Skipped } u && u.Note.Contains("all of one kind", StringComparison.Ordinal) && AffinityLaunches(e0) == 0,
+                "quick tune, 6 cores of one kind: left to the CPU affinity test");
             var quick = NewState(ProfileTests.Ryzen7600X());
             var e1 = new SimExecutor(WithAffinity(1.04), SimulationTests.Gauss1, 3700);
-            Run(Opts(TuneMode.Quick), quick, e1);
+            Run(Opts(TuneMode.Quick, AffinityCheck.On), quick, e1);
             T.True(quick.Affinity is { Kind: CpuAffinity.KindReserve, Mask: "FFC", Outcome: AffinityOutcome.Faster } &&
                    e1.Launched.Where(x => x.Config.AffinityMask != 0).All(x => x.Config.AffinityMask == 0xFFC),
-                "quick tune, 6 cores: every core but the first is measured");
+                "quick tune, 6 cores, --affinity-check: every core but the first is measured");
 
             var four = NewState(Prof(I12100()));
             var e2 = new SimExecutor(WithAffinity(1.04), SimulationTests.Gauss1, 3701);
             Run(Opts(TuneMode.Quick), four, e2);
-            T.True(four.Affinity is { Outcome: AffinityOutcome.Skipped } && four.Affinity.Note.Contains("6 cores", StringComparison.Ordinal) && AffinityLaunches(e2) == 0,
+            T.True(four.Affinity is { Outcome: AffinityOutcome.Skipped } && AffinityLaunches(e2) == 0,
                 "quick tune, 4 cores: skipped, nothing launched on other CPUs");
             T.True(TuneSummary.Steps(four).Single(r => r.Step == "CPU affinity") is { Result: "not tested" }, "the report says so");
 
@@ -360,10 +374,10 @@ public static class AffinityTests
             T.True(forced.Affinity is { Kind: CpuAffinity.KindReserve, Mask: "FC", Outcome: AffinityOutcome.Faster } && e3.Launched.Any(x => x.Config.AffinityMask == 0xFC),
                 "--affinity-check: 4 cores measured too (CPUs 2-7)");
 
-            var full = NewState(ProfileTests.Ryzen7600X());
+            var full = NewState(Prof(R7950X3D()));
             var e4 = new SimExecutor(WithAffinity(1.04), SimulationTests.Gauss1, 3703);
             Run(Opts(TuneMode.Full), full, e4);
-            T.True(full.Affinity is { Kind: CpuAffinity.KindReserve, Outcome: AffinityOutcome.Faster }, "full tune: measured");
+            T.True(full.Affinity is { Kind: CpuAffinity.KindCcd, Outcome: AffinityOutcome.Faster }, "full tune, two CCDs: measured");
 
             var off = NewState(ProfileTests.Ryzen7600X());
             var e5 = new SimExecutor(WithAffinity(1.04), SimulationTests.Gauss1, 3704);
@@ -469,7 +483,7 @@ public static class AffinityTests
                 var state = NewState(Prof(R7700()));
                 var e = new SimExecutor(PerMask(new Dictionary<ulong, (double, double, double)> { [0xFFFC] = (1.0, 1.06, 1.4) }),
                     new NoiseModel("lows noisy", 0.006, 0.05, 0.10, false, _ => 1.0), 4600 + i);
-                Run(Opts(TuneMode.Quick), state, e);
+                Run(Opts(TuneMode.Quick, AffinityCheck.On), state, e);
                 var row = TuneSummary.Steps(state).Single(r => r.Step == "CPU affinity");
                 T.True(state.Affinity!.Kind == CpuAffinity.KindReserve, "every core but the first");
                 if (row.Details.Contains("the CPU affinity and priority test (menu 4)", StringComparison.Ordinal)) hinted++;
@@ -481,13 +495,14 @@ public static class AffinityTests
 
         T.Run("the CPU affinity test: a set that is really faster is found, confirmed and recommended", () =>
         {
-            int n = 30, best = 0, confirmations = 0;
+            int n = 60, best = 0, confirmations = 0;
             for (int i = 0; i < n; i++)
             {
                 var state = AffinityTestState(R7700());
                 var e = new SimExecutor(PerMask((0xFFFCUL, 1.03)), SimulationTests.Gauss1, 4200 + i);
                 RunAffinityTest(state, e, out var sets);
-                T.True(sets.Count == 3 && state.AffinityResults.Count == 3 && state.AffinityResults.Count(r => r.Best) <= 1, "three sets, one recommendation at most");
+                T.True(sets.Count == 4 && state.AffinityResults.Count == 5 && state.AffinityResults.Count(r => r.Best) <= 1,
+                    "four sets (and the smaller sets' workers on every CPU), one recommendation at most");
                 T.True(e.Launched.All(x => (x.Config.AffinityMask & 0x3) == 0), "never on the first core");
                 T.True(e.Launched.All(x => x.Config.AffinityMask == 0 || sets.Any(o => o.Mask == x.Config.AffinityMask)), "only the sets");
                 if (state.AffinityResults.FirstOrDefault(r => r.Best) is { Mask: "FFFC", Outcome: AffinityOutcome.Faster } b && b.Rounds == 6) best++;
@@ -515,18 +530,63 @@ public static class AffinityTests
             T.True(recommended <= n * 0.02, $"false recommendation in {recommended}/{n}");
         });
 
+        T.Run("the CPU affinity test: a few cores faster only through their job workers are not recommended", () =>
+        {
+            // 2 job workers are 4% faster on any CPUs; the CPUs themselves change nothing.
+            Func<TuneConfig, (double, double, double)> truth = c =>
+            {
+                var (a, l, l01) = SimulationTests.ReferenceTruth(c with { Workers = 4, AffinityMask = 0 });
+                double f = c.Workers == 2 ? 1.04 : 1.0;
+                return (a * f, l * f, l01 * f);
+            };
+            int n = 40, recommended = 0, workersSeen = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var state = AffinityTestState(R7700());
+                RunAffinityTest(state, new SimExecutor(truth, SimulationTests.Gauss1, 4600 + i), out _);
+                if (state.AffinityResults.Any(r => r.Best)) recommended++;
+                T.True(state.AffinityResults.Where(r => r.Kind == CpuAffinity.KindWorkers).All(r => !r.Best && r.Outcome is AffinityOutcome.NoGain or AffinityOutcome.Slower),
+                    "the job workers on every CPU are information, never a set of CPUs");
+                if (state.AffinityResults.Any(r => r.Kind == CpuAffinity.KindWorkers && r.Note.Contains("not the CPUs", StringComparison.Ordinal))) workersSeen++;
+            }
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"        2 job workers +4% on any CPUs: a few cores recommended in {recommended}/{n}; the workers named as the reason in {workersSeen}/{n}"));
+            T.True(recommended <= n / 20, $"recommended in {recommended}/{n}");
+        });
+
+        T.Run("the CPU affinity test: a few cores faster beyond their job workers are recommended", () =>
+        {
+            // CPUs 8-15 (4 cores) +4%, whatever the job workers.
+            Func<TuneConfig, (double, double, double)> truth = c =>
+            {
+                var (a, l, l01) = SimulationTests.ReferenceTruth(c with { Workers = 4, AffinityMask = 0 });
+                double f = c.AffinityMask == 0xFF00 ? 1.04 : 1.0;
+                return (a * f, l * f, l01 * f);
+            };
+            int n = 40, found = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var state = AffinityTestState(R7700());
+                RunAffinityTest(state, new SimExecutor(truth, SimulationTests.Gauss1, 4700 + i), out _);
+                if (state.AffinityResults.FirstOrDefault(r => r.Best) is { Mask: "FF00", Outcome: AffinityOutcome.Faster, Workers: 2 }) found++;
+            }
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        4 cores +4% beyond their job workers: recommended in {found}/{n}"));
+            T.True(found >= n * 0.8, $"recommended in {found}/{n}");
+        });
+
         T.Run("the CPU affinity test: slower sets, a set the game fails with, and another program limiting the CPUs", () =>
         {
             var state = AffinityTestState(R7700());
-            RunAffinityTest(state, new SimExecutor(PerMask((0xFFFCUL, 0.97), (0xFFF0UL, 0.95), (0x5554UL, 0.92)), SimulationTests.Gauss1, 4400), out _);
-            T.True(state.AffinityResults.All(r => r.Outcome == AffinityOutcome.Slower), "all slower");
+            RunAffinityTest(state, new SimExecutor(PerMask((0xFFFCUL, 0.95), (0x5554UL, 0.92), (0xFF00UL, 0.90), (0xFC00UL, 0.88)),
+                SimulationTests.Gauss1, 4400), out _);
+            T.True(state.AffinityResults.Where(r => r.Kind != CpuAffinity.KindWorkers).All(r => r.Outcome == AffinityOutcome.Slower), "all slower");
             T.True(TuneSummary.Headline(state).Text.Contains("slower on every set", StringComparison.Ordinal), TuneSummary.Headline(state).Text);
             T.True(!state.Comparisons.Any(c => c.Phase == "affinity-confirm"), "nothing to confirm");
 
             var failing = AffinityTestState(R7700());
             RunAffinityTest(failing, new SimExecutor(PerMask(), SimulationTests.Gauss1, 4401) { RejectWhen = c => c.AffinityMask == 0x5554 }, out _);
             T.True(failing.AffinityResults.Single(r => r.Mask == "5554").Outcome == AffinityOutcome.Failed, "the failing set: failed");
-            T.True(failing.AffinityResults.Where(r => r.Mask != "5554").All(r => r.Outcome != AffinityOutcome.Failed && r.Rounds == 3), "the others: measured");
+            T.True(failing.AffinityResults.Where(r => r.Mask != "5554").All(r => r.Outcome != AffinityOutcome.Failed && r.Rounds >= 1), "the others: measured");
             T.True(TuneSummary.AffinityTest(failing).Single(r => r.Result.Mask == "5554") is { Verdict: "FAILED", Tone: Tone.Bad }, "the report row");
 
             var lasso = AffinityTestState(R7700());

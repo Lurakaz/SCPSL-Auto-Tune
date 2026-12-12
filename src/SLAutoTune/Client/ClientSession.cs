@@ -88,33 +88,85 @@ public sealed class ClientSession : IAsyncDisposable
     /// <summary>
     /// Sets the game's priorities for this run: high priority (<see cref="GamePriority"/>), or for a run at normal
     /// priority Windows' defaults where something had changed them (Windows' Image File Execution Options set a
-    /// priority when the process starts). Windows keeps the GPU priority only once the game has started its graphics,
-    /// so this runs again after the game's window appeared and when the benchmark scene is ready.
+    /// priority when the process starts, Game priority's task or Process Lasso soon after). Windows keeps the GPU
+    /// priority only once the game has started its graphics, so this runs again after the game's window appeared and
+    /// when the benchmark scene is ready, and whenever <see cref="PriorityDrift"/> finds a change.
     /// </summary>
-    public void ApplyPriority()
+    /// <returns>
+    /// What another program had set, found before setting it ("CPU priority High"): at a run at normal priority what
+    /// differed from Windows' defaults, at a run at high priority what had been lowered since the last time. Empty when
+    /// nothing was.
+    /// </returns>
+    public List<string> ApplyPriority()
     {
+        var found = new List<string>();
         var p = _process;
-        if (p == null) return;
+        if (p == null) return found;
         try
         {
-            if (p.HasExited) return;
+            if (p.HasExited) return found;
             IntPtr h = p.Handle;
             if (_high)
             {
+                if (_achieved != null) found = Drift(ProcessPriority.Read(h), _achieved, high: true);
                 var problems = ProcessPriority.SetCpuIoBoost(h, high: true);
                 if (ProcessPriority.SetGpu(h, high: true) is string gpu) problems.Add("GPU priority: " + gpu);
                 PriorityProblems = problems;
-                return;
+                _achieved = ProcessPriority.Read(h);
+                return found;
             }
             var now = ProcessPriority.Read(h);
-            if (GamePriority.Differences(now, high: false).Count == 0) return;
-            ProcessPriority.SetCpuIoBoost(h, high: false);
-            if (now.Gpu is int g && g != GamePriority.GpuNormal) ProcessPriority.SetGpu(h, high: false);
+            found = GamePriority.Differences(now, high: false);
+            if (found.Count > 0)
+            {
+                ProcessPriority.SetCpuIoBoost(h, high: false);
+                if (now.Gpu is int g && g != GamePriority.GpuNormal) ProcessPriority.SetGpu(h, high: false);
+            }
+            _achieved = ProcessPriority.Read(h);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
         {
             if (_high) PriorityProblems = new[] { "CPU priority: " + ex.Message };
         }
+        return found;
+    }
+
+    /// <summary>
+    /// What had been set of the game's priority when it started, before the run set its own (Windows' Image File
+    /// Execution Options apply when the process is created); see <see cref="ApplyPriority"/>.
+    /// </summary>
+    public List<string> FoundAtStart { get; private set; } = new();
+
+    /// <summary>The game's priorities right after <see cref="ApplyPriority"/> last set them.</summary>
+    private GamePriority.Snapshot? _achieved;
+
+    /// <summary>
+    /// What changed of the game's priorities since <see cref="ApplyPriority"/> last set them ("CPU priority High"): another
+    /// program set them. Empty when nothing did, or they cannot be read.
+    /// </summary>
+    public List<string> PriorityDrift()
+    {
+        if (_achieved == null) return new List<string>();
+        var now = CurrentPriority;
+        return now == null ? new List<string>() : Drift(now, _achieved, _high);
+    }
+
+    /// <summary>
+    /// The parts of <paramref name="now"/> that changed since <paramref name="was"/> to something other than the run's
+    /// target (high priority, or Windows' defaults), in <see cref="GamePriority.Differences"/>' words. A change towards
+    /// the target (Windows giving the game's graphics the GPU priority it was asked for) is not another program's.
+    /// </summary>
+    private static List<string> Drift(GamePriority.Snapshot now, GamePriority.Snapshot was, bool high)
+    {
+        var list = new List<string>();
+        if (now.CpuClass is uint c && was.CpuClass is uint c0 && c != c0 && c != (high ? GamePriority.HighClass : GamePriority.NormalClass))
+            list.Add("CPU priority " + GamePriority.ClassName(c));
+        if (now.Io is int io && was.Io is int io0 && io != io0 && io != (high ? GamePriority.IoHigh : GamePriority.IoNormal))
+            list.Add("I/O priority " + GamePriority.IoName(io));
+        if (now.Gpu is int g && was.Gpu is int g0 && g != g0 && g != (high ? GamePriority.GpuHigh : GamePriority.GpuNormal))
+            list.Add("GPU priority " + GamePriority.GpuName(g));
+        if (now.BoostDisabled == true && was.BoostDisabled == false) list.Add("priority boost off");
+        return list;
     }
 
     /// <summary>The CPUs the client may run on now (an affinity mask), or null when it is not running or cannot be read.</summary>
@@ -167,7 +219,7 @@ public sealed class ClientSession : IAsyncDisposable
         s._affinity = affinity;
         s._high = highPriority;
         if (affinity != 0) s.AffinityError = SetAffinity(s._process, affinity);
-        s.ApplyPriority();
+        s.FoundAtStart = s.ApplyPriority();
         RestoreGuard.TrackClient(s._pid);
         return s;
     }
