@@ -585,7 +585,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
                 "confirm" => "tuned config",
                 "extras-check" => "with the fine-tuning settings",
                 "affinity" or "affinity-screen" => "result, every CPU",
-                "affinity-test" or "affinity-confirm" => "your settings, every CPU",
+                "affinity-test" or "affinity-confirm" or "affinity-test-screen" => "your settings, every CPU",
                 "priority" or "priority-screen" => "result, normal priority",
                 "priority-test" => "your settings, normal priority",
                 "bench" => "A (baseline)",
@@ -780,8 +780,9 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         {
             "bench" or "apitest" => "",
             "confirm" or "extras-check" => "",   // the tuner prints the conclusion once it is known
-            "extras-screen" or "affinity-screen" or "priority-screen" when c.Candidates.Any(x => ConfigText.Verdict(c, x).Word == "PROMISING") => "a full comparison follows",
-            "affinity-screen" or "priority-screen" => "",
+            "extras-screen" or "affinity-screen" or "priority-screen" or "bg-screen" or "spin-screen" or "affinity-test-screen"
+                when c.Candidates.Any(x => ConfigText.Verdict(c, x).Word == "PROMISING") => "a full comparison follows",
+            "affinity-screen" or "priority-screen" or "bg-screen" or "spin-screen" or "affinity-test-screen" => "",
             _ when ConfigText.IsInformational(c.Phase) => "",   // informational: the tuner or the command says what it means
             _ when c.Winner != null => "switches to " + ConfigText.Change(c.Baseline, c.Winner),
             _ => "keeps " + (c.Candidates.Select(x => ConfigText.Kept(c.Baseline, x.Config)).FirstOrDefault(k => k != null) ?? "the current setting"),

@@ -103,8 +103,15 @@ public static class TuneCommand
             ui.Error("--affinity-check and --no-affinity-check cannot be combined.");
             return 1;
         }
+        if (a.Has("priority-check") && a.Has("no-priority-check"))
+        {
+            ui.Error("--priority-check and --no-priority-check cannot be combined.");
+            return 1;
+        }
         var affinityCheck = a.Has("no-affinity-check") ? AffinityCheck.Off : a.Has("affinity-check") ? AffinityCheck.On : AffinityCheck.Auto;
-        bool priorityCheck = !a.Has("no-priority-check");
+        // High priority never changes the result, and without other programs busy it rarely measures a difference: the
+        // full tune checks it, the quick tune only with --priority-check (the CPU affinity and priority test measures it too).
+        bool priorityCheck = a.Has("priority-check") || (mode == TuneMode.Full && !a.Has("no-priority-check"));
         var extras = ExtrasSelection.Default;
 
         // Detected before the resume question: a tune measured with another game build or GPU driver is not resumed.
@@ -211,8 +218,8 @@ public static class TuneCommand
         bool vulkanInvolved = apiChoice == ApiChoice.Vulkan || (apiChoice == ApiChoice.Auto && mode == TuneMode.Full);
         ShowPlan(ui, mode, apiChoice, chosenHow, currentApi, measured, warm && vulkanInvolved, vulkanInvolved && !a.Has("skip-shader-warmup"), profile, keys,
             affinityCheck, priorityCheck);
-        BenchSession.WarnAboutHooks(ui);
         ui.ConfirmStart($"{(resumed ? "resume" : "start")} the {mode.ToString().ToLowerInvariant()} tune");
+        app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
         // ---- nothing was written before this point (going back to the menu leaves no trace) ----
         sessionDir ??= BenchSession.NewSessionDir("tune");
@@ -452,16 +459,16 @@ public static class TuneCommand
         if (compare) steps.Add("threading mode (6, 3, and 2 with graphics jobs off; Vulkan and DirectX 12 only)");
         else if (final.IsModern()) steps.Add(full ? "threading mode (6, 3, and 2 with graphics jobs off)" : "threading mode (6 vs 3)");
         if (final == GraphicsApi.DX11 || full) steps.Add("graphics-jobs sync");
-        int radius = full ? 2 : 1;
         var start = new TuneConfig();
-        if (keys.Contains(ManagedKeys.BackgroundJobWorkerCount))
+        // The full tune only: in every tune so far no other value of these was faster (a quick round first).
+        if (full && keys.Contains(ManagedKeys.BackgroundJobWorkerCount))
         {
-            var bg = Tuner.Neighbours(Tuner.BackgroundLadder(mode, profile), start.BackgroundWorkers, radius);
-            if (bg.Count > 0) steps.Add($"background workers ({start.BackgroundWorkers} vs {string.Join(", ", bg)})");
+            var bg = Tuner.Neighbours(Tuner.BackgroundLadder(TuneMode.Quick, profile), start.BackgroundWorkers, 1);
+            if (bg.Count > 0) steps.Add($"background workers ({start.BackgroundWorkers} vs {string.Join(", ", bg)}, a quick round first)");
         }
-        if (keys.Contains(ManagedKeys.JobSystemWaitSpinTimeNs))
+        if (full && keys.Contains(ManagedKeys.JobSystemWaitSpinTimeNs))
             steps.Add($"worker spin wait ({ConfigText.SpinWords(start.SpinTimeNs)} vs " +
-                      $"{string.Join(", ", Tuner.Neighbours(Tuner.SpinLadder(mode), start.SpinTimeNs, radius).Select(ConfigText.SpinWords))})");
+                      $"{string.Join(", ", Tuner.Neighbours(Tuner.SpinLadder(TuneMode.Quick), start.SpinTimeNs, 1).Select(ConfigText.SpinWords))}, a quick round first)");
         steps.Add("job batching");
         if (compare) steps.Add("DX11 flip model (if DirectX 11 wins)");
         else if (final == GraphicsApi.DX11) steps.Add("DX11 flip model");
@@ -472,10 +479,12 @@ public static class TuneCommand
             steps.Add($"then, for information, CPU affinity: the result on every CPU vs the game kept on {affinity.Title} ({CpuAffinity.Words(affinity.Mask)})");
         if (priorityCheck)
             steps.Add($"{(affinity != null ? "and" : "then, for information,")} high priority: the result at normal vs at high priority ({GamePriority.Words})");
-        string time = full ? "about 2.5-3.5 hours" : final == GraphicsApi.DX11 ? "about 75-105 minutes" : "about 70-85 minutes";
+        // Simulated tunes (1% noise, 2 minutes a run; real sessions take 1.9-2.2 minutes a run): quick 45-70 minutes
+        // (90th percentile 80), full 2.2-2.8 hours (90th percentile 3.1), the checks after the final check included.
+        string time = full ? "about 2.25-3.25 hours" : final == GraphicsApi.DX11 ? "about 45-80 minutes" : "about 45-75 minutes";
         string checks = affinity != null && priorityCheck ? "the CPU affinity and high priority checks"
             : affinity != null ? "the CPU affinity check" : priorityCheck ? "the high priority check" : "";
-        if (checks.Length > 0 && !full) time += $", plus about {(affinity != null && priorityCheck ? "10-40" : "5-20")} minutes for {checks}";
+        if (checks.Length > 0 && !full) time += $", plus about {(affinity != null && priorityCheck ? "10-30" : "5-15")} minutes for {checks}";
         var rows = new List<Span[]>
         {
             new[] { S("API       ", Dim), S(apiRow, Strong) },
@@ -554,7 +563,7 @@ public static class BenchCommand
                                                (vulkan && !warm && !skipWarmup ? " with a Vulkan shader warm-up first" : "") +
                                                "); every B run is compared with the A runs before and after it", Text) },
         });
-        BenchSession.WarnAboutHooks(ui);
+        app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
         string dir = BenchSession.NewSessionDir("bench");
         var state = new TuneState { Kind = "bench", SessionId = Path.GetFileName(dir), SessionDir = dir, CreatedUtc = DateTime.UtcNow, Profile = profile, Rounds = rounds, Prior = cfgA, ToolVersion = App.Version, SceneVersion = BenchScene.Version };

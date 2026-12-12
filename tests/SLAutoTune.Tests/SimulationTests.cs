@@ -121,6 +121,8 @@ public sealed class SimExecutor : IRunExecutor
             GameVersion = GameVersion,
             CpuLimit = config.AffinityMask == 0 ? CpuLimit : null,
             PriorityOther = config.HighPriority ? null : PriorityOther,
+            PriorityBy = config.HighPriority ? null : PriorityBy,
+            PriorityResets = config.HighPriority || PriorityOther == null ? null : PriorityResets,
             PriorityPartial = config.HighPriority ? PriorityPartial : null,
             CpuMhz = request.Purpose == RunPurpose.Measure ? ClockOnLaunch?.Invoke(Launches, stats.AvgFps) : null,
         });
@@ -130,6 +132,10 @@ public sealed class SimExecutor : IRunExecutor
     public string? CpuLimit { get; init; }
     /// <summary>What another program changed of the simulated game's priorities in runs at normal priority (null: nothing).</summary>
     public string? PriorityOther { get; init; }
+    /// <summary>What may have done it (null: not found, or as in older versions).</summary>
+    public string? PriorityBy { get; init; }
+    /// <summary>How often each such run set its priority back during the measurement (null: as in older versions).</summary>
+    public int? PriorityResets { get; init; }
     /// <summary>The parts of high priority Windows did not keep in runs at high priority (null: all of it held).</summary>
     public string? PriorityPartial { get; init; }
     /// <summary>The CPU clock (MHz) of launch n with the frame rate it measured (null: not reported).</summary>
@@ -311,8 +317,8 @@ public static class SimulationTests
             var tOn = Experiments.PlantedTunes(quiet, on, 60, 93000);
             var tOff = Experiments.PlantedTunes(quiet, off, 60, 93000);
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                $"        quick tunes with planted +1.2% / +1.0% gains: found {tOff.Bg:0}% / {tOff.Spin:0}% -> {tOn.Bg:0}% / {tOn.Spin:0}%, a value without a gain adopted in {tOn.Wrong:0}%"));
-            T.True(tOn.Bg >= 40 && tOn.Bg > tOff.Bg + 20 && tOn.Spin > tOff.Spin + 15, "quick tunes find small real gains far more often");
+                $"        full tunes with planted +1.2% / +1.0% gains: found {tOff.Bg:0}% / {tOff.Spin:0}% -> {tOn.Bg:0}% / {tOn.Spin:0}%, a value without a gain adopted in {tOn.Wrong:0}%"));
+            T.True(tOn.Bg >= 40 && tOn.Bg > tOff.Bg + 20 && tOn.Spin > tOff.Spin + 15, "full tunes find small real gains far more often");
             T.True(tOn.Wrong <= 5, $"values without a gain adopted in {tOn.Wrong:0}% of tunes");
         });
 

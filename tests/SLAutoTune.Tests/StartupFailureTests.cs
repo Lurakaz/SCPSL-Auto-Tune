@@ -204,7 +204,7 @@ public static class StartupFailureTests
 
         T.Run("spells of failed launches (3 to 6 in a row, as on the 5800X3D): no tune stopped, settings almost never dropped", () =>
         {
-            int n = 40;
+            int n = 160;
             var ok = new int[2];
             var dropped = new int[2];
             var stopped = new int[2];
@@ -235,8 +235,8 @@ public static class StartupFailureTests
             }
             Console.WriteLine($"        now: {dropped[1]} settings dropped as failing, {stopped[1]} tunes stopped, known best in {ok[1]}/{n}; " +
                               $"rules of 1.1.0: {dropped[0]} dropped, {stopped[0]} stopped, known best in {ok[0]}/{n}");
-            T.True(stopped[1] <= 1, $"at most one tune stopped ({stopped[1]})");
-            T.True(dropped[1] <= 2, $"at most two settings dropped as failing ({dropped[1]})");
+            T.True(stopped[1] <= n / 40, $"at most one tune in 40 stopped ({stopped[1]} of {n})");
+            T.True(dropped[1] <= n / 20, $"at most one setting in 20 tunes dropped as failing ({dropped[1]} of {n} tunes)");
             T.True(dropped[1] < dropped[0] && stopped[1] <= stopped[0], "better than the rules of 1.1.0");
         });
 
@@ -249,14 +249,14 @@ public static class StartupFailureTests
             T.Eq("6000.4.11f1", state.Profile.Game.UnityVersion, "kept when the runs don't say");
         });
 
-        T.Run("DirectX 11 starting worker count: a third of the cores with SMT, the cores minus 3 without", () =>
+        T.Run("DirectX 11 starting worker count: a third of the cores with SMT, half without (P-cores minus 3 on hybrids)", () =>
         {
             SystemProfile Prof(string name, int cores, int perCore) => new()
             {
                 Cpu = ProfileTests.Cpu(name, CpuVendor.Amd, Enumerable.Repeat((perCore, (byte)0), cores).ToArray(), new[] { (0, cores, 96) }),
                 Ram = ProfileTests.Ryzen7600X().Ram,
             };
-            T.Eq(5, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 7 7800X3D 8-Core Processor", 8, 1)).Config.Workers, "8 cores, SMT off");
+            T.Eq(4, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 7 7800X3D 8-Core Processor", 8, 1)).Config.Workers, "8 cores, SMT off: half");
             T.Eq(3, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 7 5800X3D 8-Core Processor", 8, 2)).Config.Workers, "8 cores with SMT");
             T.Eq(2, PriorRules.For(GraphicsApi.DX11, ProfileTests.Ryzen7600X()).Config.Workers, "the reference PC: 6 cores with SMT");
             T.Eq(3, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 5 7600 6-Core Processor", 6, 1)).Config.Workers, "6 cores, SMT off");
@@ -271,6 +271,7 @@ public static class StartupFailureTests
             T.Eq(3, PriorRules.For(GraphicsApi.DX11, Hybrid(2)).Config.Workers, "the same CPU with hyper-threading on");
             T.Eq(6, PriorRules.For(GraphicsApi.Vulkan, Prof("AMD Ryzen 7 7800X3D 8-Core Processor", 8, 1)).Config.Workers, "Vulkan unchanged (cores minus 2)");
             T.True(PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 7 7800X3D 8-Core Processor", 8, 1)).Reasons.Any(r => r.Contains("without SMT", StringComparison.Ordinal)), "the reason says why");
+            T.Eq(6, PriorRules.For(GraphicsApi.DX11, Prof("AMD Ryzen 9 7900 12-Core Processor", 12, 1)).Config.Workers, "12 cores on one L3, SMT off: 6");
         });
     }
 }

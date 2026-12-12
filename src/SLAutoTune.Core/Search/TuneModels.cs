@@ -164,18 +164,29 @@ public sealed class RunOutcome
     public string? CrashNote { get; set; }
     /// <summary>
     /// What another program (such as Process Lasso, or Windows' Image File Execution Options) had changed of the game's
-    /// priorities in a run at normal priority ("CPU priority High"); null when the game ran at Windows' defaults, or the
-    /// run set high priority itself (<see cref="TuneConfig.HighPriority"/>).
+    /// priorities in a run at normal priority ("CPU priority High"), or lowered of high priority in a run at high
+    /// priority; null when nothing did. The run sets its own priority back (<see cref="PriorityResets"/>).
     /// </summary>
     public string? PriorityOther { get; set; }
+    /// <summary>What may have done it (<see cref="PriorityOther"/>): "Process Lasso (running)" and the like, or null.</summary>
+    public string? PriorityBy { get; set; }
+    /// <summary>
+    /// How often the run set the game's priority back during the measurement after another program changed it (it
+    /// looks once a second); null in older versions, which only looked at the start and the end. From
+    /// <see cref="PriorityContestedResets"/> on the run did not measure the priority it was meant to.
+    /// </summary>
+    public int? PriorityResets { get; set; }
+    /// <summary>See <see cref="PriorityResets"/>: a run that had to set its priority back this often measured a mix.</summary>
+    public const int PriorityContestedResets = 3;
     /// <summary>
     /// In a run at high priority: the parts of it Windows did not keep or refused ("GPU priority Normal"); the run then
     /// measured the rest of high priority. Null when everything was set, and for runs at normal priority.
     /// </summary>
     public string? PriorityPartial { get; set; }
     /// <summary>
-    /// The CPU's average effective clock during the measurement, in MHz (all cores; Windows' "% Processor Performance"
-    /// times the base clock, what Task Manager shows as Speed). Null when Windows did not report it.
+    /// The CPU's average effective clock during the measurement while its cores worked, in MHz (each logical processor's
+    /// "% Processor Performance" weighted by its busy time, times the base clock; 1.3 recorded the plain average over all
+    /// cores, Task Manager's Speed). Null when Windows did not report it.
     /// </summary>
     public double? CpuMhz { get; set; }
 }
@@ -226,6 +237,17 @@ public sealed class RunRecord
     public string? CrashNote { get; set; }
     /// <summary>See <see cref="RunOutcome.PriorityOther"/> (null in older sessions).</summary>
     public string? PriorityOther { get; set; }
+    /// <summary>See <see cref="RunOutcome.PriorityBy"/> (null in older sessions).</summary>
+    public string? PriorityBy { get; set; }
+    /// <summary>See <see cref="RunOutcome.PriorityResets"/> (null in older sessions, and with no change seen).</summary>
+    public int? PriorityResets { get; set; }
+
+    /// <summary>
+    /// Another program changed the game's priority in this run and it did not stay set back: older versions, which did
+    /// not set it back during the run, or <see cref="RunOutcome.PriorityContestedResets"/> resets or more.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PriorityContested => PriorityOther != null && (PriorityResets is not int n || n >= RunOutcome.PriorityContestedResets);
     /// <summary>See <see cref="RunOutcome.PriorityPartial"/> (null in older sessions).</summary>
     public string? PriorityPartial { get; set; }
     /// <summary>See <see cref="RunOutcome.CpuMhz"/> (null in older sessions).</summary>
@@ -398,6 +420,8 @@ public sealed class AffinityResult
     public string Cpus { get; set; } = "";
     public string Mask { get; set; } = "";
     public string LaunchOption { get; set; } = "";
+    /// <summary>The job worker count measured with these CPUs (a set of only a few cores), or null for the config's own.</summary>
+    public int? Workers { get; set; }
     /// <summary>The config measured on every CPU (the tune's result) and its hash with the CPUs set.</summary>
     public string BaselineHash { get; set; } = "";
     public string ConfigHash { get; set; } = "";

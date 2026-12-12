@@ -6,7 +6,8 @@ namespace SLAutoTune.Core.Config;
 
 /// <summary>
 /// What Game priority's background task sets each time the game starts (game-priority.json, next to the task's copy of
-/// the tool in Program Files): high priority (<see cref="GamePriority"/>) and/or the CPUs to keep the game on.
+/// the tool in Program Files): high priority (<see cref="GamePriority"/>), the CPUs to keep the game on, and the tuned
+/// boot.config lines it keeps after game updates (<see cref="BootConfig"/>).
 /// </summary>
 public sealed class GamePrioritySettings
 {
@@ -22,13 +23,49 @@ public sealed class GamePrioritySettings
     public string? Cpus { get; set; }
 
     /// <summary>
+    /// The job worker count set in boot.config with <see cref="Cpus"/> (a set of only a few cores is measured with a
+    /// count of its own), or null. <see cref="WorkersBefore"/> is job-worker-count before it ("" when the line was
+    /// absent): put back when the game is no longer kept on those CPUs.
+    /// </summary>
+    public int? CpusWorkers { get; set; }
+    public string? WorkersBefore { get; set; }
+
+    /// <summary>
     /// Set them again whenever another program changes them back (the user chose to override that program), instead
     /// of giving up after <see cref="NormalRetries"/> tries.
     /// </summary>
     public bool Insist { get; set; }
 
+    /// <summary>
+    /// Keep boot.config: the tuned lines (<see cref="KeptBootConfig"/>) the task sets again when the game's boot.config
+    /// lost them (a game update, Steam's file check); null when off.
+    /// </summary>
+    public List<BootLine>? BootConfig { get; set; }
+
+    /// <summary>
+    /// The game engine (UnityPlayer.dll's version) <see cref="BootConfig"/> was tuned on: after an update to another
+    /// engine the lines are not set again (they were measured on the old one), until a new tune or Apply.
+    /// </summary>
+    public string? BootConfigEngine { get; set; }
+
     public string ToolVersion { get; set; } = "";
     public DateTime ChangedUtc { get; set; }
+
+    /// <summary>The game's boot.config (SCPSL_Data next to <see cref="GameExe"/>).</summary>
+    [JsonIgnore]
+    public string BootConfigPath
+    {
+        get
+        {
+            string exe = Normal(GameExe);
+            int slash = exe.LastIndexOf('\\');
+            return slash < 0 ? "" : exe[..slash] + @"\SCPSL_Data\boot.config";
+        }
+    }
+
+    /// <summary>Keep boot.config is on.</summary>
+    [JsonIgnore]
+    public bool KeepsBootConfig => BootConfig is { Count: > 0 };
 
     /// <summary>How often the task sets the priorities again when they changed back, unless <see cref="Insist"/>.</summary>
     public const int NormalRetries = 2;
@@ -41,7 +78,7 @@ public sealed class GamePrioritySettings
 
     /// <summary>The settings change something.</summary>
     [JsonIgnore]
-    public bool DoesAnything => HighPriority || CpuMask != 0;
+    public bool DoesAnything => HighPriority || CpuMask != 0 || KeepsBootConfig;
 
     /// <summary>"high priority (CPU, GPU and I/O priority High, priority boost on), the game kept on CPUs 2-15".</summary>
     [JsonIgnore]
@@ -51,7 +88,9 @@ public sealed class GamePrioritySettings
         {
             var parts = new List<string>();
             if (HighPriority) parts.Add($"{GamePriority.Title} ({GamePriority.Words})");
-            if (CpuMask != 0) parts.Add("the game kept on " + CpuAffinity.Words(CpuMask));
+            if (CpuMask != 0) parts.Add("the game kept on " + CpuAffinity.Words(CpuMask) +
+                                        (CpusWorkers is int w ? $" (with {w} job worker{(w == 1 ? "" : "s")})" : ""));
+            if (KeepsBootConfig) parts.Add("your tuned boot.config kept after game updates");
             return parts.Count == 0 ? "nothing" : string.Join(", ", parts);
         }
     }
@@ -63,13 +102,21 @@ public sealed class GamePrioritySettings
         if (!IsFullWindowsPath(GameExe) || !FileName(GameExe).Equals("SCPSL.exe", StringComparison.OrdinalIgnoreCase))
             return "the game's path is missing or is not SCPSL.exe";
         if (Cpus != null && CpuMask == 0) return $"'{Cpus}' is not a set of CPUs";
+        if (CpusWorkers is < PriorRules.MinWorkers or > 64) return "the job worker count of the CPUs is out of range";
+        if (CpusWorkers != null && CpuMask == 0) return "a job worker count for CPUs, without CPUs";
+        if (WorkersBefore is { Length: > 0 } before && !KeptBootConfig.IsSafeValue(before)) return "the job worker count to put back is not readable";
+        if (BootConfig != null && KeptBootConfig.Problem(BootConfig) is string boot) return "boot.config: " + boot;
+        if (BootConfigEngine != null && (BootConfigEngine.Length > 200 || BootConfigEngine.Any(char.IsControl)))
+            return "boot.config: the game engine's version is not readable";
         if (!DoesAnything) return "nothing to set";
         return null;
     }
 
     /// <summary>Same game, same priorities, same CPUs.</summary>
     public bool SameAs(GamePrioritySettings other)
-        => SamePath(GameExe, other.GameExe) && HighPriority == other.HighPriority && CpuMask == other.CpuMask && Insist == other.Insist;
+        => SamePath(GameExe, other.GameExe) && HighPriority == other.HighPriority && CpuMask == other.CpuMask && Insist == other.Insist &&
+           CpusWorkers == other.CpusWorkers && WorkersBefore == other.WorkersBefore &&
+           (BootConfig ?? new()).SequenceEqual(other.BootConfig ?? new()) && BootConfigEngine == other.BootConfigEngine;
 
     /// <summary>"C:\x\SCPSL.exe" and "c:/x/scpsl.exe" name the same file (Windows paths, compared on any OS).</summary>
     public static bool SamePath(string a, string b) => string.Equals(Normal(a), Normal(b), StringComparison.OrdinalIgnoreCase);
@@ -93,6 +140,15 @@ public sealed class GamePrioritySettings
 /// </summary>
 public sealed class GamePriorityAgentStatus
 {
+    /// <summary>When Keep boot.config last set the tuned lines again, and what it changed (null: never).</summary>
+    public DateTime? BootConfigSetUtc { get; set; }
+    public List<string>? BootConfigChanges { get; set; }
+    /// <summary>The game had already started with the file that lost them: they count from the next start.</summary>
+    public bool BootConfigAfterStart { get; set; }
+    /// <summary>Why Keep boot.config last could not set them (the game's engine changed, the file is a link...), and when; null when it could.</summary>
+    public string? BootConfigNote { get; set; }
+    public DateTime? BootConfigNoteUtc { get; set; }
+
     public string AgentVersion { get; set; } = "";
     public DateTime AgentStartedUtc { get; set; }
     /// <summary>The settings the task worked with ("high priority ..., the game kept on CPUs 2-15").</summary>
@@ -135,6 +191,8 @@ public sealed class CpuMeasurement
     public string Cpus { get; set; } = "";
     /// <summary>Hexadecimal affinity mask ("FFFC").</summary>
     public string Mask { get; set; } = "";
+    /// <summary>The job worker count measured with these CPUs (a set of only a few cores), or null.</summary>
+    public int? Workers { get; set; }
     public string Note { get; set; } = "";
 
     /// <summary>What the session found about the game's CPUs, or null when it measured no set.</summary>
@@ -156,6 +214,7 @@ public sealed class CpuMeasurement
             Title = best?.Title ?? "",
             Cpus = best?.Cpus ?? "",
             Mask = best?.Mask ?? "",
+            Workers = best?.Workers,
             Note = best?.Note ?? "",
         };
     }

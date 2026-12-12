@@ -131,6 +131,30 @@ public sealed record DecisionOptions
     public double LowsConfirmBelowPct { get; init; } = 6.0;
 
     /// <summary>
+    /// A setting faster in every round but just short of the average-FPS threshold gets more rounds instead of being
+    /// kept as a tie, one at a time up to <see cref="MaxRounds"/>; from 4 rounds on the threshold is lower (the mean of
+    /// more rounds varies less, see <see cref="RoundsExponent"/>), so a real gain of about the threshold is decided
+    /// instead of left to whichever value the search started from. On one PC 3 job workers beat 5 in all four rounds of
+    /// two full tunes (+1.3, +1.5, +1.6, +1.5%) and stayed a tie each time, just under the +1.6% its noise needed.
+    /// Calibrated with 'dotnet run -- --experiment close' and '--experiment workers': see <see cref="NearMissFraction"/>.
+    /// </summary>
+    public bool EscalateNearMisses { get; init; } = true;
+    /// <summary>The most rounds a comparison gets (the session's rounds plus two; set by the tuner).</summary>
+    public int MaxRounds { get; init; } = 4;
+    /// <summary>
+    /// A near miss: faster in every round with a mean gain of at least this share of the threshold. Simulated with
+    /// <see cref="RoundsExponent"/> 0.4 (Gaussian noise, a job worker step as the 4th comparison of a session, 2000
+    /// trials): at 1% per-run noise a real +1.25% gain is found in 42% of comparisons instead of 32%, +1.5% in 54% instead
+    /// of 43%, a -0.5% loss adopted in 0.8% instead of 0.7%, and identical configs pick a winner in 4.7% instead of 3.2%
+    /// (which costs nothing); at 1.5% noise +1.5% in 35% instead of 28%, -0.5% in 3.9% instead of 3.1%. About 0.3 more
+    /// runs per comparison. Full DX11 tunes on an 8-core CPU where 5 job workers are 1.5% faster than the start (4):
+    /// regret 0.79% -> 0.57% at 1% noise, 1.15% -> 0.90% at 1.5%, for 3-4 more runs per tune.
+    /// </summary>
+    public double NearMissFraction { get; init; } = 0.6;
+    /// <summary>From 4 rounds on the average-FPS threshold is scaled by (2 / rounds) to this power (4 rounds: x0.76).</summary>
+    public double RoundsExponent { get; init; } = 0.4;
+
+    /// <summary>
     /// Per-run noise of this session in percent (see <see cref="SessionNoise"/>), or null for the fixed thresholds
     /// only. The fixed thresholds were set for about 1% noise (the reference PC), where identical configs produce a
     /// false winner in under 3% of comparisons; at 2% noise the same thresholds let 16% through, at 3% noise 22%.
@@ -190,7 +214,11 @@ public sealed record DecisionOptions
 
 }
 
-public sealed record DecisionResult(Verdict Verdict, string Reason, double MeanAvgPct, double MeanLow1Pct, double MeanLow01Pct);
+public sealed record DecisionResult(Verdict Verdict, string Reason, double MeanAvgPct, double MeanLow1Pct, double MeanLow01Pct)
+{
+    /// <summary>With <see cref="Verdict.NeedExtraRound"/>: how many more rounds to measure before deciding again.</summary>
+    public int ExtraRounds { get; init; } = 1;
+}
 
 /// <summary>
 /// The spec's decision rule (section 6). With 2 rounds: win if faster than the interpolated baseline in both
@@ -214,9 +242,11 @@ public static class DecisionRule
         double meanLow01 = rounds.Average(r => r.DLow01Pct);
         int required = n <= 2 ? n : n - 1;
 
-        // The spec's thresholds, scaled in proportion when this PC's runs vary more than ~1% (or less: see DecisionOptions).
+        // The spec's thresholds, scaled in proportion when this PC's runs vary more than ~1% (or less: see DecisionOptions);
+        // from 4 rounds on (a near miss that got more rounds) the average-FPS threshold falls with the square root of the rounds.
         double sa = o.AvgScale, sl = o.LowScale;
-        double minGain = o.MinGainPct * sa, confirmAvg = o.ConfirmBelowPct * sa;
+        double roundsScale = n >= 4 ? Math.Pow(2.0 / n, o.RoundsExponent) : 1.0;
+        double minGain = o.MinGainPct * sa * roundsScale, confirmAvg = o.ConfirmBelowPct * sa;
         double extraLow = o.ExtraRoundLowPct * sa, extraHigh = o.ExtraRoundHighPct * sa;
         double maxLowLoss = o.MaxLow1LossPct * sl, lowsWin = o.LowsWinPct * sl, confirmLow = o.LowsConfirmBelowPct * sl;
         double lowsAvgFloor = o.LowsWinAvgFloorPct * sa;
@@ -262,13 +292,25 @@ public static class DecisionRule
                 meanAvg, meanLow, meanLow01);
         }
 
+        // A near miss: faster in every round of the comparison's own rounds, just short of the threshold. Two more rounds
+        // decide it (see EscalateNearMisses), judged once, with all the rounds, so it gets one more look, not two.
+        if (o.EscalateNearMisses && o.ConfirmMarginalWins && n + 2 <= o.MaxRounds && n + 2 >= 4 && faster == n && meanAvg < minGain &&
+            meanAvg >= o.NearMissFraction * minGain && meanLow >= -maxLowLoss)
+        {
+            double next = o.MinGainPct * sa * Math.Pow(2.0 / (n + 2), o.RoundsExponent);
+            return new DecisionResult(Verdict.NeedExtraRound,
+                $"close: faster in {(n == 2 ? "both rounds" : $"all {n} rounds")}, mean {Fmt(meanAvg)}, just under +{minGain:0.0}%{noisy}: " +
+                string.Create(CultureInfo.InvariantCulture, $"two more rounds (with {n + 2} rounds it needs +{next:0.0}%)"),
+                meanAvg, meanLow, meanLow01) { ExtraRounds = 2 };
+        }
+
         if (faster == 0 && meanAvg <= -minGain)
             return new DecisionResult(Verdict.Loss, $"slower in every round (mean {Fmt(meanAvg)})", meanAvg, meanLow, meanLow01);
 
         if (meanAvg >= minGain && meanLow < -maxLowLoss)
             return new DecisionResult(Verdict.Tie, $"faster ({Fmt(meanAvg)}) but 1% low {Fmt(meanLow)} is worse than -{maxLowLoss:0.0}%: keep current", meanAvg, meanLow, meanLow01);
 
-        if (sa > 1 && faster >= required && meanAvg >= o.MinGainPct && meanAvg < minGain)
+        if (sa > 1 && faster >= required && meanAvg >= o.MinGainPct * roundsScale && meanAvg < minGain)
             return new DecisionResult(Verdict.Tie,
                 $"{Fmt(meanAvg)} and faster in {(faster == n ? (n == 2 ? "both rounds" : $"all {n} rounds") : $"{faster} of {n} rounds")}, but within this PC's run-to-run noise " +
                 string.Create(CultureInfo.InvariantCulture, $"(runs vary by about {o.NoiseAvgPct:0.0}%; needs +{minGain:0.0}%): keep current"),

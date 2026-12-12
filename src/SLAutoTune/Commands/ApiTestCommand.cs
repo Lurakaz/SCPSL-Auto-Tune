@@ -57,8 +57,8 @@ public static class ApiTestCommand
             new[] { S("Your game ", Dim), S("boot.config and the API setting are restored after the test; nothing changes unless you say so at the end", Text) },
         });
 
-        BenchSession.WarnAboutHooks(ui);
         ui.ConfirmStart("start the graphics API test");
+        app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
         // ---- nothing was written before this point ----
         string dir = BenchSession.NewSessionDir("apitest");

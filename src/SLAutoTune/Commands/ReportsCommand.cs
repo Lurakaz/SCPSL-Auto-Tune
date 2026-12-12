@@ -113,7 +113,7 @@ public static class ReportsCommand
         // Short enough for one list row; the report itself has the full sentence.
         headline = headline.Replace("vs Northwood's stock boot.config", "vs stock", StringComparison.Ordinal)
                            .Replace("Northwood's stock config", "stock", StringComparison.Ordinal);
-        bool active = IsActive(dir);
+        bool active = IsActiveSession(dir);
         var (status, statusTone) = s.Applied ? ("applied", Tone.Good)
             : !s.Finished && !s.Aborted ? (active ? "unfinished: R resumes" : "unfinished", Tone.Neutral)
             : ("", Tone.Neutral);
@@ -142,7 +142,7 @@ public static class ReportsCommand
         return new Entry(dir, RecordingsGroup, created, "match recording" + (api.Length > 0 ? ", " + api : ""), text, Tone.Info, "", Tone.Neutral, "", true);
     }
 
-    private static bool IsActive(string dir)
+    public static bool IsActiveSession(string dir)
     {
         try
         {

@@ -30,6 +30,8 @@ public static class ApplyService
         if (doc.HasBom) changes.Add("boot.config: byte order mark removed (the game read it as part of the first key and missed that setting)");
         var bootAfter = doc.ToBytesForGame();
         if (UnityBootReader.Problem(bootAfter) is string problem) throw new InvalidDataException(problem + " Nothing was changed.");
+        // Keep boot.config (when on) keeps this file from now on: told first, so it never sets the old lines over it.
+        if (Priority.GamePriorityService.KeepNewBootConfig(doc)) changes.Add("Keep boot.config: keeps this result from now on");
         files.WriteBoot(bootAfter);
         ExtraLedger.Update(tool.ExtraKeys, docBefore, doc, DateTime.UtcNow);
         tool.Save();
@@ -59,8 +61,32 @@ public static class ApplyService
             ui.Warn("This changes which Vulkan pipelines the game builds: run 'slauto-tune warmup' once (~8 min) before playing, " +
                     "or the first matches will have shader-compile stutters.");
         ui.Info($"Backup of the previous files: {backup}");
-        ui.Info("Undo: slauto-tune restore   (or Steam -> Verify integrity of game files)");
+        ui.Info(Priority.GamePriorityService.Read(checkTask: false).Settings is { KeepsBootConfig: true }
+            ? "Undo: slauto-tune restore (menu 11). Steam's Verify integrity alone does not undo it while Keep boot.config is on."
+            : "Undo: slauto-tune restore   (or Steam -> Verify integrity of game files)");
         return new ApplyResult(changes, backup);
+    }
+
+    /// <summary>
+    /// Sets job-worker-count in boot.config to <paramref name="value"/> (null: removes the line), with a backup first:
+    /// the job workers of a set of CPUs measured with a count of its own, and putting the count before back. Returns
+    /// the change (null when the file already had it) and the value before (null when the line was absent).
+    /// </summary>
+    public static (string? Change, string? Before) SetWorkers(GameInstall game, string? value)
+    {
+        var files = new GameFiles(game);
+        files.EnsureOriginalBackup();
+        var doc = BootConfigDocument.Parse(files.ReadBoot());
+        string key = ManagedKeys.JobWorkerCount;
+        string? before = doc.Get(key);
+        bool changed = value == null ? before != null && doc.Remove(key) : doc.Set(key, value);
+        if (!changed) return (null, before);
+        files.CreateBackup("workers");
+        var after = doc.ToBytesForGame();
+        if (UnityBootReader.Problem(after) is string problem) throw new InvalidDataException(problem + " Nothing was changed.");
+        Priority.GamePriorityService.KeepLine(key, value);
+        files.WriteBoot(after);
+        return ($"boot.config {key}: {before ?? "(absent)"} -> {value ?? "(removed)"}", before);
     }
 
     /// <summary>Spec section 8 game settings (only with explicit consent): AnimationQuality 0, hotkey HUD icons hidden.</summary>

@@ -13,8 +13,8 @@ namespace SLAutoTune.Priority;
 /// it sets the game's priorities and CPUs, then checks that they held (5 s, 30 s and 2 min after, then every 5 min),
 /// and sets them again when another program changed them back (twice, or more when the user chose to override such
 /// programs). The GPU priority sticks only once the game has started its graphics, so it is retried for 2 minutes. Games
-/// SL Auto-Tune starts for its benchmark runs are left alone (pause.json, or their parent is SL Auto-Tune). What it did
-/// goes to agent-status.json (for the tool's status) and agent.log.
+/// SL Auto-Tune starts for its benchmark runs are left alone (pause.json, their parent is SL Auto-Tune, or their command
+/// line joins the local benchmark server). What it did goes to agent-status.json (for the tool's status) and agent.log.
 /// </summary>
 public static class GamePriorityAgent
 {
@@ -58,6 +58,8 @@ public static class GamePriorityAgent
         var ignored = new Dictionary<int, DateTime>();   // pid -> its start time: not the game, or a benchmark run
         string? lastError = null;
         DateTime lastErrorUtc = default;
+        var boot = new BootWatch();
+        DateTime settingsLoadedUtc = default;
 
         while (true)
         {
@@ -95,12 +97,18 @@ public static class GamePriorityAgent
                     {
                         settings = read!;
                         status.Problem = null;
+                        status.BootConfigNote = null;
+                        status.BootConfigNoteUtc = null;
                         status.Settings = settings.Words;
                         log.Write("settings: " + settings.Words + (settings.Insist ? " (set again whenever another program changes them)" : ""));
-                        // Games that run now get the new settings.
+                        // Games that run now get the new settings; boot.config is checked again.
                         foreach (var g in games.Values) ProcessPriority.Close(g.Handle);
                         games.Clear();
                         ignored.Clear();
+                        boot = new BootWatch();
+                        // A game that runs already is not a game start for Keep boot.config (SL Auto-Tune may be writing
+                        // the file right now, with these settings): its regular look waits until the file is settled.
+                        settingsLoadedUtc = DateTime.UtcNow;
                     }
                     WriteStatus(statusPath, status);
                 }
@@ -108,7 +116,23 @@ public static class GamePriorityAgent
                 if (settings != null)
                 {
                     var now = DateTime.UtcNow;
-                    Scan(settings, games, ignored, pausePath, status, statusPath, log, now);
+                    bool gameStarted = Scan(settings, games, ignored, pausePath, status, statusPath, log, now, settingsLoadedUtc);
+                    if (settings.KeepsBootConfig)
+                    {
+                        // A game start: the file is checked a few seconds later, once the game has read it (never while it does).
+                        if (gameStarted)
+                        {
+                            boot.StartCheck = now + BootAfterStart;
+                            boot.LastGameStart = now;
+                        }
+                        bool atStart = boot.StartCheck is DateTime sc && now >= sc;
+                        if (atStart || now >= boot.Next)
+                        {
+                            boot.Next = now + BootEvery;
+                            if (atStart) boot.StartCheck = null;
+                            KeepBootConfig(settings, ref boot, pausePath, status, statusPath, log, now, atGameStart: atStart);
+                        }
+                    }
                     foreach (var g in games.Values.ToList())
                     {
                         if (ProcessPriority.HasExited(g.Handle))
@@ -139,10 +163,125 @@ public static class GamePriorityAgent
         }
     }
 
-    /// <summary>Finds SCP:SL processes that started since the last look and handles each once.</summary>
-    private static void Scan(GamePrioritySettings settings, Dictionary<int, Game> games, Dictionary<int, DateTime> ignored, string pausePath,
-        GamePriorityAgentStatus status, string statusPath, AgentLog log, DateTime now)
+    private static readonly TimeSpan BootEvery = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan BootSettle = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan BootAfterStart = TimeSpan.FromSeconds(5);
+
+    /// <summary>Keep boot.config's view of the file.</summary>
+    private struct BootWatch
     {
+        /// <summary>The file as last checked (or found unusable): looked at again only when it changes.</summary>
+        public (DateTime Time, long Size) Seen;
+        /// <summary>The file that could not be opened (said once; tried again).</summary>
+        public (DateTime Time, long Size) Failed;
+        public DateTime Next;
+        /// <summary>When to look at the file after a game start (whatever its time stamp), or null.</summary>
+        public DateTime? StartCheck;
+        /// <summary>When the game last started (not a benchmark run), or null.</summary>
+        public DateTime? LastGameStart;
+    }
+
+    /// <summary>
+    /// Keep boot.config: when the game's boot.config changed since the last look (and has not changed for a moment, so
+    /// Steam has finished writing it) and lost tuned lines, sets them again; every other line stays as it is. Also a few
+    /// seconds after the game starts (a file Steam reset just before then counts from the next start). Never while SL
+    /// Auto-Tune runs a benchmark (its runs write boot.config themselves), and not after an update to another game engine.
+    /// </summary>
+    private static void KeepBootConfig(GamePrioritySettings settings, ref BootWatch w, string pausePath,
+        GamePriorityAgentStatus status, string statusPath, AgentLog log, DateTime now, bool atGameStart)
+    {
+        string path = settings.BootConfigPath;
+        var fi = new FileInfo(path);
+        if (!fi.Exists) return;
+        var stamp = (fi.LastWriteTimeUtc, fi.Length);
+        if (!atGameStart && (stamp == w.Seen || now - fi.LastWriteTimeUtc < BootSettle)) return;
+        if (Paused(pausePath)) return;
+        // The game started after the file was reset: it runs with the reset file this time.
+        bool gameHadIt = w.LastGameStart is DateTime gs && gs >= fi.LastWriteTimeUtc.AddSeconds(-1);
+
+        if (settings.BootConfigEngine is { Length: > 0 } tuned && GameEngine.Version(settings.GameExe) is { } engine &&
+            !string.Equals(engine, tuned, StringComparison.Ordinal))
+        {
+            w.Seen = stamp;
+            Note(status, statusPath, log, now, $"not checked: the game's engine changed since your tune (Unity {tuned} -> {engine}), " +
+                                                "so the tuned lines may not suit it; a new tune (or Apply) measures the new engine");
+            return;
+        }
+
+        var lines = settings.BootConfig!;
+        List<string> changes = new();
+        string? refused = null;
+        string? problem = SafeFile.Rewrite(path, bytes =>
+        {
+            var doc = BootConfigDocument.Parse(bytes);
+            changes = KeptBootConfig.Apply(doc, lines);
+            if (changes.Count == 0) return null;
+            var after = doc.ToBytesForGame();
+            if (UnityBootReader.Problem(after) is string bad)
+            {
+                refused = bad;
+                return null;
+            }
+            return after;
+        }, out bool written, out bool retry);
+        if (problem != null)
+        {
+            if (retry)
+            {
+                // In use (Steam still writing it), read-only...: tried again at the next look, said once.
+                if (w.Failed != stamp) log.Write($"boot.config not checked now: {problem} ({path}); trying again");
+                w.Failed = stamp;
+                return;
+            }
+            w.Seen = stamp;
+            Note(status, statusPath, log, now, $"not checked: {problem} ({path})");
+            return;
+        }
+        fi.Refresh();
+        w.Seen = (fi.LastWriteTimeUtc, fi.Length);
+        if (refused != null)
+        {
+            Note(status, statusPath, log, now, "not set: the result would not read as a boot.config (" + refused + ")");
+            return;
+        }
+        if (!written)
+        {
+            // The file has every tuned line: whatever stopped Keep boot.config before is over.
+            if (status.BootConfigNote != null)
+            {
+                status.BootConfigNote = null;
+                status.BootConfigNoteUtc = null;
+                WriteStatus(statusPath, status);
+            }
+            return;
+        }
+        status.BootConfigSetUtc = now;
+        status.BootConfigChanges = changes;
+        status.BootConfigAfterStart = gameHadIt;
+        status.BootConfigNote = null;
+        status.BootConfigNoteUtc = null;
+        log.Write("boot.config had lost your tuned settings (a game update or Steam's file check): set again: " + string.Join("; ", changes) +
+                  (gameHadIt ? " (the game had already started with the reset file: they count from its next start)" : ""));
+        WriteStatus(statusPath, status);
+    }
+
+    private static void Note(GamePriorityAgentStatus status, string statusPath, AgentLog log, DateTime now, string note)
+    {
+        if (status.BootConfigNote == note) return;
+        status.BootConfigNote = note;
+        status.BootConfigNoteUtc = now;
+        log.Write("boot.config " + note);
+        WriteStatus(statusPath, status);
+    }
+
+    /// <summary>
+    /// Finds SCP:SL processes that started since the last look and handles each once. True when the game (not a
+    /// benchmark run) started after <paramref name="startedAfterUtc"/> (when these settings were read).
+    /// </summary>
+    private static bool Scan(GamePrioritySettings settings, Dictionary<int, Game> games, Dictionary<int, DateTime> ignored, string pausePath,
+        GamePriorityAgentStatus status, string statusPath, AgentLog log, DateTime now, DateTime startedAfterUtc)
+    {
+        bool gameStarted = false;
         var seen = new HashSet<int>();
         foreach (var p in Process.GetProcessesByName("SCPSL"))
         {
@@ -167,10 +306,21 @@ public static class GamePriorityAgent
                 ProcessPriority.Close(h);
                 continue;
             }
-            var (byName, byTool) = Parent(h, started);
-            if (byTool || Paused(pausePath))
+            // Keep boot.config alone: nothing to set on the game itself (benchmark runs: Keep boot.config sees the pause).
+            if (!settings.HighPriority && settings.CpuMask == 0)
             {
-                log.Write($"SCP:SL started (pid {pid}) by SL Auto-Tune for a benchmark run: left alone (the run sets its own priority)");
+                ignored[pid] = started;
+                ProcessPriority.Close(h);
+                gameStarted |= started >= startedAfterUtc;
+                continue;
+            }
+            // A benchmark run of SL Auto-Tune sets the priority it measures: three independent signs, any one is enough.
+            var (byName, byTool) = Parent(h, started);
+            bool benchLaunch = GamePriority.IsBenchmarkLaunch(ProcessPriority.CommandLine(h));
+            if (byTool || benchLaunch || Paused(pausePath))
+            {
+                string why = byTool ? "started by SL Auto-Tune" : benchLaunch ? "joins SL Auto-Tune's local benchmark server" : "SL Auto-Tune runs a benchmark now";
+                log.Write($"SCP:SL started (pid {pid}) for a benchmark run ({why}): left alone (the run sets its own priority)");
                 ignored[pid] = started;
                 ProcessPriority.Close(h);
                 continue;
@@ -192,9 +342,11 @@ public static class GamePriorityAgent
                       (g.Record.Problems.Count > 0 ? "; could not set " + string.Join("; ", g.Record.Problems) : "") +
                       (!g.GpuDone ? "; GPU priority: waiting for the game's graphics" : ""));
             WriteStatus(statusPath, status);
+            gameStarted |= started >= startedAfterUtc;
         }
         // Forget processes that are gone (a new process may get the same id).
         foreach (var pid in ignored.Keys.Where(k => !seen.Contains(k)).ToList()) ignored.Remove(pid);
+        return gameStarted;
     }
 
     /// <summary>The GPU priority retry, and the checks that the settings held.</summary>

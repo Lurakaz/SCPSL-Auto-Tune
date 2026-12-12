@@ -71,6 +71,12 @@ public static class ApplyCommand
         var res = ApplyService.Apply(game, s.Final, app.Ui, keys, removeHarmful: app.Args.Has("remove-harmful"), app.Tool);
         if (s.Affinity is { Outcome: Core.Search.AffinityOutcome.Faster } faster)
             ResultView.LaunchOption(app.Ui, "Optional: " + ReportBuilder.AffinityFinding(faster) + " boot.config cannot set this.", faster.LaunchOption);
+        // A set of only a few cores with a job worker count of its own: this result (measured on every CPU) replaced the count.
+        if (Priority.GamePriorityService.Read(checkTask: false).Settings is { CpusWorkers: int cw, CpuMask: not 0 } gp &&
+            Priority.GamePriorityOffer.WorkersNow(game) != cw.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            app.Ui.Warn($"Game priority keeps the game on {Core.Config.CpuAffinity.Words(gp.CpuMask)} with {cw} job workers, as they were measured; this " +
+                        "result sets its own count, measured on every CPU. Game priority (menu 7): keep those CPUs (it sets their count again) or " +
+                        "leave the CPUs to Windows.");
         app.JsonResult = new { applied = s.Final, changes = res.Changes, backup = res.BackupDir, undo = ReportBuilder.UndoCommand };
         return 0;
     }
@@ -105,8 +111,10 @@ public static class RestoreCommand
         bool haveFiles = meta != null && File.Exists(Path.Combine(orig, "boot.config"));
         // Game priority (its background task, and Image File Execution Options values it removed) is undone too.
         var priority = new List<string>();
-        if (Priority.GamePriorityService.Read(checkTask: false).Installed || Priority.GamePriorityService.TaskExists())
-            priority.Add("Game priority: turned off (its scheduled task and its folder in Program Files removed)");
+        var gp = Priority.GamePriorityService.Read(checkTask: false);
+        if (gp.Installed || Priority.GamePriorityService.TaskExists())
+            priority.Add("Game priority" + (gp.Settings is { KeepsBootConfig: true } ? " (with Keep boot.config)" : "") +
+                         ": turned off first (its scheduled task and its folder in Program Files removed)");
         if (app.Tool.IfeoRemoved.Count > 0)
             priority.Add("Image File Execution Options for SCPSL.exe: the values Game priority removed put back");
         if (!haveFiles && priority.Count == 0)
@@ -131,12 +139,14 @@ public static class RestoreCommand
                 throw new BackToMenuException();
         }
 
-        var changes = haveFiles ? Restore(app, files, orig, write: true) : new List<string>();
+        // Game priority first: with Keep boot.config on, its task would otherwise set the tuned lines again.
+        var changes = new List<string>();
         if (priority.Count > 0)
         {
             changes.AddRange(Priority.GamePriorityService.Remove());
             changes.AddRange(Priority.GamePriorityConflicts.RestoreIfeo(app.Tool));
         }
+        if (haveFiles) changes.InsertRange(0, Restore(app, files, orig, write: true));
         if (changes.Count == 0) ui.Ok("Nothing to restore: the files already match the original.");
         foreach (var ch in changes) ui.Ok(ch);
         if (haveFiles) ui.Info($"Original backup: {orig}");

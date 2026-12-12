@@ -22,12 +22,13 @@ Your result will differ, which is the whole point: everything is measured on you
    and unzip it anywhere.
 2. **Prepare the game:** close SCP:SL, keep Steam open, and turn **VSync and the FPS limiter off** in the game's settings.
 3. **Run** `slauto-tune.exe` and accept the admin prompt.
-4. Pick **1 — Quick tune** (about 1.5–2.5 hours).
+4. Pick **1 — Quick tune** (about 45–90 minutes).
 5. **Don't touch your PC while it runs.** The game opens and closes by itself many times. If you click away,
    that run is just repeated.
 
 When it's done, the fastest settings are applied automatically, and it offers **Game priority** (high priority, and
-the CPU cores that measured faster, each time the game starts). Start the game and play.
+the CPU cores that measured faster, each time the game starts) and **Keep boot.config** (your tuned settings set again
+after every game update). Start the game and play.
 
 > The first time, the tool downloads the free SCP:SL dedicated server from Valve to run the benchmark match on.
 > It's stored in `%LOCALAPPDATA%\SLAutoTune\server`.
@@ -36,14 +37,14 @@ the CPU cores that measured faster, each time the game starts). Start the game a
 
 | Option | What it does | Time |
 |---|---|---|
-| **1** Quick tune | Tunes the graphics API you pick, then checks CPU affinity and high priority. **Start here.** | ~1.5–2.5 h |
-| **2** Full tune | Tests Vulkan vs DirectX 12 vs DirectX 11, tunes the winner more thoroughly, then checks CPU affinity and high priority | ~2.5–3.75 h |
+| **1** Quick tune | Tunes the graphics API you pick (and checks CPU affinity on CPUs with two kinds of cores). **Start here.** | ~45–90 min |
+| **2** Full tune | Tests Vulkan vs DirectX 12 vs DirectX 11, tunes the winner more thoroughly, then checks CPU affinity and high priority | ~2.25–3.5 h |
 | **R** Resume | Continues a tune that was stopped (only shown when there is one) | |
 | **3** Graphics API test | Just finds which graphics API is fastest on your PC | ~25–40 min |
-| **4** CPU affinity & priority test | Tests whether the game runs faster kept off your first CPU core (on a few sets of cores, the P-cores on Intel CPUs with E-cores), and at high priority | ~45–75 min |
+| **4** CPU affinity & priority test | Tests whether the game runs faster on some of your CPU cores: off the first core, on the P-cores or the V-Cache CCD, on one thread per core, or on only 3 or 4 cores; then at high priority | ~1–1.5 h |
 | **5** Shader warm-up | Removes stutter after a GPU driver or game update | ~8 min |
 | **6** Match recording | Measures your FPS in a real match on any server | |
-| **7** Game priority | Runs the game at high CPU, GPU and I/O priority (and on the cores that measured faster) each time it starts | seconds |
+| **7** Game priority | Runs the game at high CPU, GPU and I/O priority (and on the cores that measured faster) each time it starts, and keeps your tuned `boot.config` after game updates | seconds |
 | **8** Detect my PC | Shows your hardware, its kinds of CPU cores and current game settings | seconds |
 | **9** Reports | Results of every tune and test you've run | |
 | **10** What gets tested | Explains each setting the tool changes | |
@@ -58,10 +59,17 @@ Press **0** on any screen to go back. **Ctrl+C** stops a running task safely; yo
 - It only changes a few lines in `boot.config` and the graphics API setting. Nothing else is touched:
   no other game files, no DLLs, no injection, and nothing is ever added to the game's data folder.
 - Your original files are backed up before anything changes. **Option 11 puts them back exactly**,
-  or use Steam → SCP:SL → Properties → Installed Files → *Verify integrity of game files*.
+  or use Steam → SCP:SL → Properties → Installed Files → *Verify integrity of game files* (with Keep boot.config on, use
+  option 11: it turns Keep boot.config off first).
 - Game priority is only installed when you say yes. It is a scheduled task (`SLAutoTune-GamePriority`) that runs a copy
   of the tool from `C:\Program Files\SL Auto-Tune` (a folder only administrators can change) and only touches the
   game's own `SCPSL.exe`. Option 7 or 11 removes it.
+- The results folder is safe to share: your IP address, SteamID, Steam and in-game names, Windows user name and PC
+  name are replaced with `[ip]`, `[steamid]`, `[name]`, `[user]` and `[pc]` in its files (older folders too, the next
+  time you run the tool).
+- Keep boot.config (part of Game priority, only when you say yes) changes only the lines the tune set in the game's own
+  `boot.config`, never another file (it refuses links), never while the tool runs a benchmark, and stops after an update
+  to a new Unity version (your old settings were measured on the old one: tune again).
 - If the tool crashes or is closed mid-run, it restores your files the next time it starts.
 - It always asks before changing anything you'd see in game, and before anything that affects Windows security.
 
@@ -71,7 +79,7 @@ Press **0** on any screen to go back. **Ctrl+C** stops a running task safely; yo
 |---|---|
 | "frame rate is pinned" | Turn off VSync and any FPS limit, in the game, in the NVIDIA/AMD control panel and in RivaTuner. |
 | Runs keep failing because of focus | Don't click other windows. Turn off notifications and overlays during the tune. |
-| The game crashes during runs | Close programs that hook into games (OBS game capture, Discord overlay, RivaTuner, ReShade). The tool names them, and the report says where each crash happened (option **12** lists older crashes too). |
+| The game crashes during runs | Close programs that hook into games (OBS game capture, Discord overlay, RivaTuner, Overwolf, Medal, ReShade). Right before each session the tool names the ones running and offers to close them, and the report says where each crash happened (option **13** lists older crashes too). |
 | Runs fail before the benchmark starts ("did not join", "closed while loading the map") | Usually Steam, SCP:SL's login servers or the PC, not the setting. The tool waits and tries again without holding it against the setting, and only drops a setting if the game starts fine without it. The report says where the game stopped and its exit code. |
 | "no frames captured" on Vulkan (NVIDIA) | NVIDIA Control Panel → Manage 3D settings → *Vulkan/OpenGL present method* → *Prefer layered on DXGI swapchain*. |
 | Vulkan stutters at first | Run option **5** (shader warm-up). |
@@ -92,7 +100,8 @@ slauto-tune tune --full         full tune
 slauto-tune tune --resume       continue a stopped tune
 slauto-tune apitest             graphics API test
 slauto-tune affinity            CPU affinity and priority test (or name the CPUs: slauto-tune affinity 2-15 4-15)
-slauto-tune priority on         Game priority on (status, off; --cpus 2-15 to choose the cores)
+slauto-tune priority on         Game priority on (status, off; --cpus 2-15 to choose the cores,
+                                --keep-boot-config to keep your tuned boot.config after game updates)
 slauto-tune record              match recording
 slauto-tune crashes             the game's recent crashes and where they happened
 slauto-tune restore             undo everything
@@ -105,28 +114,39 @@ Each benchmark run is a 60-second scripted fight in a fixed map with bots, grena
 the same. To compare two settings, the tool alternates them (A, B, A, B, A) and only accepts a change if it wins
 clearly in every round. If your PC's results vary a lot, it automatically demands a bigger difference before it
 believes a win; if they vary very little, smaller differences count. So random noise doesn't get picked as "faster".
+A job worker count (or graphics API, threading mode or fine-tuning check) that is faster in every round but just short
+of the bar gets two more rounds instead of being dropped, so a real 1-2% gain doesn't depend on where the search started.
 
 Because the scene is identical every time, the frame rate rises and falls the same way second by second in every
 run. A run where it suddenly drops (another program, a virus scan or Windows' crash reporting took the CPU) is not
 counted and is measured again, and before each run the tool waits until other programs leave the CPU alone.
 
-It tunes job worker threads, the threading mode, graphics job sync, background workers, spin-wait time, job
-batching and (on DirectX 11) the flip model. At the end it checks the result against the game's default settings,
-and only applies it if it's actually better.
+It tunes job worker threads, the threading mode, graphics job sync, job batching and (on DirectX 11) the flip model;
+the full tune also background workers and spin-wait time (in every tune so far no other value of those two was
+faster, so the quick tune leaves them out). At the end it checks the result against the game's default settings, and
+only applies it if it's actually better.
 
-Then, just for information, it checks whether the game runs faster kept off your first CPU core, which Windows uses
-most for its own work and for device interrupts: on the rest of the P-cores on Intel CPUs with E-cores, on the rest of
-the full-size cores on AMD chips with compact Zen c cores, on the rest of one CCD on Ryzens with two, and on every other
-core on CPUs with 6 or more cores. And it checks the game at **high priority**: CPU, GPU and I/O priority High and
-Windows' priority boost on, so Windows runs the game before other programs, its disk reads go first and its graphics
-work goes first on a busy GPU (the benchmark's local server gets the same priority in those runs, since a real match's
-server isn't on your PC). The **CPU affinity & priority test** (option 4) measures several sets of cores, and high
-priority, with more rounds.
+Then, just for information, on CPUs with two kinds of cores it checks whether the game runs faster kept on its best
+cores, off the first core (which Windows uses most for its own work and for device interrupts): the rest of the
+P-cores on Intel CPUs with E-cores, the rest of the full-size cores on AMD chips with compact Zen c cores, the rest of
+one CCD on Ryzens with two. On CPUs whose cores are all alike this never made a difference, so only option 4 (or
+`--affinity-check`) measures it there. The full tune also checks the game at **high priority**: CPU, GPU and I/O
+priority High and Windows' priority boost on, so Windows runs the game before other programs, its disk reads go first
+and its graphics work goes first on a busy GPU (the benchmark's local server gets the same priority in those runs,
+since a real match's server isn't on your PC). Every run keeps the priority it measures: if another program changes
+the game's priority (Process Lasso, Windows' Image File Execution Options), the run sets it back within a second and
+the report names it.
+
+The **CPU affinity & priority test** (option 4) measures several sets of cores with more rounds: off the first core,
+the P-cores or V-Cache CCD, one thread per core, and only 4 or only 3 cores with fewer job workers to match. Those job
+workers are also measured on every CPU, so a smaller set only counts when the cores themselves make it faster. A quick
+round first; anything that looks faster gets 3 rounds, and a winner is measured again before it counts.
 
 `boot.config` can't do either, so **Game priority** (option 7, offered at the end of every tune and test) does it: a
 small scheduled task sets them each time the game starts (about a second after it starts), checks that they held, and
 asks before it overrides another program that sets them (Process Lasso, a Steam launch option, Windows' Image File
-Execution Options). In the benchmark nothing else runs; in real play Discord, a browser or voice chat want CPU time
+Execution Options). The same task can **keep your tuned boot.config**: every game update (and Steam's file check)
+puts the game's own `boot.config` back, and the task sets the tuned lines again within seconds. In the benchmark nothing else runs; in real play Discord, a browser or voice chat want CPU time
 too, so match recordings (option 6) with and without it tell you more about your PC (each recording notes the game's
 CPUs and priority).
 

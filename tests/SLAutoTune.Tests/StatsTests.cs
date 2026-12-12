@@ -112,7 +112,7 @@ public static class StatsTests
             var noisy = new DecisionOptions { NoiseAvgPct = 2.0, NoiseLow1Pct = 5.1 };
             T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0) }, quiet).Verdict, "quiet PC: same as the fixed rule");
             T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0) }, normal).Verdict, "1% noise: same as the fixed rule");
-            var t2 = DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0) }, noisy);
+            var t2 = DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0) }, noisy with { EscalateNearMisses = false });
             T.Eq(Verdict.Tie, t2.Verdict, "2% noise: +2.7% in both rounds is within the noise (needs +3.0%, twice the 1.5%)");
             T.True(t2.Reason.Contains("run-to-run noise") && t2.Reason.Contains("2.0%"), t2.Reason);
             var r = DecisionRule.Decide(new[] { D(4.0, 0), D(3.6, 0) }, noisy);
@@ -124,6 +124,31 @@ public static class StatsTests
             T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(0.1, 7), D(0.2, 6.5) }, noisy).Verdict, "lows: +6.8% is not clear at 5.1% lows noise");
             T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0) }, noisy with { ConfirmMarginalWins = false }).Verdict,
                 "--strict-spec-rule keeps the fixed thresholds");
+        });
+
+        T.Run("a near miss gets two more rounds, and four rounds need less", () =>
+        {
+            var noisy = new DecisionOptions { NoiseAvgPct = 2.0, NoiseLow1Pct = 5.1 };
+            var close = DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0) }, noisy);
+            T.Eq(Verdict.NeedExtraRound, close.Verdict, "2% noise: +2.7% in both rounds is close to the +3.0% it needs");
+            T.Eq(2, close.ExtraRounds, "two more rounds at once");
+            T.True(close.Reason.StartsWith("close", StringComparison.Ordinal) && close.Reason.Contains("+2.3%"), close.Reason);
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(1.6, 0), D(1.4, 0) }, noisy).Verdict, "+1.5% is not close at 2% noise (needs +1.8%)");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(3.0, 0), D(-0.4, 0) }, noisy).Verdict, "a slower round: not a near miss");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, -10) }, noisy).Verdict, "1% lows 5% worse (4% allowed at this noise): not a near miss");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0) }, noisy with { MaxRounds = 3 }).Verdict, "no room for two more rounds");
+            T.Eq(Verdict.NeedExtraRound, DecisionRule.Decide(new[] { D(1.4, 0), D(1.3, 0) }).Verdict, "1% noise: +1.35% is close to +1.5%");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(1.4, 0), D(1.3, 0) }, new DecisionOptions { ConfirmMarginalWins = false }).Verdict,
+                "--strict-spec-rule: no more rounds");
+            // Four rounds: the threshold is x0.76 (+2.3% at 2% noise), faster in 3 of 4.
+            T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0), D(2.6, 0), D(2.5, 0) }, noisy).Verdict, "+2.6% over 4 rounds wins");
+            T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0), D(4.5, 0), D(-0.3, 0) }, noisy).Verdict, "3 of 4 faster, +2.4%");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0), D(1.5, 0), D(1.6, 0) }, noisy).Verdict, "+2.1% over 4 rounds: not enough");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(3.0, 0), D(2.4, 0), D(-0.5, 0), D(-0.2, 0) }, noisy).Verdict, "2 of 4 faster");
+            // The PC from the report: 3 job workers vs 5 at about 1.1% noise, +1.3, +1.5, +1.6, +1.5%.
+            var pc = new DecisionOptions { NoiseAvgPct = 1.07, NoiseLow1Pct = 1.5 };
+            T.Eq(Verdict.NeedExtraRound, DecisionRule.Decide(new[] { D(1.6, 0.2), D(1.5, 2.2) }, pc).Verdict, "+1.55% vs the +1.6% needed: close");
+            T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(1.6, 0.2), D(1.5, 2.2), D(1.3, 1.0), D(1.5, 1.2) }, pc).Verdict, "four rounds of +1.5% win");
         });
 
         T.Run("noise estimate: interpolated baselines and candidate spreads with exact weights", () =>

@@ -92,6 +92,17 @@ public static class GamePriority
     }
 
     /// <summary>
+    /// A command line SL Auto-Tune starts the game with for a benchmark run: it joins the local benchmark server
+    /// ("+connect 127.0.0.1:port") and writes its log into the run's folder ("-logFile"). Game priority's task leaves
+    /// such a game alone even when it cannot tell who started it.
+    /// </summary>
+    public static bool IsBenchmarkLaunch(string? commandLine)
+        => commandLine != null &&
+           commandLine.Contains("+connect", StringComparison.OrdinalIgnoreCase) &&
+           commandLine.Contains("127.0.0.1:", StringComparison.Ordinal) &&
+           commandLine.Contains("-logFile", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// What differs in <paramref name="s"/> from high priority (<paramref name="high"/>) or from Windows' defaults
     /// (normal priority): "CPU priority Normal", "I/O priority Normal", "GPU priority Normal", "priority boost off".
     /// Parts that could not be read are not compared.

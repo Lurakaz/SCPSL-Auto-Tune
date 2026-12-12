@@ -138,40 +138,50 @@ public sealed class Tuner
         Checkpoint(best, "sync");
 
         // ---- background-job-worker-count, job-system-wait-spin-time-ns ----------------------------
-        // Coarse steps in the quick tune; in the full tune single steps, two on each side (so it also covers the quick
-        // tune's values). A winner is followed further in its direction.
+        // In every tune so far (5 PCs, 9 tunes) neither changed anything: no value around the start was ever clearly
+        // faster. So the quick tune leaves them out, and the full tune measures the coarse steps around the start in one
+        // quick round first; only a value that looks faster or smoother gets a full comparison (then the search follows it).
         bool full = _o.Mode == TuneMode.Full;
-        int ladderRadius = full ? 2 : 1;
-        if (Supports(ManagedKeys.BackgroundJobWorkerCount))
-        {
-            var ladder = BackgroundLadder(_o.Mode, P);
-            _ui.Phase("Background workers", $"background-job-worker-count: {best.BackgroundWorkers} (current) vs " +
-                                            $"{Words(Neighbours(ladder, best.BackgroundWorkers, ladderRadius))}: threads for background work such as async loading. " +
-                                            (full ? "Single steps" : "Doubling steps") + "; if one is faster, the search keeps stepping in that direction.");
-            _futureRunsEstimate = EstimateAfter("bg", best);
-            best = await TuneLadderAsync(best, "bg", "background-job-worker-count", ladder, ladderRadius, c => c.BackgroundWorkers,
-                (c, v) => c with { BackgroundWorkers = (int)v }, v => v.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
-        }
-        else
+        if (!Supports(ManagedKeys.BackgroundJobWorkerCount))
         {
             _ui.Phase("Background workers", "skipped: this game's UnityPlayer.dll doesn't read background-job-worker-count");
         }
-        Checkpoint(best, "bg");
-
-        if (Supports(ManagedKeys.JobSystemWaitSpinTimeNs))
+        else if (!full)
         {
-            var ladder = SpinLadder(_o.Mode);
-            _ui.Phase("Worker spin wait", $"job-system-wait-spin-time-ns: {ConfigText.SpinWords(best.SpinTimeNs)} (current) vs " +
-                                          $"{Words(Neighbours(ladder, best.SpinTimeNs, ladderRadius).Select(ConfigText.SpinWords))}: how long an idle job worker " +
-                                          "keeps spinning for new work before it sleeps. " + (full ? "Steps of x2" : "Steps of x4") +
-                                          "; if one is faster, the search keeps stepping in that direction.");
-            _futureRunsEstimate = EstimateAfter("spin", best);
-            best = await TuneLadderAsync(best, "spin", "job-system-wait-spin-time-ns", ladder, ladderRadius, c => c.SpinTimeNs,
-                (c, v) => c with { SpinTimeNs = v }, ConfigText.SpinWords, ct);
+            _ui.Phase("Background workers", $"kept at {best.BackgroundWorkers}: in every tune so far no other value was faster, so the quick tune leaves it out " +
+                                            "(the full tune checks it)");
         }
         else
         {
+            var ladder = BackgroundLadder(TuneMode.Quick, P);
+            _ui.Phase("Background workers", $"background-job-worker-count: {best.BackgroundWorkers} (current) vs " +
+                                            $"{Words(Neighbours(ladder, best.BackgroundWorkers, 1))}: threads for background work such as async loading. " +
+                                            "One quick round first; a value that looks faster gets a full comparison, then its neighbours.");
+            _futureRunsEstimate = EstimateAfter("bg", best);
+            best = await TuneLadderAsync(best, "bg", "background-job-worker-count", ladder, 1, c => c.BackgroundWorkers,
+                (c, v) => c with { BackgroundWorkers = (int)v }, v => v.ToString(System.Globalization.CultureInfo.InvariantCulture), ct, screen: true,
+                fine: BackgroundLadder(TuneMode.Full, P));
+        }
+        Checkpoint(best, "bg");
+
+        if (!Supports(ManagedKeys.JobSystemWaitSpinTimeNs))
+        {
             _ui.Phase("Worker spin wait", "skipped: this game's UnityPlayer.dll doesn't read job-system-wait-spin-time-ns");
+        }
+        else if (!full)
+        {
+            _ui.Phase("Worker spin wait", $"kept at {ConfigText.SpinWords(best.SpinTimeNs)}: in every tune so far no other value was faster, so the quick " +
+                                          "tune leaves it out (the full tune checks it)");
+        }
+        else
+        {
+            var ladder = SpinLadder(TuneMode.Quick);
+            _ui.Phase("Worker spin wait", $"job-system-wait-spin-time-ns: {ConfigText.SpinWords(best.SpinTimeNs)} (current) vs " +
+                                          $"{Words(Neighbours(ladder, best.SpinTimeNs, 1).Select(ConfigText.SpinWords))}: how long an idle job worker " +
+                                          "keeps spinning for new work before it sleeps. One quick round first; a value that looks faster gets a full comparison, then its neighbours.");
+            _futureRunsEstimate = EstimateAfter("spin", best);
+            best = await TuneLadderAsync(best, "spin", "job-system-wait-spin-time-ns", ladder, 1, c => c.SpinTimeNs,
+                (c, v) => c with { SpinTimeNs = v }, ConfigText.SpinWords, ct, screen: true, fine: SpinLadder(TuneMode.Full));
         }
         Checkpoint(best, "spin");
 
@@ -320,8 +330,47 @@ public sealed class Tuner
     /// Compares the current value with its neighbours on <paramref name="ladder"/>; if one wins, keeps stepping in that
     /// direction while each step wins (the job-worker search, on a ladder of values).
     /// </summary>
+    /// <summary>
+    /// Compares the values around the current one on <paramref name="ladder"/> and follows a winner along it. With
+    /// <paramref name="screen"/> a quick round goes first (only values that look faster get the full comparison); with
+    /// <paramref name="fine"/> a winner on the coarse ladder is then refined with its neighbours on the fine one, so a
+    /// real gain still reaches the best value while a setting without one costs only the quick round.
+    /// </summary>
     private async Task<TuneConfig> TuneLadderAsync(TuneConfig best, string phase, string key, IReadOnlyList<long> ladder, int radius,
-        Func<TuneConfig, long> get, Func<TuneConfig, long, TuneConfig> set, Func<long, string> words, CancellationToken ct)
+        Func<TuneConfig, long> get, Func<TuneConfig, long, TuneConfig> set, Func<long, string> words, CancellationToken ct, bool screen = false,
+        IReadOnlyList<long>? fine = null)
+    {
+        long before = get(best);
+        best = await LadderStepsAsync(best, phase, key, ladder, radius, get, set, words, ct, screen);
+        if (fine == null || get(best) == before) return best;
+        // Refine around the coarse winner on the fine ladder (values not measured yet), and follow a winner there.
+        var tested = _s.Comparisons.Where(c => c.Phase == phase || c.Phase == phase + "-screen")
+                                   .SelectMany(c => c.Candidates.Select(x => get(x.Config)).Append(get(c.Baseline))).ToHashSet();
+        var around = Neighbours(fine, get(best), 1).Where(v => !tested.Contains(v)).ToList();
+        if (around.Count == 0) return best;
+        _ui.Note($"{key}: {words(get(best))} was faster; its neighbours {Words(around.Select(words))} are measured too");
+        _futureRunsEstimate = EstimateAfter(phase, best);
+        var rec = await CompareAsync(phase, $"{key} around {words(get(best))}", best, around.Select(v => set(best, v)).ToList(), ct, tolerateCandidateFailures: true);
+        if (rec.Winner == null) return best;
+        var notWinning = rec.Candidates.Where(c => c.Decision.Verdict != Verdict.Win).Select(c => get(c.Config)).ToHashSet();
+        notWinning.UnionWith(tested);
+        int dir = Math.Sign(get(rec.Winner) - get(best));
+        best = rec.Winner;
+        while (dir != 0)
+        {
+            int ni = LadderIndex(fine, get(best)) + dir;
+            if (ni < 0 || ni >= fine.Count || notWinning.Contains(fine[ni]) || fine[ni] == get(best)) break;
+            _futureRunsEstimate = EstimateAfter(phase, best);
+            var step = await CompareAsync(phase, $"{key} {words(get(best))} -> {words(fine[ni])}", best, new[] { set(best, fine[ni]) }, ct,
+                tolerateCandidateFailures: true);
+            if (step.Winner == null) break;
+            best = step.Winner;
+        }
+        return best;
+    }
+
+    private async Task<TuneConfig> LadderStepsAsync(TuneConfig best, string phase, string key, IReadOnlyList<long> ladder, int radius,
+        Func<TuneConfig, long> get, Func<TuneConfig, long, TuneConfig> set, Func<long, string> words, CancellationToken ct, bool screen)
     {
         long start = get(best);
         var cands = Neighbours(ladder, start, radius).Select(v => set(best, v)).ToList();
@@ -329,6 +378,19 @@ public sealed class Tuner
         {
             _ui.Note("nothing to test on this PC");
             return best;
+        }
+        if (screen)
+        {
+            // One quick round ("bg-screen", "spin-screen"): only a value that looks faster or smoother goes on.
+            var quick = await CompareAsync(phase + "-screen", $"{key} around {words(start)}", best, cands, ct, decideWinner: false, rounds: 1,
+                tolerateCandidateFailures: true);
+            cands = quick.Candidates.Where(c => c.FailReason == null && c.Rounds.Count > 0 && IsPromising(c.Rounds[0])).Select(c => c.Config).ToList();
+            if (cands.Count == 0)
+            {
+                _ui.Outcome($"keeps {words(start)}: nothing looked faster in the quick round");
+                return best;
+            }
+            _futureRunsEstimate = EstimateAfter(phase, best);
         }
         var rec = await CompareAsync(phase, $"{key} around {words(start)}", best, cands, ct, tolerateCandidateFailures: true);
         if (rec.Winner == null) return best;
@@ -532,9 +594,12 @@ public sealed class Tuner
     {
         if (!_o.PriorityCheck)
         {
-            _s.Priority = new AffinityResult { Kind = GamePriority.KindPriority, Title = GamePriority.Title, Outcome = AffinityOutcome.Skipped,
-                                               Note = "turned off with --no-priority-check" };
-            _ui.Phase("High priority", "skipped: turned off with --no-priority-check");
+            string why = _o.Mode == TuneMode.Quick
+                ? "the quick tune leaves it out (it never changes the result, and without other programs busy it rarely measures a difference); " +
+                  "the full tune and the CPU affinity and priority test (menu 4) measure it"
+                : "turned off with --no-priority-check";
+            _s.Priority = new AffinityResult { Kind = GamePriority.KindPriority, Title = GamePriority.Title, Outcome = AffinityOutcome.Skipped, Note = why };
+            _ui.Phase("High priority", "skipped: " + why);
             Save();
             return;
         }
@@ -582,19 +647,27 @@ public sealed class Tuner
     };
 
     /// <summary>
-    /// Runs at "normal priority" whose priorities another program had changed (Process Lasso, Windows' Image File
-    /// Execution Options) compare two high-ish priorities, not Windows' defaults: the result is not measured then.
+    /// Runs whose priorities another program kept changing (Process Lasso, Game priority's task, Windows' Image File
+    /// Execution Options in older versions, which did not set it back during the run) compare a mix, not Windows'
+    /// defaults with high priority: the result is not measured then. A change the run set back within a second is noted.
     /// </summary>
     private void PriorityNotMeasuredIfOthers(AffinityResult res, List<string> ids, TuneConfig baseline)
     {
-        var other = _s.Runs.FirstOrDefault(r => ids.Contains(r.ComparisonId) && r.ConfigHash == baseline.Hash && r.PriorityOther != null);
-        if (other != null && res.Outcome != AffinityOutcome.NotMeasured)
+        var runs = _s.Runs.Where(r => ids.Contains(r.ComparisonId) && r.Counted && r.PriorityOther != null).ToList();
+        var contested = runs.FirstOrDefault(r => r.PriorityContested);
+        string By(RunRecord r) => r.PriorityBy != null ? $" (set by {r.PriorityBy})" : " (another program, such as Process Lasso, or Game priority's task sets it)";
+        if (contested != null && res.Outcome != AffinityOutcome.NotMeasured)
         {
             res.Outcome = AffinityOutcome.NotMeasured;
-            res.Note = $"not measured: in the runs that should have run at Windows' default priorities the game had {other.PriorityOther} " +
-                       "(another program, such as Process Lasso, or Windows' Image File Execution Options sets it)";
+            res.Note = contested.ConfigHash == baseline.Hash
+                ? $"not measured: in the runs that should have run at Windows' default priorities the game had {contested.PriorityOther}{By(contested)}"
+                : $"not measured: in the runs at high priority the game had {contested.PriorityOther}{By(contested)}";
+            if (contested.PriorityResets is int n) res.Note += $"; it was set back {n} times in one run";
             return;
         }
+        if (runs.Count > 0 && res.Outcome != AffinityOutcome.NotMeasured)
+            res.Note = (res.Note ?? "") + $" (in {runs.Count} run{(runs.Count == 1 ? "" : "s")} the game briefly had {runs[0].PriorityOther}{By(runs[0])}; each run set its own " +
+                        "priority back within a second)";
         // Parts of high priority Windows did not keep (the GPU priority on some drivers): the result is about the rest.
         var partial = _s.Runs.Where(r => ids.Contains(r.ComparisonId) && r.ConfigHash == res.ConfigHash && r.Counted && r.PriorityPartial != null)
                              .Select(r => r.PriorityPartial!).Distinct().ToList();
@@ -668,6 +741,55 @@ public sealed class Tuner
     }
 
     /// <summary>
+    /// What a smaller set of CPUs (<see cref="CpuAffinity.KindCompact"/>) adds beyond its job workers: its rounds against
+    /// those of the same workers on every CPU, round by round over the comparisons given, decided by the usual rule
+    /// (with the noise of a difference of two runs); null when they were not measured side by side.
+    /// </summary>
+    private DecisionResult? CompactShare(AffinityResult res, params ComparisonRecord[] recs)
+    {
+        var control = _s.AffinityResults.FirstOrDefault(r => r.Kind == CpuAffinity.KindWorkers && r.Workers == res.Workers);
+        if (control == null) return null;
+        static double Ratio(double a, double b) => ((1 + a / 100.0) / (1 + b / 100.0) - 1) * 100.0;
+        var deltas = new List<RoundDelta>();
+        foreach (var rec in recs)
+        {
+            var c = rec.Candidates.FirstOrDefault(x => x.Config.Hash == res.ConfigHash);
+            var w = rec.Candidates.FirstOrDefault(x => x.Config.Hash == control.ConfigHash);
+            if (c == null || w == null || c.FailReason != null || w.FailReason != null) continue;
+            for (int i = 0; i < Math.Min(c.Rounds.Count, w.Rounds.Count); i++)
+                deltas.Add(new RoundDelta
+                {
+                    RunIndex = c.Rounds[i].RunIndex,
+                    DAvgPct = Ratio(c.Rounds[i].DAvgPct, w.Rounds[i].DAvgPct),
+                    DLow1Pct = Ratio(c.Rounds[i].DLow1Pct, w.Rounds[i].DLow1Pct),
+                    DLow01Pct = Ratio(c.Rounds[i].DLow01Pct, w.Rounds[i].DLow01Pct),
+                });
+        }
+        if (deltas.Count < 2) return null;
+        // Two candidate runs instead of one candidate and two baselines: about 15% more noise per round. The threshold does
+        // not fall with the rounds here (that is for near misses getting one more look): 6 rounds of a share that is
+        // really nothing pass it about once in 500 tests.
+        double noise = Math.Max(_s.NoiseAvgPct ?? 1.0, 1.0) * 1.15, noiseLow = Math.Max(_s.NoiseLow1Pct ?? 2.55, 2.55) * 1.15;
+        return DecisionRule.Decide(deltas, _o.Decision with
+        {
+            NoiseAvgPct = noise, NoiseLow1Pct = noiseLow, QuietAvgPct = null, EscalateNearMisses = false, MaxRounds = deltas.Count, RoundsExponent = 0,
+        });
+    }
+
+    /// <summary>
+    /// <paramref name="config"/> with <paramref name="workers"/> job workers (null: as it is). A config that stands for the
+    /// user's file as it is (<see cref="TuneConfig.IsCurrent"/>) writes no core keys, so the count goes in as a setting of
+    /// its own there.
+    /// </summary>
+    public static TuneConfig WithWorkers(TuneConfig config, int? workers)
+    {
+        if (workers is not int w || (!config.IsCurrent && config.Workers == w)) return config;
+        return config.IsCurrent
+            ? config.WithSettings(new KeySetting(ManagedKeys.JobWorkerCount, w.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+            : config with { Workers = w };
+    }
+
+    /// <summary>
     /// The CPU affinity test (slauto-tune affinity): <paramref name="config"/> on every CPU, as Windows schedules it, vs
     /// the game kept on each set of <paramref name="options"/>, in one interleaved comparison (each set followed by a
     /// run on every CPU, every round). A set that is clearly faster is compared once more on fresh runs, and counts only
@@ -676,30 +798,117 @@ public sealed class Tuner
     /// (<see cref="AffinityResult.Best"/>); it changes nothing on the PC.
     /// </summary>
     /// <param name="runsAfter">Runs the test needs after this part (its high priority comparison), for the time left.</param>
+    /// <param name="currentWorkers">job-worker-count of the user's file (for <paramref name="config"/> "as it is now"), or null.</param>
     public async Task<ComparisonRecord> AffinityTestAsync(TuneConfig config, IReadOnlyList<AffinityOption> options, CancellationToken ct,
-        int runsAfter = 0)
+        int runsAfter = 0, int? currentWorkers = null)
     {
-        var cands = options.Select(o => config with { AffinityMask = o.Mask }).ToList();
+        // A set of only a few cores runs with fewer job workers; the same workers on every CPU tell their share from the
+        // CPUs' (measured alongside, never recommended as a set of CPUs). Not when your settings have that count already:
+        // then every CPU is that comparison.
+        int? baseWorkers = config.IsCurrent ? currentWorkers : config.Workers;
+        options = options.Concat(options.Where(o => o.Kind == CpuAffinity.KindCompact && o.Workers != null && o.Workers != baseWorkers)
+                                        .Select(o => o.Workers!.Value).Distinct()
+                                        .Select(w => new AffinityOption(CpuAffinity.KindWorkers, "every CPU", 0,
+                                            $"the {w} job workers of the smaller sets, on every CPU: what they do without the CPUs") { Workers = w }))
+                         .ToList();
+        var cands = options.Select(o => WithWorkers(config, o.Workers) with { AffinityMask = o.Mask }).ToList();
         _s.AffinityResults = options.Select((o, i) => new AffinityResult
         {
             Kind = o.Kind,
-            Title = o.Title,
+            Title = o.Workers is int w ? $"{o.Title} with {w} job workers" : o.Title,
             Why = o.Why,
-            Cpus = o.Cpus,
-            Mask = o.Hex,
-            LaunchOption = o.LaunchOption,
+            Cpus = o.Mask == 0 ? "every CPU" : o.Cpus,
+            Mask = o.Mask == 0 ? "" : o.Hex,
+            LaunchOption = o.Mask == 0 ? "" : o.LaunchOption,
+            Workers = o.Workers,
             BaselineHash = config.Hash,
             ConfigHash = cands[i].Hash,
             Outcome = AffinityOutcome.Pending,
         }).ToList();
         Save();
-        string title = $"every CPU vs {options.Count} set{(options.Count == 1 ? "" : "s")} of CPUs";
+
+        // With several sets, a quick round first: only the sets that look faster or smoother get the full comparison.
+        var full = cands;
+        ComparisonRecord? screen = null;
+        var decided = new HashSet<string>();
+        if (cands.Count > 1)
+        {
+            _futureRunsEstimate = runsAfter + (2 * _o.Rounds + 1) * 2;
+            screen = await CompareAsync("affinity-test-screen", $"every CPU vs {cands.Count} sets of CPUs, one quick round", config, cands, ct,
+                decideWinner: false, rounds: 1, tolerateCandidateFailures: true);
+            foreach (var res in _s.AffinityResults)
+            {
+                var c = screen.Candidates.FirstOrDefault(x => x.Config.Hash == res.ConfigHash);
+                if (c == null) continue;
+                if (c.FailReason != null)
+                {
+                    LaunchCheckFailed(res, c);
+                    decided.Add(res.ConfigHash);
+                }
+                // Only sets that were slower in the quick round stop here (a real gain of 3% looks slower in about one
+                // quick round in 200); everything else gets the full comparison.
+                else if (c.Rounds.Count > 0 && c.Rounds[0].DAvgPct < 0 && c.Rounds[0].DLow1Pct < _o.ScreenLow1Pct)
+                {
+                    res.ScreenAvgPct = Math.Round(c.Rounds[0].DAvgPct, 2);
+                    res.ScreenLow1Pct = Math.Round(c.Rounds[0].DLow1Pct, 2);
+                    res.Rounds = 1;
+                    res.Outcome = c.Rounds[0].DAvgPct <= -_o.Decision.MinGainPct ? AffinityOutcome.Slower : AffinityOutcome.NoGain;
+                    res.Note = $"slower in the quick round ({DecisionRule.Fmt(c.Rounds[0].DAvgPct)} avg, {DecisionRule.Fmt(c.Rounds[0].DLow1Pct)} 1% lows), " +
+                               "so not measured further";
+                    decided.Add(res.ConfigHash);
+                }
+            }
+            // A smaller set must beat its own job workers on every CPU too: what it adds beyond them is the CPUs' share.
+            // One no faster and no smoother than them in the quick round stops here (a share of 3% looks no faster in
+            // about one quick round in 50).
+            foreach (var res in _s.AffinityResults.Where(r => r.Kind == CpuAffinity.KindCompact && !decided.Contains(r.ConfigHash)))
+            {
+                var control = _s.AffinityResults.FirstOrDefault(r => r.Kind == CpuAffinity.KindWorkers && r.Workers == res.Workers);
+                var c = screen.Candidates.FirstOrDefault(x => x.Config.Hash == res.ConfigHash);
+                var cc = control == null ? null : screen.Candidates.FirstOrDefault(x => x.Config.Hash == control.ConfigHash);
+                if (c is not { FailReason: null } || cc is not { FailReason: null } || c.Rounds.Count == 0 || cc.Rounds.Count == 0) continue;
+                double dAvg = c.Rounds[0].DAvgPct - cc.Rounds[0].DAvgPct, dLow = c.Rounds[0].DLow1Pct - cc.Rounds[0].DLow1Pct;
+                if (dAvg >= 0 || dLow >= _o.ScreenLow1Pct) continue;
+                res.ScreenAvgPct = Math.Round(c.Rounds[0].DAvgPct, 2);
+                res.ScreenLow1Pct = Math.Round(c.Rounds[0].DLow1Pct, 2);
+                res.Rounds = 1;
+                res.Outcome = AffinityOutcome.NoGain;
+                res.Note = $"in the quick round no faster than its {res.Workers} job workers on every CPU ({DecisionRule.Fmt(c.Rounds[0].DAvgPct)} vs " +
+                           $"{DecisionRule.Fmt(cc.Rounds[0].DAvgPct)} avg against your settings), so not measured further";
+                decided.Add(res.ConfigHash);
+            }
+            // A smaller set that goes on takes the same workers on every CPU along (its share is told apart only side by side).
+            foreach (var res in _s.AffinityResults.Where(r => r.Kind == CpuAffinity.KindCompact && !decided.Contains(r.ConfigHash)))
+            {
+                var control = _s.AffinityResults.FirstOrDefault(r => r.Kind == CpuAffinity.KindWorkers && r.Workers == res.Workers);
+                if (control != null && decided.Remove(control.ConfigHash))
+                {
+                    control.Outcome = AffinityOutcome.Pending;
+                    control.Note = "";
+                }
+            }
+            full = cands.Where(c => !decided.Contains(c.Hash)).ToList();
+            Save();
+            if (full.Count == 0 || full.All(c => _s.AffinityResults.First(r => r.ConfigHash == c.Hash).Kind == CpuAffinity.KindWorkers))
+            {
+                foreach (var res in _s.AffinityResults.Where(r => !decided.Contains(r.ConfigHash) && r.Outcome == AffinityOutcome.Pending))
+                {
+                    res.Outcome = AffinityOutcome.NoGain;
+                    res.Note = "only measured alongside a smaller set of CPUs, and none went on";
+                }
+                Save();
+                return screen;
+            }
+        }
+
+        string title = $"every CPU vs {full.Count} set{(full.Count == 1 ? "" : "s")} of CPUs";
         // A second comparison follows only when a set wins, which is rare: the progress counts without it.
         _futureRunsEstimate = runsAfter;
-        var rec = await CompareAsync("affinity-test", title, config, cands, ct, decideWinner: false, tolerateCandidateFailures: true);
+        var rec = await CompareAsync("affinity-test", title, config, full, ct, decideWinner: false, tolerateCandidateFailures: true);
 
         foreach (var res in _s.AffinityResults)
         {
+            if (decided.Contains(res.ConfigHash)) continue;
             var c = rec.Candidates.FirstOrDefault(x => x.Config.Hash == res.ConfigHash);
             if (c == null)
             {
@@ -728,16 +937,47 @@ public sealed class Tuner
 
         // Runs on "every CPU" that another program had limited compare two limits, not Windows' own scheduling.
         var limited = LimitedBaseline(rec, config);
+        // A smaller set's gain counts as the CPUs' only beyond what its job workers gave on every CPU (1% or more).
+        foreach (var res in _s.AffinityResults.Where(r => r.Kind == CpuAffinity.KindCompact && !decided.Contains(r.ConfigHash)))
+        {
+            var c = rec.Candidates.FirstOrDefault(x => x.Config.Hash == res.ConfigHash);
+            var control = _s.AffinityResults.FirstOrDefault(r => r.Kind == CpuAffinity.KindWorkers && r.Workers == res.Workers);
+            var cc = control == null ? null : rec.Candidates.FirstOrDefault(x => x.Config.Hash == control.ConfigHash);
+            if (c == null || c.FailReason != null || cc == null || cc.FailReason != null || c.Decision.Verdict != Verdict.Win) continue;
+            // Worth a second comparison only if the CPUs' own share looks like a gain (its decision comes after both).
+            double share = c.Decision.MeanAvgPct - cc.Decision.MeanAvgPct;
+            if (share >= _o.ScreenAvgPct) continue;
+            res.Outcome = AffinityOutcome.NoGain;
+            res.Note = $"faster than your settings ({DecisionRule.Fmt(c.Decision.MeanAvgPct)}), but its {res.Workers} job workers did about as much on " +
+                       $"every CPU ({DecisionRule.Fmt(cc.Decision.MeanAvgPct)}): the CPUs added {DecisionRule.Fmt(share)}";
+            decided.Add(res.ConfigHash);
+        }
+        // The workers alone are not a set of CPUs: their result is information (the tune's job worker search decides them).
+        foreach (var res in _s.AffinityResults.Where(r => r.Kind == CpuAffinity.KindWorkers && !decided.Contains(r.ConfigHash)))
+        {
+            var c = rec.Candidates.FirstOrDefault(x => x.Config.Hash == res.ConfigHash);
+            if (c == null || c.FailReason != null) continue;
+            res.Outcome = AffinityOutcome.NoGain;
+            res.Note = c.Decision.Verdict == Verdict.Win
+                ? $"{ConfigText.Explain(rec, c)}: that is the job worker count, not the CPUs (a tune measures job workers)"
+                : ConfigText.Explain(rec, c);
+        }
         var winners = limited != null ? new List<CandidateResult>()
-            : rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.Win).ToList();
+            : rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.Win && !decided.Contains(c.Config.Hash) &&
+                                        _s.AffinityResults.First(r => r.ConfigHash == c.Config.Hash).Kind != CpuAffinity.KindWorkers).ToList();
         var confirmed = new List<CandidateResult>();
         if (winners.Count > 0)
         {
             _ui.Phase("CPU affinity test", (winners.Count == 1 ? "One set of CPUs was" : $"{winners.Count} sets of CPUs were") +
                                            " faster: a second comparison on fresh runs confirms it before it counts.");
             _futureRunsEstimate = runsAfter;
+            // A smaller set takes its job workers on every CPU along again: its own share must hold up on fresh runs too.
+            var controls = winners.Select(w => _s.AffinityResults.First(r => r.ConfigHash == w.Config.Hash))
+                                  .Where(r => r.Kind == CpuAffinity.KindCompact)
+                                  .Select(r => _s.AffinityResults.FirstOrDefault(x => x.Kind == CpuAffinity.KindWorkers && x.Workers == r.Workers))
+                                  .Where(r => r != null).Select(r => cands.First(c => c.Hash == r!.ConfigHash)).Distinct().ToList();
             var again = await CompareAsync("affinity-confirm", $"every CPU vs {string.Join(", ", winners.Select(w => CpuAffinity.Words(w.Config.AffinityMask)))} again",
-                config, winners.Select(w => w.Config).ToList(), ct, decideWinner: false, tolerateCandidateFailures: true);
+                config, winners.Select(w => w.Config).Concat(controls).ToList(), ct, decideWinner: false, tolerateCandidateFailures: true);
             limited = LimitedBaseline(again, config);
             foreach (var w in winners)
             {
@@ -753,11 +993,19 @@ public sealed class Tuner
                 // Both comparisons' rounds: the first one alone overstates a set that won it.
                 SetMeans(res, w.Rounds.Concat(c2.Rounds).ToList());
                 res.ConfirmMarginAvgPct = null;
-                if (c2.Decision.Verdict == Verdict.Win)
+                var share = res.Kind == CpuAffinity.KindCompact ? CompactShare(res, rec, again) : null;
+                if (c2.Decision.Verdict == Verdict.Win && share is { Verdict: not Verdict.Win })
+                {
+                    res.Outcome = AffinityOutcome.NoGain;
+                    res.Note = $"faster than your settings in both comparisons, but mostly through its {res.Workers} job workers: the CPUs themselves " +
+                               $"added {DecisionRule.Fmt(share.MeanAvgPct)} over the same workers on every CPU ({share.Reason})";
+                }
+                else if (c2.Decision.Verdict == Verdict.Win)
                 {
                     confirmed.Add(c2);
                     res.Outcome = AffinityOutcome.Faster;
-                    res.Note = $"faster in both comparisons ({ConfigText.Explain(rec, w)}; then {ConfigText.Explain(again, c2)})";
+                    res.Note = $"faster in both comparisons ({ConfigText.Explain(rec, w)}; then {ConfigText.Explain(again, c2)})" +
+                               (share != null ? $"; the CPUs themselves {DecisionRule.Fmt(share.MeanAvgPct)} over the same {res.Workers} job workers on every CPU" : "");
                 }
                 else
                 {
@@ -780,7 +1028,7 @@ public sealed class Tuner
             }
             confirmed.Clear();
         }
-        var best = PickBest(confirmed);
+        var best = PickBest(confirmed.Where(c => _s.AffinityResults.First(r => r.ConfigHash == c.Config.Hash).Kind != CpuAffinity.KindWorkers).ToList());
         if (best != null) _s.AffinityResults.First(r => r.ConfigHash == best.Config.Hash).Best = true;
         rec.Summary = best != null
             ? $"the game kept on {CpuAffinity.Words(best.Config.AffinityMask)} is faster (confirmed by a second comparison)"
@@ -1101,6 +1349,9 @@ public sealed class Tuner
         int? rounds = null, bool tolerateCandidateFailures = false)
     {
         int nRounds = Math.Max(1, rounds ?? _o.Rounds);
+        // A screening round (1) never gets more; a full comparison up to two more (see DecisionOptions.MaxRounds).
+        _maxRounds = nRounds < 2 ? nRounds : nRounds + 2;
+        _nearMisses = NearMissPhases.Contains(phase);
         var cands = candidates.Where(c => c.Hash != baseline.Hash).DistinctBy(c => c.Hash).ToList();
         string id = $"{phase}|{baseline.Hash}|{string.Join(",", cands.Select(c => c.Hash))}|r{nRounds}";
         var cached = _s.Comparisons.FirstOrDefault(c => c.Id == id);
@@ -1186,14 +1437,18 @@ public sealed class Tuner
             }
         }
 
-        var extra = rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.NeedExtraRound).ToList();
-        if (extra.Count > 0)
+        // Extra rounds for the candidates the rule asks them for (a marginal win to confirm, two rounds that disagree:
+        // one; a near miss: two), up to the most rounds a comparison gets; each is decided again after its last one.
+        var pending = rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.NeedExtraRound)
+                                    .ToDictionary(c => c.Config.Hash, c => c.Decision.ExtraRounds);
+        for (int extraRound = nRounds + 1; extraRound <= _maxRounds && pending.Count > 0; extraRound++)
         {
+            var extra = rec.Candidates.Where(c => pending.ContainsKey(c.Config.Hash)).ToList();
             _blockTotal += extra.Count * 2;
             foreach (var c in extra)
             {
-                _ui.Note(ConfigText.ExtraRoundNote(rec, c));
-                var run = await RunCountedAsync(c.Config, phase, id, "candidate", nRounds + 1, rec, ct, tolerateCandidateFailures, nRounds);
+                if (pending[c.Config.Hash] == c.Decision.ExtraRounds) _ui.Note(ConfigText.ExtraRoundNote(rec, c));
+                var run = await RunCountedAsync(c.Config, phase, id, "candidate", extraRound, rec, ct, tolerateCandidateFailures, nRounds);
                 if (run == null)
                 {
                     failed[c.Config.Hash] = _lastFailReason ?? "failed";
@@ -1201,14 +1456,31 @@ public sealed class Tuner
                     _ui.Warn(DroppedMessage(baseline, c.Config));
                     continue;
                 }
-                await RunCountedAsync(baseline, phase, id, "baseline", nRounds + 1, rec, ct, rounds: nRounds);
+                await RunCountedAsync(baseline, phase, id, "baseline", extraRound, rec, ct, rounds: nRounds);
             }
             for (int i = 0; i < rec.Candidates.Count; i++)
             {
                 var c = rec.Candidates[i];
-                if (failed.TryGetValue(c.Config.Hash, out var why2)) rec.Candidates[i] = Failed(rec, baseline, c.Config, why2, invertDecision, notMeasured.Contains(c.Config.Hash));
-                else if (c.Decision.Verdict == Verdict.NeedExtraRound) rec.Candidates[i] = Evaluate(rec, baseline, c.Config, invertDecision);
+                if (!pending.ContainsKey(c.Config.Hash)) continue;
+                if (failed.TryGetValue(c.Config.Hash, out var why2))
+                {
+                    rec.Candidates[i] = Failed(rec, baseline, c.Config, why2, invertDecision, notMeasured.Contains(c.Config.Hash));
+                    pending.Remove(c.Config.Hash);
+                    continue;
+                }
+                if (--pending[c.Config.Hash] > 0) continue;
+                pending.Remove(c.Config.Hash);
+                var again = Evaluate(rec, baseline, c.Config, invertDecision);
+                rec.Candidates[i] = again;
+                if (again.FailReason == null && again.Decision.Verdict == Verdict.NeedExtraRound) pending[again.Config.Hash] = again.Decision.ExtraRounds;
             }
+        }
+        // Rounds ran out: a candidate still asking for one more stays as it is (a tie).
+        for (int i = 0; i < rec.Candidates.Count; i++)
+        {
+            var c = rec.Candidates[i];
+            if (c.FailReason == null && c.Decision.Verdict == Verdict.NeedExtraRound)
+                c.Decision = c.Decision with { Verdict = Verdict.Tie, Reason = c.Decision.Reason + "; no rounds left: keep current" };
         }
 
         if (decideWinner)
@@ -1236,6 +1508,23 @@ public sealed class Tuner
         AnnounceNoise();
         return rec;
     }
+
+    /// <summary>The most rounds the comparison being measured may get (see <see cref="CompareAsync"/>).</summary>
+    private int _maxRounds = 4;
+
+    /// <summary>
+    /// Phases whose near misses get two more rounds (<see cref="DecisionOptions.EscalateNearMisses"/>): the settings with
+    /// real effects of 1-5% (graphics API, job workers, threading mode), the fine-tuning checks' full comparisons (only
+    /// what looked faster in a quick round gets one: job batching off measured +1.0% to +1.6% there in three of four
+    /// tunes on 3D V-Cache CPUs, each just under the bar), the final check, which decides what is applied, and the full
+    /// comparisons of the CPU affinity and high priority checks, whose gains are small when there are any. Background
+    /// workers and the spin wait never had a near miss worth it: their values made no difference in any tune so far.
+    /// </summary>
+    public static readonly IReadOnlySet<string> NearMissPhases = new HashSet<string>
+        { "api", "workers", "workers-recheck", "mode", "extras", "confirm", "affinity", "priority" };
+
+    /// <summary>The comparison being measured gives near misses more rounds (see <see cref="NearMissPhases"/>).</summary>
+    private bool _nearMisses;
 
     /// <summary>The session's noise estimate over every comparison so far (for the report).</summary>
     private void UpdateNoise()
@@ -1308,7 +1597,11 @@ public sealed class Tuner
         // Lower thresholds on a quiet PC only from the comparisons before this one (see DecisionOptions.QuietAvgPct).
         var earlier = _o.FixedNoise ?? MeasureNoiseBefore(_s, rec, _o.Decision.NoisePriorWeight);
         double? quiet = scaled && (_o.FixedNoise != null || earlier.Samples >= MinQuietSamples) ? earlier.AvgPct : null;
-        var options = _o.Decision with { NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct, QuietAvgPct = quiet };
+        var options = _o.Decision with
+        {
+            NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct, QuietAvgPct = quiet, MaxRounds = _maxRounds,
+            EscalateNearMisses = _o.Decision.EscalateNearMisses && _nearMisses,
+        };
         rec.QuietAvgPct = options.AvgScale < 1 ? quiet : null;
         double ma = SessionNoise.Margin95(deltas, basePts, noise.AvgPct), ml = SessionNoise.Margin95(deltas, basePts, noise.Low1Pct);
         return new CandidateResult
@@ -1417,7 +1710,9 @@ public sealed class Tuner
                 why = o.FailReason ?? "warm-up launch failed";
                 if (o.Fatal) throw new TuneAbortedException(why);
                 if (o.Rejected) break;   // another API or mode ran: launching again will not change that
-                if (o.StartupFailure && startupRetries < MaxStartupRetries && StartupFailuresAreTheEnvironment())
+                // The baseline's API is the one the comparison cannot do without: a launch that closed while loading (often a
+                // spell of such failures, with any settings) is tried again a few more times before the API counts as unusable.
+                if (o.StartupFailure && startupRetries < MaxStartupRetries && (StartupFailuresAreTheEnvironment() || cfg.Api == baseline.Api))
                 {
                     startupRetries++;
                     attempt--;
@@ -1702,6 +1997,8 @@ public sealed class Tuner
             CpuLimit = o.CpuLimit,
             CrashNote = o.CrashNote,
             PriorityOther = o.PriorityOther,
+            PriorityBy = string.IsNullOrEmpty(o.PriorityBy) ? null : o.PriorityBy,
+            PriorityResets = o.PriorityOther != null ? o.PriorityResets : null,
             PriorityPartial = o.PriorityPartial,
             CpuMhz = o.CpuMhz is double mhz ? Math.Round(mhz) : null,
         };
@@ -1822,11 +2119,12 @@ public sealed class Tuner
         int workers = 2 * r * (full ? 4 : 2);
         int modes = best.Api.IsModern() ? 2 * r * (full ? 2 : 1) : 0;
         int sync = SyncSupported && (best.Api == GraphicsApi.DX11 || full) ? 2 * r : 0;
-        int ladderRadius = full ? 2 : 1;
-        int bg = Supports(ManagedKeys.BackgroundJobWorkerCount)
-            ? 2 * r * Neighbours(BackgroundLadder(_o.Mode, P), best.BackgroundWorkers, ladderRadius).Count : 0;
-        int spin = Supports(ManagedKeys.JobSystemWaitSpinTimeNs)
-            ? 2 * r * Neighbours(SpinLadder(_o.Mode), best.SpinTimeNs, ladderRadius).Count : 0;
+        // Full tune only: a quick round of the coarse neighbours, a full comparison for about one in three of them.
+        int ScreenRuns(int n) => n == 0 ? 0 : 2 * n + 1 + (int)Math.Ceiling(n / 3.0 * 2 * r);
+        int bg = full && Supports(ManagedKeys.BackgroundJobWorkerCount)
+            ? ScreenRuns(Neighbours(BackgroundLadder(TuneMode.Quick, P), best.BackgroundWorkers, 1).Count) : 0;
+        int spin = full && Supports(ManagedKeys.JobSystemWaitSpinTimeNs)
+            ? ScreenRuns(Neighbours(SpinLadder(TuneMode.Quick), best.SpinTimeNs, 1).Count) : 0;
         int confirm = 2 * r * 2;
         int extras = _o.Extras.IsNone ? 0 : ExtrasRunsEstimate(best, ExtraParameters.All.Where(_o.Extras.Includes).ToList(), 0);
         int affinity = AffinityRunsEstimate();

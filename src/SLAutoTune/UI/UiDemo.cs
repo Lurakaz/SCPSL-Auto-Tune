@@ -29,6 +29,14 @@ public static class UiDemo
             return await AffinityDemoAsync(app, delayMs, ct);
         if (what == "priority")
             return PriorityDemo(app);
+        if (what == "hooks")
+        {
+            // The real check (it may close programs, as it asks): programs that hook into games, and DLLs in a folder.
+            ui.Title($"programs that hook into the game {ui.G.Dot} check", "SL Auto-Tune " + App.Version);
+            var closed = Commands.HookCheck.BeforeSession(app, app.Args.Get("game-dir") ?? Environment.CurrentDirectory);
+            ui.Info(closed.Count > 0 ? "Closed: " + string.Join(", ", closed) : "Nothing closed.");
+            return 0;
+        }
         ui.Title($"{(full ? "full" : "quick")} tune {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
         var state = new TuneState { SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, ToolVersion = App.Version };
@@ -137,7 +145,7 @@ public static class UiDemo
         var config = PriorRules.For(GraphicsApi.DX11, profile).Config;
         ui.Title($"CPU affinity test {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
-        Commands.AffinityCommand.ShowPlan(ui, profile, sets, "DirectX 11, 2 job workers, threading mode 3, late-update sync", 3, warmup: false, named: false);
+        Commands.AffinityCommand.ShowPlan(ui, profile, sets, SLAutoTune.Core.Report.ConfigText.Describe(config), 3, warmup: false, named: false);
         var state = new TuneState { Kind = "affinity", SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, Rounds = 3, ToolVersion = App.Version, Prior = config };
         var tuner = new Tuner(new TuneOptions { Rounds = 3, AssumeYes = true }, state, new DemoExecutor(delayMs), ui, new NullStore());
         ui.Phase("CPU affinity test", $"every CPU vs {string.Join("; ", sets.Select(o => o.Label))}");
@@ -156,7 +164,11 @@ public static class UiDemo
         ui.Title($"Game priority {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is installed or changed; the state is made up.");
         string exe = @"C:\Program Files (x86)\Steam\steamapps\common\SCP Secret Laboratory\SCPSL.exe";
-        var settings = new GamePrioritySettings { GameExe = exe, HighPriority = true, Cpus = "FFFC" };
+        var settings = new GamePrioritySettings
+        {
+            GameExe = exe, HighPriority = true, Cpus = "FFFC",
+            BootConfig = new() { new BootLine("job-worker-count", "3"), new BootLine("gfx-threading-mode", "3") }, BootConfigEngine = "6000.0.43f1",
+        };
         var started = DateTime.UtcNow.AddMinutes(-42);
         var status = new GamePriorityAgentStatus
         {
@@ -169,6 +181,8 @@ public static class UiDemo
                 Changes = { "CPU priority Normal 31 s after the game started (another program, or the game itself, changed it): set again" },
                 CheckedUtc = DateTime.UtcNow.AddMinutes(-2),
             },
+            BootConfigSetUtc = DateTime.UtcNow.AddHours(-20),
+            BootConfigChanges = new() { "job-worker-count: (absent) -> 3", "gfx-jobs-sync: (absent) -> after-script-late-update" },
         };
         var state = new Priority.GamePriorityService.State(true, true, settings, true, status, null);
         var measured = new PriorityMeasurement { MeasuredUtc = DateTime.UtcNow.AddDays(-1), Source = "quick tune", Outcome = AffinityOutcome.NoGain, AvgPct = 0.4, Low1Pct = 1.2, Rounds = 2 };
