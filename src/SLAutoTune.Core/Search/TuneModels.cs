@@ -189,6 +189,18 @@ public sealed class RunOutcome
     /// cores, Task Manager's Speed). Null when Windows did not report it.
     /// </summary>
     public double? CpuMhz { get; set; }
+    /// <summary>
+    /// The game window lost focus during the measurement: someone used the PC or another program came to the front. Not
+    /// the setting's doing, so the tuner measures the run again (after the PC is left alone) and never holds it against it.
+    /// </summary>
+    public bool FocusLost { get; set; }
+    /// <summary>The program that had the front when the game lost it ("Discord"), or null when unknown.</summary>
+    public string? FocusLostTo { get; set; }
+    /// <summary>
+    /// The run left the game's priority as another program kept setting it (see BenchContext.PriorityLeftToOther):
+    /// what that program set ("CPU priority High, I/O priority High"). Null for runs that set Windows' defaults or high priority.
+    /// </summary>
+    public string? PriorityLeft { get; set; }
 }
 
 public sealed class RunRecord
@@ -252,6 +264,12 @@ public sealed class RunRecord
     public string? PriorityPartial { get; set; }
     /// <summary>See <see cref="RunOutcome.CpuMhz"/> (null in older sessions).</summary>
     public double? CpuMhz { get; set; }
+    /// <summary>See <see cref="RunOutcome.FocusLost"/> (false in older sessions, which counted it as a failure of the setting).</summary>
+    public bool FocusLost { get; set; }
+    /// <summary>See <see cref="RunOutcome.FocusLostTo"/>.</summary>
+    public string? FocusLostTo { get; set; }
+    /// <summary>See <see cref="RunOutcome.PriorityLeft"/> (null in older sessions).</summary>
+    public string? PriorityLeft { get; set; }
 }
 
 public sealed class CandidateResult
@@ -477,6 +495,8 @@ public sealed class ExtraResult
     public string Note { get; set; } = "";
     public string? Evidence { get; set; }
     public string? AdoptedToken { get; set; }
+    /// <summary>The value the check started from, in a few words ("off", "late-update"); null in older sessions.</summary>
+    public string? Kept { get; set; }
     public List<ExtraCandidateResult> Candidates { get; set; } = new();
 }
 
@@ -516,6 +536,13 @@ public interface IRunExecutor
     /// busy, such as Windows writing a crash report after a crashed run. Nothing to wait for by default.
     /// </summary>
     Task WaitForQuietPcAsync(CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>
+    /// Called after a run lost the game window's focus (<see cref="RunOutcome.FocusLost"/>): waits until nobody has used
+    /// the keyboard or mouse for a few seconds (a limited time), so the run measured again is not interrupted the same
+    /// way. Nothing to wait for by default.
+    /// </summary>
+    Task WaitForIdleUserAsync(CancellationToken ct) => Task.CompletedTask;
 }
 
 public sealed record RunProgress(

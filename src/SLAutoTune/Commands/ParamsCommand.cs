@@ -32,7 +32,10 @@ public static class ParamsCommand
             Row("Kept if   ", "clearly faster: at least +1.5% average FPS and faster in every round, or 1% lows at least 4% better. On a quiet PC " +
                               "the bar drops (to +0.9%); on a noisy one it rises, so noise is never taken for a gain"),
             Row("Close     ", "a close call gets a third round; just under the bar and faster in both rounds: two more"),
-            Row("Crashes   ", "a crashed or failed run is retried and never counted; a setting the game cannot run is dropped"),
+            Row("Hopeless  ", "a setting whose first round is far slower (at least 3%) or far less smooth (1% lows at least 10% worse) gets no " +
+                              "more rounds"),
+            Row("Retried   ", "a crashed or failed run is retried; a run you interrupt by using the PC is measured again and never held against " +
+                              "the setting"),
             Row("At the end", "the result against Northwood's stock boot.config: if it is not faster, a safer config is kept"),
             Row("Your files", "restored after every run; the result is applied at the end, and Restore (menu 11) undoes everything"),
         });
@@ -41,30 +44,35 @@ public static class ParamsCommand
         ui.Heading("The settings");
         var rows = new List<IReadOnlyList<Span>>
         {
-            Setting("Graphics API", "registry.txt", "the one you pick", "Vulkan, DX12, DX11"),
+            Setting("Graphics API", "registry.txt", "picked, or yours vs DX11", "Vulkan, DX12, DX11"),
             Setting("Job workers", ManagedKeys.JobWorkerCount, "1 up, 1 down", "2 up, 2 down"),
-            Setting("Threading mode", ManagedKeys.GfxThreadingMode, "6 vs 3", "6, 3, 2"),
-            Setting("Graphics-jobs sync", ManagedKeys.GfxJobsSync, "DX11", "every API"),
-            Setting("Background workers", ManagedKeys.BackgroundJobWorkerCount, "-", "quick round first"),
-            Setting("Worker spin wait", ManagedKeys.JobSystemWaitSpinTimeNs, "-", "quick round first"),
+            Setting("Threading mode", ManagedKeys.GfxThreadingMode, "3 vs 6", "3, 6, 2"),
             Setting("Job batching", ManagedKeys.JobBatching, "quick round first", "quick round first"),
-            Setting("DX11 flip model", ExtraKeys.D3D11FlipMode, "DX11, quick round", "if DX11 wins"),
+            Setting("DX11 flip model", ExtraKeys.D3D11FlipMode, "quick round first", "quick round first"),
+            Setting("Graphics-jobs sync", ManagedKeys.GfxJobsSync, "quick round first", "quick round first"),
             Setting("Final check", "-", "vs stock", "vs stock"),
         };
         ui.Table(new[] { "setting", "boot.config key", "quick tune", "full tune" }, rows);
+        Explain(ui, "Graphics API", $"DirectX 11 was the fastest or tied in {PriorRules.Evidence.ApiDx11FastestOrTied} of the " +
+                                    $"{PriorRules.Evidence.ApiTunes} tunes users sent in that compared them, and on NVIDIA GPUs Vulkan's 1% lows " +
+                                    $"were worse in {PriorRules.Evidence.VulkanNvidiaWorseLows} of {PriorRules.Evidence.VulkanNvidiaTunes}. But " +
+                                    "Vulkan won on the reference PC and DirectX 12 on another, so it is measured, not assumed.");
         Explain(ui, "Job workers", "threads that run Unity's jobs (animation, physics, culling). Too few and work waits; too many and they take cores " +
                                    "from the main and render threads. A step that wins is followed further in the same direction.");
-        Explain(ui, "Threading mode", "Vulkan and DX12 only: how rendering is spread over threads. 6 = split graphics jobs, 3 = legacy graphics " +
-                                      "jobs, 2 = one render thread (only with graphics jobs off, which the full tune sets for it).");
-        Explain(ui, "Graphics-jobs sync", "when graphics jobs wait for the game's scripts: Unity's default, or after LateUpdate.");
-        Explain(ui, "Background workers", "threads for background work such as loading (Unity's default 16; the start is 2, measured against 1 and 4).");
-        Explain(ui, "Worker spin wait", "how long an idle job worker keeps looking for work before it sleeps (Unity's default 0.5 ms; measured " +
-                                        "against 0.125 ms and 2 ms).");
-        Explain(ui, "Job batching", "off starts jobs at once instead of in batches (measured +1-1.6% on some 3D V-Cache CPUs, just under the bar).");
+        Explain(ui, "Threading mode", "Vulkan and DX12 only: how rendering is spread over threads. 3 = legacy graphics jobs (the start on DX12, " +
+                                      "where it beat 6 by about 3% in two tunes on one PC), 6 = split graphics jobs (the start on Vulkan with " +
+                                      "DDR5-6000 or faster), 2 = one render thread (only with graphics jobs off).");
+        Explain(ui, "Job batching", $"off starts jobs at once instead of in batches. On DirectX 11 it was faster in all {PriorRules.Evidence.BatchingDx11Full} " +
+                                    $"full comparisons in the tunes users sent in ({PriorRules.Evidence.BatchingDx11Range}), so off is the start there " +
+                                    "and the check tries on; elsewhere it tries off.");
         Explain(ui, "DX11 flip model", "hands each frame to Windows without a copy; changes nothing when the game already uses it.");
-        ui.Wrapped("    ", "Background workers and the spin wait never changed anything in any tune so far (5 PCs, 9 tunes), so only the full tune " +
-                           "measures them, with a quick round first. 'Quick round first': one round; only what looks faster or smoother gets a " +
-                           "full comparison.", Dim);
+        Explain(ui, "Graphics-jobs sync", "when graphics jobs wait for the game's scripts: Unity's default, or after LateUpdate. It made no clear " +
+                                          $"difference in {PriorRules.Evidence.SyncNoDifference} of {PriorRules.Evidence.SyncComparisons} comparisons, " +
+                                          "so it gets a quick round only.");
+        ui.Wrapped("    ", "'Quick round first': one round; only what looks faster or smoother gets a full comparison.", Dim);
+        ui.Wrapped("    ", $"Left out: background workers (2) and the worker spin wait (0.5 ms): no other value was faster in any of the " +
+                           $"{PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured them ({PriorRules.Evidence.BgSpinPcs} PCs). " +
+                           "'--extras all' measures them too.", Dim);
         ui.Wrapped("    ", $"Always: {ManagedKeys.GfxEnableGfxJobs}=1 (0 only with threading mode 2); " +
                            string.Join("; ", ManagedKeys.InertRemoved.Select(x => $"{x.Key} removed ({x.Reason})")) +
                            ". Every other line of boot.config, build-guid included, stays as it is.", Dim);
@@ -115,7 +123,8 @@ public static class ParamsCommand
         var examples = new[]
         {
             ("slauto-tune tune --quick --api dx11", "quick tune on DirectX 11"),
-            ("slauto-tune tune --full", "everything, all three graphics APIs"),
+            ("slauto-tune tune --full", "all three graphics APIs, a wider search"),
+            ("slauto-tune tune --full --extras all", "also background workers and the spin wait"),
             ("slauto-tune affinity", "the CPU affinity and priority test"),
             ("slauto-tune affinity 4-6", "every CPU vs CPUs 4-6 only"),
             ("slauto-tune bench current \"current,nobatch\"", "A/B of one setting on top of your file"),
@@ -152,7 +161,7 @@ public static class ParamsCommand
         else
         {
             ui.Line();
-            ui.Info($"  'slauto-tune params --all' adds job batching and the flip model in full (keys, defaults, why) and all {BootKeys.All.Count} " +
+            ui.Info($"  'slauto-tune params --all' adds the fine-tuning checks in full (keys, defaults, why) and all {BootKeys.All.Count} " +
                     "keys the game reads.");
         }
         app.JsonResult = new

@@ -43,6 +43,15 @@ public sealed class BenchContext
 
     public volatile ClientSession? CurrentClient;
 
+    /// <summary>
+    /// What another program kept setting of the game's priority ("CPU priority High, I/O priority High"), once a run saw
+    /// it do that again and again (see BenchRunner.ForeignPriorityChanges): from then on the session's runs at normal
+    /// priority leave the priority as that program sets it, so they measure one state instead of a mix. Null until then.
+    /// </summary>
+    public string? PriorityLeftToOther { get; set; }
+    /// <summary>What may have set it (<see cref="PriorityLeftToOther"/>): "Process Lasso (running)" and the like, or "".</summary>
+    public string PriorityLeftBy { get; set; } = "";
+
     private StatusLogTail? _serverTail;
     private string _serverState = "";
 

@@ -298,8 +298,8 @@ public static class SettingsCommand
         string hkNow = !known ? "unknown" : hkNone ? "no hotkeys set up" : hkDone ? "hidden" : $"{gs!.HotkeysVisible} of {gs.HotkeysTotal} shown";
 
         ui.Heading("Set by this tool (it asks first)");
-        Row(ui, "AnimationQuality", aqNow, "0", aqDone, "+10% FPS, +7% 1% lows");
-        Row(ui, "Hotkey HUD icons", hkNow, "hidden", hkDone, hkNone ? "nothing to hide" : "+4.6% FPS; the hotkeys keep working");
+        Row(ui, "AnimationQuality", aqNow, "0", aqDone, GameSettingsKeys.AnimationQualityGain);
+        Row(ui, "Hotkey HUD icons", hkNow, "hidden", hkDone, hkNone ? "nothing to hide" : GameSettingsKeys.HotkeyIconsGain + "; the hotkeys keep working");
         ui.Heading("Set these yourself in the game's settings");
         ui.Line(ConsoleUi.S("    " + "VSync and FPS limiter".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("off", ConsoleUi.Text),
             ConsoleUi.S("   needed for uncapped FPS; a tune stops if the frame rate is capped", ConsoleUi.Dim));

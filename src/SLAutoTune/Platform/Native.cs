@@ -113,6 +113,33 @@ internal static unsafe class Native
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
+    /// <summary>How long ago the last key press or mouse move was (any program), or null when Windows does not say.</summary>
+    public static TimeSpan? UserIdle()
+    {
+        try
+        {
+            var info = new LASTINPUTINFO { cbSize = (uint)sizeof(LASTINPUTINFO) };
+            if (!GetLastInputInfo(ref info)) return null;
+            // Both are GetTickCount milliseconds: the difference is right across the 49-day wrap.
+            uint ms = unchecked((uint)Environment.TickCount - info.dwTime);
+            return TimeSpan.FromMilliseconds(ms);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 

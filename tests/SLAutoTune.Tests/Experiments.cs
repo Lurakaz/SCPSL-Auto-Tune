@@ -1,3 +1,4 @@
+using SLAutoTune.Core.Report;
 using System.Globalization;
 using SLAutoTune.Core.Config;
 using SLAutoTune.Core.Model;
@@ -116,8 +117,9 @@ public static class Experiments
         {
             var exec = new SimExecutor(PlantedTruth, noise, seed0 + i);
             var state = new TuneState { SessionId = "p", Profile = ProfileTests.Ryzen7600X() };
-            // Full tunes: the quick tune leaves background workers and the spin wait out.
-            var res = new Tuner(Opts(d) with { Api = ApiChoice.Vulkan, Mode = TuneMode.Full, AssumeYes = true, AffinityCheck = AffinityCheck.Off, PriorityCheck = false },
+            // Full tunes with --extras all: a tune measures background workers and the spin wait only then (1.5).
+            var res = new Tuner(Opts(d) with { Api = ApiChoice.Vulkan, Mode = TuneMode.Full, AssumeYes = true, AffinityCheck = AffinityCheck.Off, PriorityCheck = false,
+                    Extras = ExtrasSelection.AllParams },
                 state, exec, new SilentUi(), new NullStore())
                 .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
             var f = res.Final;
@@ -264,8 +266,10 @@ public static class Experiments
     }
 
     /// <summary>
-    /// Simulated tune lengths ('--experiment durations [n]'): quick and full tunes with the default checks on several
-    /// CPUs, 1% noise, 2 minutes a run (real sessions: 1.9-2.2 minutes a run, throwaway launches included).
+    /// Simulated tune lengths ('--experiment durations [n]'): the default tunes (CPU affinity check where the CPU gets
+    /// one, high priority check in the full tune; rows ending in "-": without them) on several CPUs, 1% noise, 2.25 minutes a launch (the sessions users sent back: 2.1-2.35
+    /// minutes a launch, the gaps between runs included), on the reference PC's truth and on one where nothing beats the
+    /// rule-based start.
     /// </summary>
     public static void Durations(int n)
     {
@@ -274,55 +278,92 @@ public static class Experiments
             ("7600X 6C/12T", ProfileTests.Ryzen7600X().Cpu), ("7800X3D SMT off", AffinityTests.R7800X3D()), ("9800X3D 8C/16T", AffinityTests.R7800X3D(2)),
             ("7950X3D", AffinityTests.R7950X3D()), ("13900K", AffinityTests.I13900K()), ("12400F", AffinityTests.I12400()),
         };
+        var truths = new (string Name, Func<TuneConfig, (double, double, double)> Truth)[]
+        {
+            ("reference PC", SimulationTests.ReferenceTruth),
+            ("nothing wins", c => c.IsStock ? (97.0, 58.0, 40.0) : (100.0, 60.0, 40.0)),
+        };
+        var all = new Dictionary<string, List<double>>();
+        foreach (var (truthName, truth) in truths)
         foreach (var (name, cpu) in cpus)
         {
             var p = AffinityTests.Prof(cpu);
-            foreach (var (label, mode, api, priority) in new[]
+            foreach (var (label, mode, api, current, checks) in new (string, TuneMode, ApiChoice, GraphicsApi?, bool)[]
                      {
-                         ("quick DX11", TuneMode.Quick, ApiChoice.DX11, false), ("quick Vulkan", TuneMode.Quick, ApiChoice.Vulkan, false),
-                         ("full", TuneMode.Full, ApiChoice.Auto, true),
+                         ("quick DX11", TuneMode.Quick, ApiChoice.DX11, null, true),
+                         ("quick VK v DX11", TuneMode.Quick, ApiChoice.Auto, GraphicsApi.Vulkan, true),
+                         ("quick Vulkan", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, true),
+                         ("full", TuneMode.Full, ApiChoice.Auto, GraphicsApi.Vulkan, true),
+                         ("quick DX11 -", TuneMode.Quick, ApiChoice.DX11, null, false),
+                         ("quick VKvDX11 -", TuneMode.Quick, ApiChoice.Auto, GraphicsApi.Vulkan, false),
+                         ("quick Vulkan -", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, false),
+                         ("full -", TuneMode.Full, ApiChoice.Auto, GraphicsApi.Vulkan, false),
                      })
             {
                 var mins = new List<double>();
                 var runs = new List<int>();
                 for (int i = 0; i < n; i++)
                 {
-                    var exec = new SimExecutor(SimulationTests.ReferenceTruth, Gauss(1.0), 90000 + i);
+                    var exec = new SimExecutor(truth, Gauss(1.0), 90000 + i) { RunMinutes = 2.25 };
                     var state = new TuneState { SessionId = "d", Profile = p };
-                    new Tuner(Opts(new DecisionOptions()) with { Api = api, Mode = mode, AssumeYes = true, PriorityCheck = priority }, state, exec,
-                            new SilentUi(), new NullStore())
+                    new Tuner(new TuneOptions
+                            {
+                                RetryCooldownSeconds = 0, ShaderCacheWarm = true, Api = api, Mode = mode, CurrentApi = current, AssumeYes = true,
+                                // The defaults: the high priority check in the full tune only (--priority-check adds it to a quick tune).
+                                AffinityCheck = checks ? AffinityCheck.Auto : AffinityCheck.Off, PriorityCheck = checks && mode == TuneMode.Full,
+                            },
+                            state, exec, new SilentUi(), new NullStore())
                         .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
                     mins.Add(exec.ElapsedMinutes);
                     runs.Add(exec.Launches);
                 }
                 mins.Sort();
+                if (!all.TryGetValue(label, out var l)) all[label] = l = new List<double>();
+                l.AddRange(mins);
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"{name,-16} {label,-13} launches median {runs.OrderBy(x => x).ElementAt(n / 2),3}  minutes 10th {mins[n / 10],4:0}  median {mins[n / 2],4:0}  90th {mins[n * 9 / 10],4:0}  max {mins[^1],4:0}"));
-            }
-            // The CPU affinity and priority test (menu 4): no set faster (the usual finding), 3 rounds, then priority.
-            {
-                var mins = new List<double>();
-                var runs = new List<int>();
-                for (int i = 0; i < n; i++)
-                {
-                    var exec = new SimExecutor(SimulationTests.ReferenceTruth, Gauss(1.0), 95000 + i);
-                    var state = AffinityTests.AffinityTestState(cpu);
-                    AffinityTests.RunAffinityTest(state, exec, out _);
-                    var o = new TuneOptions { Rounds = state.Rounds, ShaderCacheWarm = true, AssumeYes = true, RetryCooldownSeconds = 0, CurrentApi = GraphicsApi.DX11 };
-                    new Tuner(o, state, exec, new SilentUi(), new NullStore()).PriorityTestAsync(state.Prior!, CancellationToken.None).GetAwaiter().GetResult();
-                    mins.Add(exec.ElapsedMinutes);
-                    runs.Add(exec.Launches);
-                }
-                mins.Sort();
-                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"{name,-16} {"affinity test",-13} launches median {runs.OrderBy(x => x).ElementAt(n / 2),3}  minutes 10th {mins[n / 10],4:0}  median {mins[n / 2],4:0}  90th {mins[n * 9 / 10],4:0}  max {mins[^1],4:0}" +
-                    $"  ({CpuAffinity.TestOptions(cpu, out _).Count} sets)"));
+                    $"{truthName,-12} {name,-16} {label,-15} launches median {runs.OrderBy(x => x).ElementAt(n / 2),3}  minutes 10th {mins[n / 10],4:0}  median {mins[n / 2],4:0}  90th {mins[n * 9 / 10],4:0}  max {mins[^1],4:0}"));
             }
         }
+        Console.WriteLine();
+        foreach (var (label, l) in all)
+        {
+            l.Sort();
+            int m = l.Count;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"all          {label,-15} minutes 10th {l[m / 10],4:0}  25th {l[m / 4],4:0}  median {l[m / 2],4:0}  75th {l[m * 3 / 4],4:0}  90th {l[m * 9 / 10],4:0}  max {l[^1],4:0}"));
+        }
+    }
+
+    /// <summary>
+    /// The text report of a simulated quick tune on Vulkan that measures it against DirectX 11, with a run that lost focus
+    /// and a program that keeps setting the game's priority ('--experiment report'): to read what 1.5's reports say.
+    /// </summary>
+    public static void Report()
+    {
+        int lost = 0;
+        var exec = new SimExecutor(SimulationTests.ReferenceTruth, Gauss(1.0), 4242)
+        {
+            FocusLostOnLaunch = (_, c) => !c.IsStock && c.Workers == 5 && lost++ < 1,
+            PriorityLeft = "CPU priority High, I/O priority High, GPU priority High, priority boost off",
+        };
+        var state = new TuneState { SessionId = "report-demo", Profile = ProfileTests.Ryzen7600X(), CreatedUtc = new DateTime(2026, 12, 15, 9, 0, 0, DateTimeKind.Utc) };
+        new Tuner(new TuneOptions
+                {
+                    RetryCooldownSeconds = 0, ShaderCacheWarm = true, Mode = TuneMode.Quick, Api = ApiChoice.Auto, CurrentApi = GraphicsApi.DX12, AssumeYes = true,
+                    PriorityCheck = true,
+                },
+                state, exec, new SilentUi(), new NullStore())
+            .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Console.WriteLine(ReportBuilder.Text(state));
     }
 
     public static void Run(string[] args)
     {
+        if (args.Length > 1 && args[1] == "report")
+        {
+            Report();
+            return;
+        }
         if (args.Length > 1 && args[1] == "durations")
         {
             Durations(args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 40);

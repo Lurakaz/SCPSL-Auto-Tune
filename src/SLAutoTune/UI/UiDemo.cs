@@ -40,7 +40,17 @@ public static class UiDemo
         ui.Title($"{(full ? "full" : "quick")} tune {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
         var state = new TuneState { SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, ToolVersion = App.Version };
-        var options = new TuneOptions { Mode = full ? TuneMode.Full : TuneMode.Quick, Api = full ? ApiChoice.Auto : api, ShaderCacheWarm = !full, AssumeYes = true };
+        // --current vulkan|dx12: the API the game uses now (a quick tune with --api auto then measures it against DirectX 11).
+        GraphicsApi? current = app.Args.Get("current")?.ToLowerInvariant() switch
+        {
+            "vulkan" => GraphicsApi.Vulkan,
+            "dx12" => GraphicsApi.DX12,
+            _ => null,
+        };
+        var options = new TuneOptions
+        {
+            Mode = full ? TuneMode.Full : TuneMode.Quick, Api = full ? ApiChoice.Auto : api, CurrentApi = current, ShaderCacheWarm = !full, AssumeYes = true,
+        };
         var tuner = new Tuner(options, state, new DemoExecutor(delayMs), ui, new NullStore());
         try
         {
@@ -247,7 +257,10 @@ public static class UiDemo
                 if (c.ThreadingMode == 2) { avg *= 1.013; low *= 0.977; }
             }
             if (c.Api == GraphicsApi.DX11 && c.JobsSync == ManagedKeys.LateUpdateSync) { avg *= 1.019; low *= 1.03; }
-            if (c.JobBatching == 0) { avg *= 0.985; low *= 0.98; }
+            // As in the tunes users sent in: job batching off a little faster on DirectX 11, the flip model a little faster
+            // on a PC whose game does not use it yet.
+            if (c.JobBatching == 0 && c.Api == GraphicsApi.DX11) { avg *= 1.008; low *= 1.005; }
+            if (c.Api == GraphicsApi.DX11 && c.ExtraSettings.Any(x => x.Key == ExtraKeys.D3D11FlipMode && x.Value == "1")) { avg *= 1.015; low *= 1.01; }
             // The CPU affinity test: CPUs 4-15 faster, CPUs 2-15 smoother, one thread per core slower.
             if (c.AffinityMask == 0xFFF0) avg *= 1.035;
             if (c.AffinityMask == 0xFFFC) low *= 1.05;
@@ -257,11 +270,20 @@ public static class UiDemo
             return (avg, low);
         }
 
+        private int _measured;
+
         public async Task<RunOutcome> RunAsync(TuneConfig config, RunRequest request, CancellationToken ct)
         {
             await Task.Delay(_delayMs, ct);
             var start = _clock;
             _clock = _clock.AddMinutes(2);
+            // One run in which someone used the PC: not counted, measured again (what 1.5 does with it).
+            if (request.Purpose == RunPurpose.Measure && ++_measured == 6)
+                return new RunOutcome
+                {
+                    Ok = false, FocusLost = true, FocusLostTo = "Discord", FocusPct = 71, StartUtc = start, EndUtc = _clock,
+                    FailReason = "the game window lost focus to Discord during the measurement (someone used the PC, or a program came to the front); stopped at once",
+                };
             var (a, l) = Truth(config);
             double common = N(0.01);
             return new RunOutcome

@@ -104,6 +104,7 @@ CrashTests.All();
 MiscTests.All();
 SimulationTests.All();
 LadderTests.All();
+RobustnessTests.All();
 ExtrasTests.All();
 AffinityTests.All();
 PriorityTests.All();

@@ -62,20 +62,29 @@ public static class PriorRules
         workers = Math.Min(workers, MaxWorkers(p));
         reasons.Add($"job-worker-count {workers}: {workersWhy}");
 
+        // Mode 6 (split graphics jobs) was the start on DirectX 12 and Vulkan with DDR5-6000 or faster, from the reference
+        // PC (Vulkan: the same average, about 6% better 1% lows). On DirectX 12, mode 3 beat it in both tunes that compared
+        // them since (Ryzen 7 7700, DDR5-6000: +3.4% and +3.1%), and the graphics API step compares each API with its own
+        // starting config, so a weaker start there also cost DirectX 12 the comparison. Vulkan keeps the reference PC's
+        // rule: the one other Vulkan tune (Ryzen 7 5800X, DDR4-3600) had mode 6 2.2% slower, as the rule expects without DDR5.
         bool fastDdr5 = p.Ram.IsDdr5 && p.Ram.ConfiguredSpeed >= 6000;
         int mode;
-        if (api.IsModern() && fastDdr5)
+        if (api == GraphicsApi.Vulkan && fastDdr5)
         {
             mode = 6;
-            reasons.Add($"gfx-threading-mode 6 (split graphics jobs): {api.DisplayName()} with DDR5-{p.Ram.ConfiguredSpeed}. On the reference PC it " +
-                        "kept the average and gave about 6% better 1% and 0.1% lows.");
+            reasons.Add($"gfx-threading-mode 6 (split graphics jobs): Vulkan with DDR5-{p.Ram.ConfiguredSpeed}. On the reference PC it kept the " +
+                        "average and gave about 6% better 1% and 0.1% lows; the tune measures mode 3 too.");
         }
         else
         {
             mode = 3;
-            reasons.Add(api.IsModern()
-                ? $"gfx-threading-mode 3 (legacy graphics jobs): {api.DisplayName()} without DDR5-6000 or faster; mode 6 measured 3% slower with DDR5-4800."
-                : "gfx-threading-mode 3 (legacy graphics jobs): the DirectX 11 rule.");
+            reasons.Add(api == GraphicsApi.DX12
+                ? "gfx-threading-mode 3 (legacy graphics jobs) on DirectX 12: it beat mode 6 by about 3% in both tunes users sent in that " +
+                  "compared them (one PC, with DDR5-6000); the tune measures mode 6 too."
+                : api == GraphicsApi.Vulkan
+                    ? "gfx-threading-mode 3 (legacy graphics jobs): Vulkan without DDR5-6000 or faster, where mode 6 measured 2-3% slower (the " +
+                      "reference PC with DDR5-4800, a user's PC with DDR4); the tune measures mode 6 too."
+                    : "gfx-threading-mode 3 (legacy graphics jobs): DirectX 11 runs no other graphics-jobs mode (it turns 6 into 3).");
         }
 
         string? sync = null;
@@ -83,7 +92,8 @@ public static class PriorRules
         if (api == GraphicsApi.DX11 && syncSupported)
         {
             sync = ManagedKeys.LateUpdateSync;
-            reasons.Add("gfx-jobs-sync after-script-late-update: measured +1.9% average and +3% 1% lows on DirectX 11.");
+            reasons.Add("gfx-jobs-sync after-script-late-update on DirectX 11: +1.9% on the reference PC; on other PCs it made no clear " +
+                        "difference, so the fine-tuning step checks Unity's default in one quick round.");
         }
         else if (api == GraphicsApi.DX11)
         {
@@ -91,13 +101,21 @@ public static class PriorRules
         }
         else
         {
-            reasons.Add($"gfx-jobs-sync: Unity's default; on {api.DisplayName()} the default measured best.");
+            reasons.Add($"gfx-jobs-sync: Unity's default on {api.DisplayName()}; the fine-tuning step checks late-update sync in one quick round.");
         }
 
-        reasons.Add("background-job-worker-count 2 and job-system-wait-spin-time-ns 500000 (0.5 ms, Unity's default): the starting " +
-                    "values, best on the reference PC; the tune measures the values around them on this PC.");
+        reasons.Add("background-job-worker-count 2 and job-system-wait-spin-time-ns 500000 (0.5 ms, Unity's default): no other value " +
+                    $"was faster in any of the {Evidence.BgSpinTunes} tunes users sent in that measured them ({Evidence.BgSpinPcs} PCs), so the " +
+                    "tune leaves them (--extras all measures them).");
         reasons.Add("gfx-enable-gfx-jobs 1: graphics jobs on (off only with threading mode 2, which needs them off).");
-        reasons.Add("job-batching 1 (Unity's default): the fine-tuning step tests turning it off.");
+        int batching = BatchingFor(api);
+        reasons.Add(batching == 0
+            ? $"job-batching 0 (off): on DirectX 11 it was faster in all {Evidence.BatchingDx11Full} full comparisons in the tunes users " +
+              $"sent in ({Evidence.BatchingDx11Range}, each time too little for one PC to confirm; in " +
+              $"{Evidence.BatchingDx11Tunes - Evidence.BatchingDx11Full} more one quick round showed no gain); the fine-tuning step checks " +
+              "turning it back on."
+            : $"job-batching 1 (Unity's default) on {api.DisplayName()}: turning it off made no difference there in the tunes users sent in; " +
+              "the fine-tuning step checks it.");
 
         if (cpu.IsMultiCcd)
             reasons.Add("Multi-CCD CPU: job workers are sized to one CCD. boot.config can't keep the game on one CCD; that needs CPU " +
@@ -112,9 +130,45 @@ public static class PriorRules
             JobsSync = sync,
             GfxJobs = 1,
             SpinTimeNs = 500000,
-            JobBatching = 1,
+            JobBatching = batching,
         };
         return new PriorResult(cfg, reasons);
+    }
+
+    /// <summary>
+    /// The starting job-batching value: off on DirectX 11, where it measured faster on every PC that compared it fully
+    /// (see <see cref="Evidence"/>; the fine-tuning check measures on), Unity's default (on) on DirectX 12 and Vulkan,
+    /// where it made no difference.
+    /// </summary>
+    public static int BatchingFor(GraphicsApi api) => api == GraphicsApi.DX11 ? 0 : 1;
+
+    /// <summary>
+    /// What the tunes users sent in showed, quoted where a rule rests on it: 16 tunes (1.1 to 1.4, 14 finished) on 10
+    /// PCs, Ryzen 5600X to 9800X3D and a 13th-gen Core i9, NVIDIA RTX 2070 SUPER to 5070 Ti and an Intel Arc B580.
+    /// </summary>
+    public static class Evidence
+    {
+        /// <summary>
+        /// Tunes that compared the graphics APIs (9 PCs), and those in which DirectX 11 was the fastest or tied: Vulkan
+        /// won on the reference PC, DirectX 12 in two tunes on one Ryzen 7 7700.
+        /// </summary>
+        public const int ApiTunes = 12, ApiDx11FastestOrTied = 9;
+        /// <summary>
+        /// Tunes on NVIDIA GPUs that compared Vulkan with another API, and those in which Vulkan's 1% lows were worse
+        /// (by <see cref="VulkanNvidiaLowsRange"/>; on the reference PC they were better).
+        /// </summary>
+        public const int VulkanNvidiaTunes = 11, VulkanNvidiaWorseLows = 10;
+        public const string VulkanNvidiaLowsRange = "3.5-15%";
+        /// <summary>Tunes (and PCs) that measured background workers and the worker spin wait: no other value was faster in any of their 78 comparisons.</summary>
+        public const int BgSpinTunes = 13, BgSpinPcs = 8;
+        /// <summary>
+        /// DirectX 11 tunes that checked job batching off, and those that compared it fully after a promising quick round:
+        /// faster in all of them (never by enough for a win). In the others the quick round showed no gain.
+        /// </summary>
+        public const int BatchingDx11Tunes = 11, BatchingDx11Full = 6;
+        public const string BatchingDx11Range = "+0.5% to +1.6%";
+        /// <summary>Graphics-jobs sync comparisons, and those that made no clear difference (the one exception did not repeat on its PC).</summary>
+        public const int SyncComparisons = 14, SyncNoDifference = 13;
     }
 
     /// <summary>Warnings worth printing with the profile (RAM speed, multi-CCD, HVCI...).</summary>

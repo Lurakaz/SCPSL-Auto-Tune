@@ -129,6 +129,8 @@ public sealed class ExtraParam
     /// </summary>
     public Func<Func<string, string?>, string>? State { get; init; }
     public required Func<ExtraContext, ExtraParam, ExtraPlan> Plan { get; init; }
+    /// <summary>Why the check means nothing for this config (graphics jobs off for the sync check), or null.</summary>
+    public Func<TuneConfig, string?>? SkipWhen { get; init; }
 
     public bool AppliesTo(GraphicsApi api) => Apis == null || Apis.Contains(api);
 
@@ -243,14 +245,17 @@ public static class ExtraParameters
         new()
         {
             Id = "batching", Title = "job batching", Category = "job system", OffOption = false, IsBool = true, DefaultValue = "1",
-            Keys = new[] { ManagedKeys.JobBatching }, Default = "1 (on)", Tested = "0 (off)",
+            Keys = new[] { ManagedKeys.JobBatching }, Default = "1 (on)", Tested = "the other value: on when the start has it off (DirectX 11), else off",
             What = "With job-batching=0, jobs go to the worker threads as soon as they are scheduled instead of being held " +
                    "back and started in batches.",
-            Why = "Unity holds jobs back because waking worker threads is expensive. Started at once, they could finish " +
-                  "sooner and the main thread wait less for them (job wait/steal is ~16% of its time on the reference PC), " +
-                  "or the extra wake-ups could cost more than they save. It is measured on every PC because the answer " +
-                  "depends on the CPU.",
-            Plan = (_, _) => new ExtraPlan(new[] { Opt("nobatch", ManagedKeys.JobBatching, "0") }),
+            Why = "Unity holds jobs back because waking worker threads is expensive. Started at once, they can finish sooner " +
+                  $"and the main thread waits less for them. In the tunes users sent in, off was faster on DirectX 11 in all " +
+                  $"{PriorRules.Evidence.BatchingDx11Full} full comparisons ({PriorRules.Evidence.BatchingDx11Range}; in " +
+                  $"{PriorRules.Evidence.BatchingDx11Tunes - PriorRules.Evidence.BatchingDx11Full} more one quick round showed no gain), so it " +
+                  "is the start there and this checks turning it back on; on DirectX 12 and Vulkan it made no difference, and this " +
+                  "checks turning it off.",
+            // Only the option that changes something is tested (Build drops the other).
+            Plan = (_, _) => new ExtraPlan(new[] { Opt("nobatch", ManagedKeys.JobBatching, "0"), Opt("batch", ManagedKeys.JobBatching, "1") }),
         },
         new()
         {
@@ -264,6 +269,46 @@ public static class ExtraParameters
                   "(Unity's default player setting), forcing it changes nothing and the check shows no gain. DX11 only: " +
                   "Vulkan and DX12 ignore these keys.",
             Plan = (_, _) => new ExtraPlan(new[] { FlipOption() }),
+        },
+        new()
+        {
+            Id = "sync", Title = "graphics-jobs sync", Category = "job system", OffOption = false,
+            Keys = new[] { ManagedKeys.GfxJobsSync }, Default = "Unity's default",
+            Tested = "the other value: Unity's default when the start has late-update sync (DirectX 11), else late-update sync",
+            What = "gfx-jobs-sync=after-script-late-update makes the graphics jobs wait until the game's scripts have run " +
+                   "LateUpdate; without the key Unity picks the point itself.",
+            Why = "It changes how early the graphics jobs can start. In " +
+                  $"{PriorRules.Evidence.SyncNoDifference} of the {PriorRules.Evidence.SyncComparisons} comparisons in the tunes users sent in it " +
+                  "made no clear difference (the one exception did not repeat on the same PC), so it gets one quick round instead " +
+                  "of a full comparison.",
+            Plan = (_, _) => new ExtraPlan(new[]
+            {
+                Opt("late", ManagedKeys.GfxJobsSync, ManagedKeys.LateUpdateSync),
+                new ExtraOption("nosync", new[] { new KeySetting(ManagedKeys.GfxJobsSync, null) }),
+            }),
+            SkipWhen = c => c.GfxJobs == 0 ? "graphics jobs are off (gfx-enable-gfx-jobs=0), so gfx-jobs-sync does nothing" : null,
+        },
+        new()
+        {
+            Id = "bg", Title = "background workers", Category = "job system", OffOption = false, Tier = ExtraTier.All,
+            Keys = new[] { ManagedKeys.BackgroundJobWorkerCount }, Default = "2 (the start)", Tested = "1 and 4",
+            What = "background-job-worker-count: threads for background work such as loading.",
+            Why = $"No value was faster than 2 in any of the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured it " +
+                  $"({PriorRules.Evidence.BgSpinPcs} PCs), so a tune measures it only with --extras all.",
+            Plan = (_, _) => new ExtraPlan(new[] { Opt("bg1", ManagedKeys.BackgroundJobWorkerCount, "1"), Opt("bg4", ManagedKeys.BackgroundJobWorkerCount, "4") }),
+        },
+        new()
+        {
+            Id = "spin", Title = "worker spin wait", Category = "job system", OffOption = false, Tier = ExtraTier.All,
+            Keys = new[] { ManagedKeys.JobSystemWaitSpinTimeNs }, Default = "0.5 ms (Unity's default)", Tested = "125 µs and 2 ms",
+            What = "job-system-wait-spin-time-ns: how long an idle job worker keeps looking for work before it sleeps.",
+            Why = $"No value was faster than 0.5 ms in any of the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured " +
+                  $"it ({PriorRules.Evidence.BgSpinPcs} PCs), so a tune measures it only with --extras all.",
+            Plan = (_, _) => new ExtraPlan(new[]
+            {
+                Opt("spin125000", ManagedKeys.JobSystemWaitSpinTimeNs, "125000"),
+                Opt("spin2000000", ManagedKeys.JobSystemWaitSpinTimeNs, "2000000"),
+            }),
         },
     };
 

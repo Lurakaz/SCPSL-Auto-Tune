@@ -7,7 +7,8 @@ namespace SLAutoTune.Core.Config;
 /// Parses config specs for the bench command:
 /// "vulkan,w4,m6", "dx11,w2,m3,late", "dx12 w5 m6 sync=wait-for-present", "stock", "stock,vulkan", "current",
 /// "current,nobatch", "dx11 w2 m3 late flip", any "key=value" or "-key", or a path to a boot.config-style
-/// file (optionally "path@vulkan"). Values that are not given come from the rule-based prior for that API
+/// file (optionally "path@vulkan"). Values that are not given come from the rule-based prior for that API (job
+/// batching: on, unless "nobatch")
 /// ("current": from the game's boot.config as it is). "cpus=2-11" (ranges joined with '+', "cpus=0-7+16-23") or
 /// "aff=FFC" (a hexadecimal mask, as start /affinity takes it) keeps the game on those CPUs; "prio=high" runs it at
 /// high priority (<see cref="GamePriority"/>).
@@ -58,7 +59,9 @@ public static class ConfigSpec
             if (currentBoot == null) throw new FormatException("'current' needs the game's boot.config");
             cfg = TuneConfig.Current(api, BootConfigDocument.Parse(currentBoot));
         }
-        else cfg = PriorRules.For(api, profile, supportedKeys).Config;
+        // Names leave job batching out when it is on (Unity's default) and say "nobatch" when it is off, so a spec without
+        // it means on, also on DirectX 11, whose rule-based start has it off: every name parses back to its config.
+        else cfg = PriorRules.For(api, profile, supportedKeys).Config with { JobBatching = 1 };
 
         var settings = new List<KeySetting>();
         foreach (var t in tokens) settings.AddRange(Token(t, spec));
@@ -144,6 +147,7 @@ public static class ConfigSpec
         if (SyncValues.Contains(t)) return One(ManagedKeys.GfxJobsSync, t);
         if (t == "nogfxjobs") return One(ManagedKeys.GfxEnableGfxJobs, "0");
         if (t == "nobatch") return One(ManagedKeys.JobBatching, "0");
+        if (t is "batch" or "batching") return One(ManagedKeys.JobBatching, "1");
         if (t.StartsWith("batch", StringComparison.Ordinal) && Digit(5)) return One(ManagedKeys.JobBatching, Num("batch"));
         if (t.StartsWith("gfxjobs", StringComparison.Ordinal) && Digit(7)) return One(ManagedKeys.GfxEnableGfxJobs, Num("gfxjobs"));
 

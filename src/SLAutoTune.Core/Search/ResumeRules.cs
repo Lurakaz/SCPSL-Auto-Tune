@@ -10,7 +10,7 @@ public static class ResumeRules
     {
         /// <summary>Can be resumed.</summary>
         None,
-        /// <summary>Another major version: it searches differently.</summary>
+        /// <summary>Another major version, or one from before the search last changed (<see cref="SearchChanged"/>): it searches differently.</summary>
         Version,
         /// <summary>Its runs were measured in another benchmark scene: they can't be mixed with new ones.</summary>
         Scene,
@@ -22,6 +22,7 @@ public static class ResumeRules
     public static Block Check(TuneState state, string appVersion, SystemProfile? now = null)
     {
         if (Major(state.ToolVersion) != Major(appVersion)) return Block.Version;
+        if (Older(state.ToolVersion, SearchChanged) && !Older(appVersion, SearchChanged)) return Block.Version;
         if (state.SceneVersion != BenchScene.Version) return Block.Scene;
         if (now != null && EnvironmentChange(state.Profile, now) != null) return Block.Environment;
         return Block.None;
@@ -40,5 +41,16 @@ public static class ResumeRules
         return null;
     }
 
+    /// <summary>
+    /// The version whose search a tune from an earlier version cannot continue: 1.5 starts from other values (job
+    /// batching off on DirectX 11, threading mode 3 on DirectX 12), measures sync as a fine-tuning check and drops the
+    /// background-worker and spin-wait steps, so the steps a 1.4 tune recorded no longer line up with the ones 1.5 runs.
+    /// </summary>
+    public static readonly System.Version SearchChanged = new(1, 5, 0);
+
     private static string Major(string version) => version.Split('.')[0];
+
+    /// <summary>Whether <paramref name="version"/> is before <paramref name="than"/> (an unreadable one counts as before).</summary>
+    private static bool Older(string version, System.Version than)
+        => !System.Version.TryParse(version.Split('-', '+')[0], out var v) || v < than;
 }

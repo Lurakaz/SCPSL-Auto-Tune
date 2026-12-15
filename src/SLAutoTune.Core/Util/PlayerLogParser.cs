@@ -151,7 +151,7 @@ public static partial class PlayerLogParser
     {
         string device = "", mode = "", unity = "", game = "";
         string d3dFallback = "";
-        bool vulkanSeen = false, joined = false;
+        bool vulkanSeen = false, joined = false, modeFromDevice = false;
         int restarts = 0;
         var stage = JoinStage.Starting;
         foreach (var line in lines)
@@ -171,10 +171,28 @@ public static partial class PlayerLogParser
                     device = v.StartsWith("vulkan", StringComparison.OrdinalIgnoreCase) ? "Vulkan" : v;
                 }
             }
-            if (mode.Length == 0)
+            // The mode the device was created with: "GfxDevice: creating device client; kGfxThreadingModeX". Before it, DirectX
+            // 11 may say "kGfxThreadingModeSplitJobs is not supported on Direct3D 11. Reverting to ...ClientWorkerJobs": the
+            // first mode named there is the one it did NOT run (1.4 recorded that one).
+            if (!modeFromDevice)
             {
                 var m = ThreadingRx().Match(line);
-                if (m.Success) mode = m.Groups[1].Value;
+                if (m.Success)
+                {
+                    if (line.Contains("creating device client", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mode = m.Groups[1].Value;
+                        modeFromDevice = true;
+                    }
+                    else if (line.Contains("Reverting to", StringComparison.OrdinalIgnoreCase) && ThreadingRx().Matches(line) is { Count: > 1 } all)
+                    {
+                        mode = all[^1].Groups[1].Value;
+                    }
+                    else if (mode.Length == 0)
+                    {
+                        mode = m.Groups[1].Value;
+                    }
+                }
             }
             if (unity.Length == 0)
             {

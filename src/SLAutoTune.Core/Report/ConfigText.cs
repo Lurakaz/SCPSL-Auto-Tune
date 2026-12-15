@@ -181,8 +181,14 @@ public static class ConfigText
         "present-default" => "DX11 presentation model left to the game",
         "novtxdyn" => "static Vulkan vertex input",
         "nobatch" => "job batching off",
+        "batch" => "job batching on",
         "nogfxjobs" => "graphics jobs off",
         "late" => "late-update sync",
+        "nosync" => "Unity's default graphics-jobs sync",
+        "bg1" => "1 background worker",
+        "bg4" => "4 background workers",
+        "spin125000" => "spin wait 125 µs",
+        "spin2000000" => "spin wait 2 ms",
         _ when token.StartsWith('-') => token[1..] + " removed",
         _ => token,
     };
@@ -252,6 +258,7 @@ public static class ConfigText
                 _ => ("NO CLEAR DIFFERENCE", Tone.Neutral),
             };
         }
+        if (IsWorseLowsStop(c.Decision)) return ("WORSE 1% LOWS", Tone.Bad);
         return c.Decision.Verdict switch
         {
             Stats.Verdict.Win => ("FASTER", Tone.Good),
@@ -260,6 +267,13 @@ public static class ConfigText
             _ => ("NO CLEAR GAIN", Tone.Neutral),
         };
     }
+
+    /// <summary>A candidate stopped after its first round (see Tuner.Futile): its decision's reason says why.</summary>
+    public static bool IsEarlyStop(DecisionResult d)
+        => d.Verdict == Stats.Verdict.Loss && d.Reason.StartsWith("clearly ", StringComparison.Ordinal) && d.Reason.Contains("in the first round", StringComparison.Ordinal);
+
+    /// <summary>Stopped after its first round for much worse 1% lows (the average may have been fine).</summary>
+    public static bool IsWorseLowsStop(DecisionResult d) => IsEarlyStop(d) && d.Reason.StartsWith("clearly worse 1% lows", StringComparison.Ordinal);
 
     /// <summary>
     /// Why a candidate got its verdict, in plain words and without the mean differences (the console shows those in
@@ -302,6 +316,9 @@ public static class ConfigText
         int required = n <= 2 ? n : n - 1;
         // The CPU affinity and priority checks change nothing either way: the tuner says what their result means.
         string keep = IsInformational(rec.Phase) ? "" : ": keeps the current setting";
+        // Stopped after one round: the reason names the numbers too, the console shows them; just what it was.
+        if (IsEarlyStop(d))
+            return IsWorseLowsStop(d) ? "much worse 1% lows in the first round, so no more rounds" : "clearly slower in the first round, so no more rounds";
         return d.Verdict switch
         {
             Stats.Verdict.Win when lowsRule => $"smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(smoother)}",

@@ -36,8 +36,14 @@ public static class ReportBuilder
         "says how much).",
         "± after a difference: its 95% margin, from this session's run-to-run noise and the number of rounds. A " +
         "difference smaller than its margin can be chance.",
+        "Stopped after one round: a setting whose first round was so much slower (at least 3%, and three times what one " +
+        "round varies by on this PC) or so much less smooth (1% lows at least 10% worse) that the rounds left could not " +
+        "make it win. Replayed on 15 earlier tunes, that never stopped a setting that went on to win.",
         "Quick check (fine-tuning): one round first; only promising settings (+0.5% avg or +3% 1% lows) get the full test.",
         "Final check: the tuned config against Northwood's stock config and the rule-based config, on fresh runs.",
+        "Not counted: a run that something outside the game slowed down, or in which the game window lost focus, is " +
+        "measured again and never held against the setting. A run that failed is tried again; only a setting the game " +
+        "fails with twice while it runs fine without it is dropped.",
     };
 
     /// <summary>The how-to-read lines that apply to this kind of session (tune, apitest, bench, affinity).</summary>
@@ -96,6 +102,7 @@ public static class ReportBuilder
         sb.AppendLine(new string('=', Math.Max(title.Length, 78)));
         sb.AppendLine($"Session  {s.SessionId}" + (kind == "tune" ? $"  ({ModeLine(s)})" : $"  ({s.Rounds} rounds)"));
         if (s.CreatedUtc != default) sb.AppendLine($"Started  {s.CreatedUtc.ToString("yyyy-MM-dd HH:mm", Ci)} UTC");
+        if (TuneSummary.Duration(s) is string took) sb.AppendLine($"Took     {took}");
         sb.AppendLine($"System   {s.Profile.OneLine()}");
         if (s.Profile.Game != null)
         {
@@ -106,6 +113,7 @@ public static class ReportBuilder
         if (TuneSummary.Noise(s) is { } noise) sb.AppendLine($"Noise    {Capital(noise.Value)}: {noise.Meaning}");
         if (TuneSummary.Clock(s) is { } clockInfo) AppendWrapped(sb, "Clock    ", "         ", Capital(clockInfo.Text), 110);
         if (TuneSummary.Server(s) is { } server) sb.AppendLine($"Server   {Capital(server.Text)}");
+        if (TuneSummary.PriorityLeft(s) is string left) AppendWrapped(sb, "Priority ", "         ", Capital(left), 110);
         var crashes = TuneSummary.Crashes(s);
         for (int i = 0; i < crashes.Count; i++) sb.AppendLine((i == 0 ? "Crashes  " : "         ") + crashes[i]);
         if (TuneSummary.Bottleneck(s) is { } limit) sb.AppendLine($"Limit    {Capital(limit.Text)}");
@@ -141,7 +149,7 @@ public static class ReportBuilder
         if (s.Applied && s.AppliedChanges.Count > 0)
         {
             Section(sb, "CHANGES APPLIED TO YOUR GAME");
-            foreach (var c in s.AppliedChanges) sb.AppendLine($"  {c}");
+            foreach (var c in s.AppliedChanges) sb.AppendLine($"  {TuneSummary.ChangeLine(c)}");
             sb.AppendLine();
         }
 
@@ -185,6 +193,8 @@ public static class ReportBuilder
         string api = s.ApiChoice switch
         {
             ApiChoice.Auto when s.Mode == TuneMode.Full => "Vulkan, DX12 and DX11 compared",
+            // A quick tune that measured the game's API against DirectX 11 first (1.5 and later).
+            ApiChoice.Auto when s.Comparisons.Any(c => c.Phase == "api") => $"{s.Prior.Api.DisplayName()} and DirectX 11 compared",
             ApiChoice.Auto => s.Prior.Api.DisplayName() + " (picked at the start)",
             _ => s.Prior.Api.DisplayName() + " (chosen)",
         };
@@ -358,7 +368,7 @@ public static class ReportBuilder
             sb.AppendLine(string.Create(Ci,
                 $"  {r.Index,-4} {ConfigText.PhaseName(r.Phase),-25} {r.Role,-11} {r.Config.ShortName,-25} {(st == null ? "-" : st.AvgFps.ToString("0.0", Ci)),7} {(st == null ? "-" : st.Low1Fps.ToString("0.0", Ci)),7} {(st == null ? "-" : st.Low01Fps.ToString("0.0", Ci)),9} {(st == null ? "-" : st.Over50Ms.ToString(Ci)),6} {r.FocusPct,5:0}% {(r.MainThreadCpuPct is double m ? m.ToString("0", Ci) + "%" : "-"),9} {(r.GpuBusyPct is double g ? g.ToString("0", Ci) + "%" : "-"),5} {(r.BackgroundCores is double b ? b.ToString("0.0", Ci) : "-"),10} {(r.ServerCores is double sv ? sv.ToString("0.0", Ci) : "-"),7}{ghz}  {status}"));
         }
-        sb.AppendLine("  other CPU: cores other programs used during the measurement (Windows' own work for the game included).");
+        sb.AppendLine("  other CPU: cores other programs used during the measurement (Windows' own programs, such as its desktop compositor, included).");
         sb.AppendLine("  server: cores the local benchmark server used (in a real match it runs on another machine).");
         if (clock) sb.AppendLine("  GHz: the CPU's average clock during the measurement, all cores (what Task Manager shows as Speed).");
         sb.AppendLine();
@@ -366,14 +376,14 @@ public static class ReportBuilder
 
     /// <summary>
     /// "ok", "warm-up (not counted)", "check launch: the game started (not counted)", "not counted: something slowed it
-    /// down..." or "FAILED: ..." (also for a warm-up or check launch that failed).
+    /// down..." (or the game window lost focus) or "FAILED: ..." (also for a warm-up or check launch that failed).
     /// </summary>
     private static string RunStatus(RunRecord r) => r.Role switch
     {
         "throwaway" => r.FailReason == null ? "warm-up (not counted)" : "warm-up FAILED: " + r.FailReason,
         "control" => r.FailReason == null ? "check launch: the game started (not counted)" : "check launch FAILED: " + r.FailReason,
         _ => r.Valid ? "ok"
-            : r.Disturbed ? "not counted: " + r.FailReason
+            : r.Disturbed || r.FocusLost ? "not counted: " + r.FailReason
             : "FAILED: " + r.FailReason,
     };
 
@@ -465,6 +475,7 @@ public static class ReportBuilder
           .Append(E(s.SessionId)).Append("</code>");
         if (s.ToolVersion.Length > 0) sb.Append(" &middot; version ").Append(E(s.ToolVersion));
         if (s.CreatedUtc != default) sb.Append(" &middot; ").Append(E(s.CreatedUtc.ToString("yyyy-MM-dd HH:mm", Ci))).Append(" UTC");
+        if (TuneSummary.Duration(s) is string tookHtml) sb.Append(" &middot; took ").Append(E(tookHtml));
         sb.Append("</div><div class=\"meta\">").Append(E(s.Profile.OneLine())).Append("</div>");
         if (TuneSummary.Noise(s) is { } noise)
             sb.Append("<div class=\"meta\">").Append(E(Capital(noise.Value))).Append(": <span class=\"")
@@ -473,6 +484,8 @@ public static class ReportBuilder
             sb.Append("<div class=\"meta\">").Append(E(Capital(clockInfo.Text))).Append("</div>");
         if (TuneSummary.Server(s) is { } server)
             sb.Append("<div class=\"meta\">").Append(E(Capital(server.Text))).Append("</div>");
+        if (TuneSummary.PriorityLeft(s) is string leftHtml)
+            sb.Append("<div class=\"meta\">").Append(E(Capital(leftHtml))).Append("</div>");
         foreach (var crash in TuneSummary.Crashes(s))
             sb.Append("<div class=\"meta\">Crashes: ").Append(E(crash)).Append("</div>");
         if (TuneSummary.Bottleneck(s) is { } limit)
@@ -520,7 +533,7 @@ public static class ReportBuilder
         if (s.Applied && s.AppliedChanges.Count > 0)
         {
             sb.Append("<h2>Changes applied to your game</h2><div class=\"card\"><ul>");
-            foreach (var c in s.AppliedChanges) sb.Append("<li><code>").Append(E(c)).Append("</code></li>");
+            foreach (var c in s.AppliedChanges) sb.Append("<li><code>").Append(E(TuneSummary.ChangeLine(c))).Append("</code></li>");
             sb.Append("</ul></div>");
         }
 
@@ -562,7 +575,7 @@ public static class ReportBuilder
                   .Append(r.ServerCores is double sv ? sv.ToString("0.0", Ci) : "-").Append("</td><td>")
                   .Append(clock ? (r.CpuMhz is double mhz ? (mhz / 1000).ToString("0.00", Ci) : "-") + "</td><td>" : "")
                   .Append(r.Valid ? "ok"
-                      : "<span class=\"" + (r.Disturbed || r.FailReason == null ? "dim" : "down") + "\">" + E(RunStatus(r)) + "</span>").Append("</td></tr>");
+                      : "<span class=\"" + (r.Disturbed || r.FocusLost || r.FailReason == null ? "dim" : "down") + "\">" + E(RunStatus(r)) + "</span>").Append("</td></tr>");
             }
             sb.Append("</table></div></details>");
         }

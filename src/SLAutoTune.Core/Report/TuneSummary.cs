@@ -232,6 +232,67 @@ public static class TuneSummary
         return (text, server, competes);
     }
 
+    /// <summary>
+    /// How long the session took and how many launches it needed: "1 h 52 min: 48 launches, 45 counted, 1 measured
+    /// again". Pauses (a stop and a resume, a PC left asleep) of more than 10 minutes between two runs are left out.
+    /// Null when the runs did not record their times.
+    /// </summary>
+    public static string? Duration(TuneState s)
+    {
+        var runs = s.Runs.Where(r => r.StartUtc != default && r.EndUtc > r.StartUtc).OrderBy(r => r.StartUtc).ToList();
+        if (runs.Count == 0) return null;
+        var pause = TimeSpan.FromMinutes(10);
+        // Before the first run: finding the game, the shader warm-up (up to about 8 minutes).
+        var before = s.CreatedUtc != default ? runs[0].StartUtc - s.CreatedUtc : TimeSpan.Zero;
+        var active = before > TimeSpan.Zero && before < TimeSpan.FromMinutes(20) ? before : TimeSpan.Zero;
+        for (int i = 0; i < runs.Count; i++)
+        {
+            active += runs[i].EndUtc - runs[i].StartUtc;
+            if (i + 1 < runs.Count && runs[i + 1].StartUtc - runs[i].EndUtc is var gap && gap > TimeSpan.Zero)
+                active += gap < pause ? gap : TimeSpan.Zero;
+        }
+        string time = active.TotalHours >= 1 ? $"{(int)active.TotalHours} h {active.Minutes} min" : $"{Math.Max(1, (int)Math.Round(active.TotalMinutes))} min";
+        int counted = s.Runs.Count(r => r.Counted);
+        int again = s.Runs.Count(r => !r.Counted && r.Role is "baseline" or "candidate");
+        int warmups = s.Runs.Count(r => r.Role == "throwaway");
+        // Launches without these settings after a setting failed to start, to tell the PC from the setting.
+        int control = s.Runs.Count - counted - again - warmups;
+        var parts = new List<string> { $"{counted} counted" };
+        if (warmups > 0) parts.Add($"{warmups} warm-up{(warmups == 1 ? "" : "s")}");
+        if (control > 0) parts.Add($"{control} start check{(control == 1 ? "" : "s")}");
+        if (again > 0) parts.Add($"{again} not counted (failed or disturbed)");
+        return $"{time}: {s.Runs.Count} launches, " + string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// A change line of <see cref="TuneState.AppliedChanges"/> as reports show it. Sessions from 1.4 and earlier said
+    /// "measured" about the game settings' gains, which were measured on the reference PC and never in the tune, and
+    /// listed a graphics API that did not change as "1 -> 1": shown the way 1.5 writes them.
+    /// </summary>
+    public static string ChangeLine(string line)
+    {
+        line = line.Replace("(measured +10% FPS, +7% lows)", $"({GameSettingsKeys.AnimationQualityGain}; not measured in the tune)", StringComparison.Ordinal)
+                   .Replace("(measured +4.6% FPS; hotkeys keep working)", $"({GameSettingsKeys.HotkeyIconsGain}, not measured in the tune; hotkeys keep working)",
+                       StringComparison.Ordinal);
+        var same = System.Text.RegularExpressions.Regex.Match(line, @"^registry\.txt graphics API: (\d+) -> (\d+) \((.+)\)$");
+        if (same.Success && same.Groups[1].Value == same.Groups[2].Value)
+            return $"registry.txt graphics API: {same.Groups[2].Value} ({same.Groups[3].Value}, as before)";
+        return line;
+    }
+
+    /// <summary>
+    /// Another program kept setting the game's priority, so the session's runs left it to that program (see
+    /// RunRecord.PriorityLeft): what it set, who may have, and what that means for the result. Null when not.
+    /// </summary>
+    public static string? PriorityLeft(TuneState s)
+    {
+        var first = s.Runs.FirstOrDefault(r => r.PriorityLeft != null);
+        if (first == null) return null;
+        string by = first.PriorityBy is { Length: > 0 } b ? $" ({b})" : "";
+        return $"another program kept setting the game's priority ({first.PriorityLeft}){by}, so from run {first.Index} on the runs left it as " +
+               "that program sets it: they measured the game the way it runs when you play with that program on, and the high priority check was left out";
+    }
+
     private static double Median(IEnumerable<double> values)
     {
         var v = values.OrderBy(x => x).ToList();
@@ -658,15 +719,20 @@ public static class TuneSummary
             if (c.ScreenAvgPct is double sa) nums.Add($"quick check {Pct(sa)} avg, {Pct(c.ScreenLow1Pct ?? 0)} 1% lows");
             if (c.ConfirmAvgPct is double ca) nums.Add($"full comparison {Pct(ca)} avg, {Pct(c.ConfirmLow1Pct ?? 0)} 1% lows");
         }
+        // "off (kept: on was no faster)" where the session recorded the starting value (1.5 and later), else
+        // "unchanged (no gain)" as before.
+        string others = r.Candidates.Count == 1 ? ShortValue(r.Candidates[0].Token) : "the other values";
+        string verb = r.Candidates.Count == 1 ? "was" : "were";
+        string Kept(string what, string old) => r.Kept is string k ? $"{k} (kept: {what})" : $"unchanged ({old})";
         var (result, tone) = r.Outcome switch
         {
-            ExtraOutcome.Adopted => ($"{ShortValue(r.AdoptedToken ?? "")} (new)", Tone.Good),
-            ExtraOutcome.Reverted => ("unchanged (dropped by the combined check)", Tone.Neutral),
-            ExtraOutcome.NoGain => ("unchanged (no gain)", Tone.Neutral),
-            ExtraOutcome.Slower => ("unchanged (slower)", Tone.Neutral),
-            ExtraOutcome.NotConfirmed => ("unchanged (not confirmed)", Tone.Neutral),
-            ExtraOutcome.Loss => ("unchanged (slower)", Tone.Neutral),
-            ExtraOutcome.Failed => ("unchanged (the game failed with it)", Tone.Bad),
+            ExtraOutcome.Adopted => ($"{ShortValue(r.AdoptedToken ?? "")} (new{(r.Kept is string was ? ", was " + was : "")})", Tone.Good),
+            ExtraOutcome.Reverted => (Kept($"{others} dropped in the combined check", "the other value was dropped by the combined check"), Tone.Neutral),
+            ExtraOutcome.NoGain => (Kept($"{others} {verb} no faster", "no gain"), Tone.Neutral),
+            ExtraOutcome.Slower => (Kept($"{others} {verb} slower", "the other value was slower"), Tone.Neutral),
+            ExtraOutcome.NotConfirmed => (Kept($"{others} not confirmed", "not confirmed"), Tone.Neutral),
+            ExtraOutcome.Loss => (Kept($"{others} {verb} slower", "the other value was slower"), Tone.Neutral),
+            ExtraOutcome.Failed => (Kept($"the game failed with {others}", "the game failed with the other value"), Tone.Bad),
             ExtraOutcome.Skipped => ("not tested", Tone.Info),
             ExtraOutcome.NotMeasured => ("unchanged (not measured: the game kept failing to start)", Tone.Neutral),
             _ => ("not run", Tone.Info),
@@ -687,6 +753,13 @@ public static class TuneSummary
     public static string ShortValue(string token) => token switch
     {
         "nobatch" => "off",
+        "batch" => "on",
+        "late" => "late-update",
+        "nosync" => "Unity's default",
+        "bg1" => "1",
+        "bg4" => "4",
+        "spin125000" => "125 µs",
+        "spin2000000" => "2 ms",
         "flip" => "flip forced",
         "bitblt" => "BitBlt forced",
         "present-default" => "left to the game",
@@ -718,6 +791,7 @@ public static class TuneSummary
             Tone tone;
             if (failed) { verdict = "failed"; tone = Tone.Bad; }
             else if (isPick) { verdict = clearlyFastest ? "fastest" : "kept: nothing was clearly faster"; tone = clearlyFastest ? Tone.Good : Tone.Neutral; }
+            else if (!e.Base && ConfigText.IsWorseLowsStop(e.C!.Decision)) { verdict = "much worse 1% lows"; tone = Tone.Bad; }
             else if (e.Base || e.C!.Decision.Verdict == Verdict.Loss) { verdict = "slower"; tone = Tone.Bad; }
             else if (e.C.Decision.Verdict == Verdict.Win) { verdict = $"also faster than {rec.Baseline.Api.DisplayName()}"; tone = Tone.Neutral; }
             else { verdict = "no clear difference"; tone = Tone.Neutral; }

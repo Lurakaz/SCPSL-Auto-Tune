@@ -13,8 +13,10 @@ The game has a hidden settings file called `boot.config` that controls how it us
 settings are different for every PC, so this tool tests them for you: it starts a short, identical benchmark
 match over and over with different settings, measures your FPS each time, and keeps whatever is actually faster.
 
-On the PC it was developed on, this gave **+5% FPS**, and switching to Vulkan gave another **+14–16%**.
-Your result will differ, which is the whole point: everything is measured on your own PC.
+On the PC it was developed on, this gave **+5% FPS**, and switching to Vulkan gave another **+14–16%**. In 10 of the 14
+finished tunes users sent in, the tuned settings beat the game's defaults by **2–10% FPS**; in the other four nothing
+beat the defaults, and then the tool keeps them. Your result will differ, which is the whole point: everything is
+measured on your own PC.
 
 ## How to use it
 
@@ -22,9 +24,9 @@ Your result will differ, which is the whole point: everything is measured on you
    and unzip it anywhere.
 2. **Prepare the game:** close SCP:SL, keep Steam open, and turn **VSync and the FPS limiter off** in the game's settings.
 3. **Run** `slauto-tune.exe` and accept the admin prompt.
-4. Pick **1 — Quick tune** (about 45–90 minutes).
-5. **Don't touch your PC while it runs.** The game opens and closes by itself many times. If you click away,
-   that run is just repeated.
+4. Pick **1 — Quick tune** (about an hour: 40–95 minutes).
+5. **Don't touch your PC while it runs.** The game opens and closes by itself many times. If you use the PC anyway,
+   that run is measured again once you leave it alone; it never counts against a setting.
 
 When it's done, the fastest settings are applied automatically, and it offers **Game priority** (high priority, and
 the CPU cores that measured faster, each time the game starts) and **Keep boot.config** (your tuned settings set again
@@ -37,10 +39,10 @@ after every game update). Start the game and play.
 
 | Option | What it does | Time |
 |---|---|---|
-| **1** Quick tune | Tunes the graphics API you pick (and checks CPU affinity on CPUs with two kinds of cores). **Start here.** | ~45–90 min |
-| **2** Full tune | Tests Vulkan vs DirectX 12 vs DirectX 11, tunes the winner more thoroughly, then checks CPU affinity and high priority | ~2.25–3.5 h |
+| **1** Quick tune | Tunes the graphics API you pick, or whichever of yours and DirectX 11 is faster (and checks CPU affinity on CPUs with two kinds of cores). **Start here.** | ~40–95 min |
+| **2** Full tune | Tests Vulkan vs DirectX 12 vs DirectX 11, tunes the winner more thoroughly, then checks CPU affinity and high priority | ~1.5–2.5 h |
 | **R** Resume | Continues a tune that was stopped (only shown when there is one) | |
-| **3** Graphics API test | Just finds which graphics API is fastest on your PC | ~25–40 min |
+| **3** Graphics API test | Just finds which graphics API is fastest on your PC | ~15–40 min |
 | **4** CPU affinity & priority test | Tests whether the game runs faster on some of your CPU cores: off the first core, on the P-cores or the V-Cache CCD, on one thread per core, or on only 3 or 4 cores; then at high priority | ~1–1.5 h |
 | **5** Shader warm-up | Removes stutter after a GPU driver or game update | ~8 min |
 | **6** Match recording | Measures your FPS in a real match on any server | |
@@ -78,12 +80,12 @@ Press **0** on any screen to go back. **Ctrl+C** stops a running task safely; yo
 | Problem | Fix |
 |---|---|
 | "frame rate is pinned" | Turn off VSync and any FPS limit, in the game, in the NVIDIA/AMD control panel and in RivaTuner. |
-| Runs keep failing because of focus | Don't click other windows. Turn off notifications and overlays during the tune. |
+| Runs "not counted" because the game lost focus | Leave the PC alone and turn off notifications and pop-ups during the tune. The tool waits until nobody has touched the keyboard or mouse for 10 seconds before it measures again, never holds it against the setting, and stops the tune (continue with **R**) if it keeps happening. |
 | The game crashes during runs | Close programs that hook into games (OBS game capture, Discord overlay, RivaTuner, Overwolf, Medal, ReShade). Right before each session the tool names the ones running and offers to close them, and the report says where each crash happened (option **13** lists older crashes too). |
 | Runs fail before the benchmark starts ("did not join", "closed while loading the map") | Usually Steam, SCP:SL's login servers or the PC, not the setting. The tool waits and tries again without holding it against the setting, and only drops a setting if the game starts fine without it. The report says where the game stopped and its exit code. |
 | "no frames captured" on Vulkan (NVIDIA) | NVIDIA Control Panel → Manage 3D settings → *Vulkan/OpenGL present method* → *Prefer layered on DXGI swapchain*. |
 | Vulkan stutters at first | Run option **5** (shader warm-up). |
-| Another program sets the game's priority or cores (Process Lasso, a launch option) | Game priority shows it and asks before it overrides it. Its status (option **7**) shows whether its settings held at the last game start. |
+| Another program sets the game's priority or cores (Process Lasso, a launch option) | During a tune, a program that keeps setting the priority is left to it, so every run measures the game the way you play it; the report says so and skips the high priority check. Game priority shows it and asks before it overrides it; its status (option **7**) shows whether its settings held at the last game start. |
 | DirectX 12 won | It can win benchmarks but feel worse in real matches. Play a few rounds before keeping it. |
 | The game won't start after adding the CPU affinity launch option | Clear it: Steam → SCP:SL → Properties → General → *Launch Options*. Clear it too before you change the CPU or turn SMT/Hyper-Threading on or off. Game priority (option **7**) does the same without a launch option. |
 | "Waiting for the PC to settle" or runs "not counted" | Another program is using the CPU. Close browsers, launchers and downloads during the tune. |
@@ -96,7 +98,7 @@ Everything in the menu also works from an admin terminal:
 
 ```
 slauto-tune tune --quick        quick tune (add --api vulkan, dx11 or dx12 to skip the question)
-slauto-tune tune --full         full tune
+slauto-tune tune --full         full tune (add --extras all to measure background workers and spin wait too)
 slauto-tune tune --resume       continue a stopped tune
 slauto-tune apitest             graphics API test
 slauto-tune affinity            CPU affinity and priority test (or name the CPUs: slauto-tune affinity 2-15 4-15)
@@ -116,15 +118,18 @@ clearly in every round. If your PC's results vary a lot, it automatically demand
 believes a win; if they vary very little, smaller differences count. So random noise doesn't get picked as "faster".
 A job worker count (or graphics API, threading mode or fine-tuning check) that is faster in every round but just short
 of the bar gets two more rounds instead of being dropped, so a real 1-2% gain doesn't depend on where the search started.
+One that is clearly slower after its first round (at least 3% and three times what your runs vary, or 1% lows at least
+10% worse) gets no more rounds: replayed on the tunes users sent in, that never stopped a setting that went on to win.
 
 Because the scene is identical every time, the frame rate rises and falls the same way second by second in every
 run. A run where it suddenly drops (another program, a virus scan or Windows' crash reporting took the CPU) is not
 counted and is measured again, and before each run the tool waits until other programs leave the CPU alone.
 
-It tunes job worker threads, the threading mode, graphics job sync, job batching and (on DirectX 11) the flip model;
-the full tune also background workers and spin-wait time (in every tune so far no other value of those two was
-faster, so the quick tune leaves them out). At the end it checks the result against the game's default settings, and
-only applies it if it's actually better.
+It tunes job worker threads and the threading mode, then checks job batching, graphics-jobs sync and (on DirectX 11)
+the flip model with one quick round each, and a full comparison only when one looks faster. Background workers and the
+spin wait are left out: in the 13 tunes users sent in that measured them (8 PCs), no other value was faster
+(`--extras all` measures them). At the end it checks the result against the game's default settings, and only applies
+it if it's actually better.
 
 Then, just for information, on CPUs with two kinds of cores it checks whether the game runs faster kept on its best
 cores, off the first core (which Windows uses most for its own work and for device interrupts): the rest of the
@@ -135,7 +140,8 @@ priority High and Windows' priority boost on, so Windows runs the game before ot
 and its graphics work goes first on a busy GPU (the benchmark's local server gets the same priority in those runs,
 since a real match's server isn't on your PC). Every run keeps the priority it measures: if another program changes
 the game's priority (Process Lasso, Windows' Image File Execution Options), the run sets it back within a second and
-the report names it.
+the report names it. A program that keeps setting it again is left to it for the rest of the tune instead (otherwise
+every run would measure a mix of both), and the high priority check is skipped.
 
 The **CPU affinity & priority test** (option 4) measures several sets of cores with more rounds: off the first core,
 the P-cores or V-Cache CCD, one thread per core, and only 4 or only 3 cores with fewer job workers to match. Those job
@@ -159,7 +165,8 @@ to E-cores. Option 8 shows which kinds of cores your CPU has, and option 4 tests
 
 Each run also records the CPU's clock while its cores work. If your runs vary a lot and the clock moves with the frame
 rate, the report says so: the CPU boosts less when it's hot or at its power limit, and better cooling makes the results
-steadier.
+steadier. The game's CPU use is counted in CPU cycles, which also catch the short bursts Windows' own CPU times miss (on
+one laptop those showed a 25th of the real figure).
 
 ## Building from source
 
