@@ -189,9 +189,9 @@ internal static class Entry
     /// <summary>The interactive menu: (key, command, extra args, title, note, group).</summary>
     private static readonly (string Key, string Cmd, string[] Extra, string Title, string Note, string Group)[] MenuItems =
     {
-        ("1", "tune", new[] { "--quick" }, "Quick tune", "~45-90 min  tunes the API you choose", "TUNE"),
-        ("2", "tune", new[] { "--full" }, "Full tune", "~2.25-3.5 h  Vulkan vs DX12 vs DX11, wider search, high priority", "TUNE"),
-        ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~25-40 min  which API is fastest on your PC", "TEST"),
+        ("1", "tune", new[] { "--quick" }, "Quick tune", "~40-95 min  tunes the API you choose", "TUNE"),
+        ("2", "tune", new[] { "--full" }, "Full tune", "~1.5-2.5 h  Vulkan vs DX12 vs DX11, wider search, high priority", "TUNE"),
+        ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~15-40 min  which API is fastest on your PC", "TEST"),
         ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h  sets of CPUs (down to 3 cores), then high priority", "TEST"),
         ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min  after GPU driver or game updates", "TEST"),
         ("6", "record", Array.Empty<string>(), "Match recording", "FPS of a real match on a server you join", "TEST"),
@@ -493,10 +493,11 @@ Commands
   detect                       Print the system profile and the rule-based starting config.
   tune [--quick|--full]        Measure on the in-game benchmark, then apply the winner.
                                Quick: asks which graphics API to tune (or --api; auto = the fastest in your
-                               last API test, else the API the game uses). Full: measures Vulkan, DX12 and
-                               DX11 first and steps finer. Both tune job workers, threading mode (Vulkan,
-                               DX12), graphics-jobs sync (DX11; full: every API), job batching and the DX11
-                               flip model; the full tune also background workers and the worker spin wait.
+                               last API test, else the API the game uses, measured against DX11 first when it
+                               is DX12 or Vulkan). Full: measures Vulkan, DX12 and DX11 first and steps finer.
+                               Both tune job workers and threading mode (Vulkan, DX12), then check job
+                               batching, the DX11 flip model and graphics-jobs sync, a quick round each
+                               (--extras all: also background workers and the spin wait; --extras none).
                                Then, for information only, the result on every CPU vs the game kept on its
                                best cores (the P-cores, the V-Cache CCD, AMD's full-size cores; CPUs with two
                                kinds of cores, other CPUs with --affinity-check, never with --no-affinity-
@@ -504,7 +505,7 @@ Commands
                                end it offers Game priority and Keep boot.config (--game-priority and
                                --keep-boot-config answer yes, --no-game-priority skips both).
                                A stopped tune continues with --resume (menu R); --fresh starts over.
-       [--api auto|vulkan|dx11|dx12] [--resume|--fresh] [--no-apply]
+       [--api auto|vulkan|dx11|dx12] [--extras none|default|all] [--resume|--fresh] [--no-apply]
        [--game-settings|--no-game-settings] [--strict-spec-rule] [--skip-shader-warmup]
        [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check]
        [--priority-check|--no-priority-check] [--game-priority] [--keep-boot-config|--no-keep-boot-config]

@@ -712,6 +712,13 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
                 spans.Add(S(dm + dr, Neutral));
                 spans.Add(S(string.Create(Ci, $"  {o.Stats.AvgFps,6:0.0} FPS  not counted"), Neutral));
             }
+            else if (!o.Ok && (o.FocusLost || o.Disturbed))
+            {
+                // Not the setting's doing (someone used the PC, another program): measured again, never held against it.
+                var (dm, dr) = RunParts(G.Hollow, p);
+                spans.Add(S(dm + dr, Neutral));
+                spans.Add(S("  not counted: " + (o.FocusLost ? "the game window lost focus" + (o.FocusLostTo is string to ? " to " + to : "") : o.FailReason), Neutral));
+            }
             else if (!o.Ok)
             {
                 var (fm, fr) = RunParts(G.Fail, p);

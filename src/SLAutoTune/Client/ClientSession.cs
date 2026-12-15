@@ -17,6 +17,20 @@ public sealed class ClientSession : IAsyncDisposable
     private ulong _affinity;
     /// <summary>The run sets high priority (<see cref="GamePriority"/>); else Windows' defaults.</summary>
     private bool _high;
+    /// <summary>A run at normal priority leaves the game's priority to another program (see <see cref="LeavePriority"/>).</summary>
+    private bool _leave;
+
+    /// <summary>
+    /// This run at normal priority leaves the game's priority as another program sets it instead of setting Windows'
+    /// defaults back: for a session in which a program keeps setting it every few seconds (the runs would otherwise
+    /// measure a mix of both, as one tune did, its every run set back about 20 times). <see cref="ApplyPriority"/> then
+    /// only reads it. Ignored for runs at high priority.
+    /// </summary>
+    public bool LeavePriority
+    {
+        get => _leave;
+        set => _leave = value && !_high;
+    }
 
     /// <summary>Clients started by (or after) this launch: never touches a game the user started earlier.</summary>
     private List<GameProcesses.Found> OurClients() =>
@@ -117,7 +131,7 @@ public sealed class ClientSession : IAsyncDisposable
             }
             var now = ProcessPriority.Read(h);
             found = GamePriority.Differences(now, high: false);
-            if (found.Count > 0)
+            if (found.Count > 0 && !_leave)
             {
                 ProcessPriority.SetCpuIoBoost(h, high: false);
                 if (now.Gpu is int g && g != GamePriority.GpuNormal) ProcessPriority.SetGpu(h, high: false);
@@ -191,8 +205,9 @@ public sealed class ClientSession : IAsyncDisposable
     /// before the game has loaded anything, as Windows' start /affinity does (the Steam launch option).
     /// </param>
     /// <param name="highPriority">Run the game at high priority (<see cref="GamePriority"/>), set at the same moment.</param>
+    /// <param name="leavePriority">At normal priority, leave the priority as another program sets it (<see cref="LeavePriority"/>).</param>
     public static ClientSession Start(GameInstall game, string playerLog, int port, GraphicsApi api, string? gcLog, ulong affinity = 0,
-        bool highPriority = false)
+        bool highPriority = false, bool leavePriority = false)
     {
         var s = new ClientSession(game);
         var psi = new ProcessStartInfo(game.ExePath)
@@ -218,6 +233,7 @@ public sealed class ClientSession : IAsyncDisposable
         s._pid = s._process.Id;
         s._affinity = affinity;
         s._high = highPriority;
+        s.LeavePriority = leavePriority;
         if (affinity != 0) s.AffinityError = SetAffinity(s._process, affinity);
         s.FoundAtStart = s.ApplyPriority();
         RestoreGuard.TrackClient(s._pid);

@@ -5,29 +5,23 @@ using SLAutoTune.Core.Search;
 
 namespace SLAutoTune.Tests;
 
-/// <summary>background-job-worker-count and job-system-wait-spin-time-ns: the value ladders and the search over them.</summary>
+/// <summary>
+/// The settings that rarely matter (1.5): graphics-jobs sync as a quick fine-tuning round, background workers and the
+/// spin wait only with --extras all, and job batching off as the DirectX 11 start.
+/// </summary>
 public static class LadderTests
 {
-    private static string J(IEnumerable<long> v) => string.Join(",", v.Select(x => x.ToString(CultureInfo.InvariantCulture)));
-
-    private static SystemProfile WithThreads(int cores, int threadsPerCore)
-    {
-        var p = ProfileTests.Ryzen7600X();
-        p.Cpu = ProfileTests.Cpu($"Test CPU {cores}C", CpuVendor.Amd, Enumerable.Repeat((threadsPerCore, (byte)0), cores).ToArray(), new[] { (0, cores, 32) });
-        return p;
-    }
-
-    /// <summary>Reference truth plus planted effects of the two settings (multipliers on avg, 1% and 0.1% lows).</summary>
-    private static Func<TuneConfig, (double, double, double)> Planted(Dictionary<int, double> bg, Dictionary<long, double> spin)
+    /// <summary>Reference truth plus planted effects (multipliers on avg, 1% and 0.1% lows) of a config's values.</summary>
+    private static Func<TuneConfig, (double, double, double)> Planted(Func<TuneConfig, double> effect)
         => c =>
         {
             var (a, l, l01) = SimulationTests.ReferenceTruth(c);
             if (c.IsStock) return (a, l, l01);
-            double m = bg.GetValueOrDefault(c.BackgroundWorkers, 1.0) * spin.GetValueOrDefault(c.SpinTimeNs, 1.0);
+            double m = effect(c);
             return (a * m, l * m, l01 * m);
         };
 
-    private static TuneOptions Opts(TuneMode mode, ApiChoice api) => new()
+    private static TuneOptions Opts(TuneMode mode, ApiChoice api, ExtrasSelection? extras = null) => new()
     {
         Mode = mode,
         Api = api,
@@ -35,101 +29,126 @@ public static class LadderTests
         ShaderCacheWarm = true,
         AssumeYes = true,
         RetryCooldownSeconds = 0,
+        AffinityCheck = AffinityCheck.Off,
+        PriorityCheck = false,
+        Extras = extras ?? ExtrasSelection.Default,
     };
 
-    private static TuneResult Run(TuneOptions o, SimExecutor e, SystemProfile? p = null)
-        => new Tuner(o, new TuneState { SessionId = "sim", Profile = p ?? ProfileTests.Ryzen7600X() }, e, new SilentUi(), new NullStore())
-            .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+    private static (TuneResult Result, TuneState State) Run(TuneOptions o, SimExecutor e, SystemProfile? p = null)
+    {
+        var s = new TuneState { SessionId = "sim", Profile = p ?? ProfileTests.Ryzen7600X() };
+        var r = new Tuner(o, s, e, new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+        return (r, s);
+    }
 
     public static void All()
     {
-        T.Section("background workers and worker spin wait");
+        T.Section("settings that rarely matter: sync, background workers, spin wait, job batching");
 
-        T.Run("ladders: coarse steps in the quick tune, fine steps in the full tune, quick values are full values", () =>
+        T.Run("a default tune has no sync, background-worker or spin-wait comparison of its own; sync is a quick fine-tuning round", () =>
         {
-            var p6 = ProfileTests.Ryzen7600X();                 // 12 threads: at most 6 background workers
-            T.Eq("1,2,4", J(Tuner.BackgroundLadder(TuneMode.Quick, p6)), "quick, 12 threads");
-            T.Eq("1,2,3,4,5,6", J(Tuner.BackgroundLadder(TuneMode.Full, p6)), "full, 12 threads");
-            var p8 = WithThreads(8, 2);                         // 16 threads: at most 8
-            T.Eq("1,2,4,8", J(Tuner.BackgroundLadder(TuneMode.Quick, p8)), "quick, 16 threads");
-            T.Eq("1,2,3,4,5,6,7,8", J(Tuner.BackgroundLadder(TuneMode.Full, p8)), "full, 16 threads");
-            var p16 = WithThreads(16, 2);                       // 32 threads: still at most 8
-            T.Eq("1,2,3,4,5,6,7,8", J(Tuner.BackgroundLadder(TuneMode.Full, p16)), "full, 32 threads");
-            var p4 = WithThreads(4, 1);                         // 4 threads: 1 or 2
-            T.Eq("1,2", J(Tuner.BackgroundLadder(TuneMode.Quick, p4)), "quick, 4 threads");
-            T.Eq("1,2", J(Tuner.BackgroundLadder(TuneMode.Full, p4)), "full, 4 threads");
-            T.Eq("0,125000,500000,2000000", J(Tuner.SpinLadder(TuneMode.Quick)), "quick spin: x4 steps");
-            T.Eq("0,62500,125000,250000,500000,1000000,2000000,4000000", J(Tuner.SpinLadder(TuneMode.Full)), "full spin: x2 steps");
-            foreach (var p in new[] { p4, p6, p8, p16 })
-                T.True(Tuner.BackgroundLadder(TuneMode.Quick, p).All(Tuner.BackgroundLadder(TuneMode.Full, p).Contains), "quick bg values are on the full ladder");
-            T.True(Tuner.SpinLadder(TuneMode.Quick).All(Tuner.SpinLadder(TuneMode.Full).Contains), "quick spin values are on the full ladder");
-            foreach (var mode in new[] { TuneMode.Quick, TuneMode.Full })
+            foreach (var (mode, api) in new[] { (TuneMode.Quick, ApiChoice.DX11), (TuneMode.Full, ApiChoice.Auto), (TuneMode.Quick, ApiChoice.Vulkan) })
             {
-                T.True(Tuner.BackgroundLadder(mode, p6).Contains(new TuneConfig().BackgroundWorkers), "the starting value 2 is on the bg ladder");
-                T.True(Tuner.SpinLadder(mode).Contains(new TuneConfig().SpinTimeNs), "the starting value 0.5 ms is on the spin ladder");
+                var (_, s) = Run(Opts(mode, api), new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 2100 + (int)mode));
+                T.True(s.Comparisons.All(c => c.Phase is not ("sync" or "bg" or "spin" or "bg-screen" or "spin-screen")), $"{mode} {api}: no phase of their own");
+                var sync = s.ExtraResults.SingleOrDefault(r => r.Id == "sync");
+                T.True(sync != null && sync.Outcome != ExtraOutcome.Pending, $"{mode} {api}: the sync check ran or was skipped with a reason");
+                foreach (var id in new[] { "bg", "spin" })
+                {
+                    var r = s.ExtraResults.Single(x => x.Id == id);
+                    T.Eq(ExtraOutcome.Skipped, r.Outcome, $"{id} not measured by default");
+                    T.True(r.Note.Contains("--extras all", StringComparison.Ordinal), $"{id}: the report says how to measure it");
+                }
+                T.True(s.Final!.BackgroundWorkers == 2 && s.Final.SpinTimeNs == 500000 || s.Final.IsStock, "their starting values are kept");
             }
         });
 
-        T.Run("first comparison: one step each side in the quick tune, two in the full tune; values set by hand get the values around them", () =>
+        T.Run("the sync check finds a planted gain of Unity's default sync on DirectX 11 (quick round, then a full comparison)", () =>
+        {
+            // The reference truth has late-update sync +1.9% on DX11; here Unity's default is +5% instead.
+            var truth = Planted(c => c.Api == GraphicsApi.DX11 && c.JobsSync == null ? 1.019 * 1.05 : 1.0);
+            int n = 60, found = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var (r, _) = Run(Opts(TuneMode.Quick, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2200 + i));
+                if (!r.Final.IsStock && r.Final.JobsSync == null) found++;
+            }
+            Console.WriteLine($"        Unity's default sync (+5%) adopted in {found}/{n} quick tunes");
+            T.True(found >= n * 0.85, "found in >= 85%");
+        });
+
+        T.Run("--extras all measures background workers and the spin wait and finds planted gains", () =>
+        {
+            var truth = Planted(c => (c.BackgroundWorkers == 4 ? 1.05 : 1.0) * (c.SpinTimeNs == 2_000_000 ? 1.05 : 1.0));
+            int n = 50, bg = 0, spin = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var (r, s) = Run(Opts(TuneMode.Quick, ApiChoice.Vulkan, ExtrasSelection.AllParams), new SimExecutor(truth, SimulationTests.Gauss1, 2300 + i));
+                T.True(s.ExtraResults.Single(x => x.Id == "bg").Outcome != ExtraOutcome.Skipped, "bg measured");
+                if (r.Final.BackgroundWorkers == 4) bg++;
+                if (r.Final.SpinTimeNs == 2_000_000) spin++;
+            }
+            Console.WriteLine($"        --extras all: 4 background workers (+5%) adopted in {bg}/{n}, spin wait 2 ms (+5%) in {spin}/{n}");
+            T.True(bg >= n * 0.8 && spin >= n * 0.8, "both found in >= 80%");
+        });
+
+        T.Run("no effect: the default checks rarely change anything, and --extras all rarely adopts a value without a gain", () =>
+        {
+            int n = 150, changed = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var (r, _) = Run(Opts(TuneMode.Quick, i % 2 == 0 ? ApiChoice.DX11 : ApiChoice.Vulkan, ExtrasSelection.AllParams),
+                    new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 2400 + i));
+                if (r.Final.IsStock) continue;
+                if (r.Final.BackgroundWorkers != 2 || r.Final.SpinTimeNs != 500000) changed++;
+            }
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        a value without a gain adopted in {100.0 * changed / n:0.0}% of tunes"));
+            T.True(changed <= n * 0.08, "rarely adopted");
+        });
+
+        T.Run("job batching: off is the DirectX 11 start and the check tries on; elsewhere on is the start and it tries off", () =>
         {
             var p = ProfileTests.Ryzen7600X();
-            T.Eq("1,4", J(Tuner.Neighbours(Tuner.BackgroundLadder(TuneMode.Quick, p), 2, 1)), "quick bg");
-            T.Eq("1,3,4", J(Tuner.Neighbours(Tuner.BackgroundLadder(TuneMode.Full, p), 2, 2)), "full bg");
-            T.Eq("125000,2000000", J(Tuner.Neighbours(Tuner.SpinLadder(TuneMode.Quick), 500000, 1)), "quick spin");
-            T.Eq("125000,250000,1000000,2000000", J(Tuner.Neighbours(Tuner.SpinLadder(TuneMode.Full), 500000, 2)), "full spin");
-            T.Eq("2,4", J(Tuner.Neighbours(Tuner.BackgroundLadder(TuneMode.Quick, p), 3, 1)), "bg 3 in a quick tune");
-            T.Eq("4", J(Tuner.Neighbours(Tuner.BackgroundLadder(TuneMode.Quick, p), 12, 1)), "bg above the ladder");
-            T.Eq("2000000", J(Tuner.Neighbours(Tuner.SpinLadder(TuneMode.Quick), 9_000_000, 1)), "spin above the ladder");
-            T.Eq("62500", J(Tuner.Neighbours(Tuner.SpinLadder(TuneMode.Full), 0, 1)), "spin at the bottom");
-            T.Eq("", J(Tuner.Neighbours(new long[] { 2 }, 2, 2)), "nothing to compare on a one-value ladder");
-        });
+            T.Eq(0, PriorRules.For(GraphicsApi.DX11, p).Config.JobBatching, "DX11 starts with job batching off");
+            T.Eq(1, PriorRules.For(GraphicsApi.DX12, p).Config.JobBatching, "DX12 starts with it on");
+            T.Eq(1, PriorRules.For(GraphicsApi.Vulkan, p).Config.JobBatching, "Vulkan starts with it on");
+            T.True(PriorRules.For(GraphicsApi.DX11, p).Reasons.Any(r => r.StartsWith("job-batching 0", StringComparison.Ordinal)), "the reason is given");
+            var batching = ExtraParameters.ById["batching"];
+            var ctx = new ExtraContext();
+            var dx11 = batching.Build(PriorRules.For(GraphicsApi.DX11, p).Config, ctx).Candidates;
+            T.Eq("batch", string.Join(",", dx11.Select(c => c.Option.Token)), "DX11: tries on");
+            T.Eq(1, dx11.Single().Config.JobBatching, "on");
+            var vk = batching.Build(PriorRules.For(GraphicsApi.Vulkan, p).Config, ctx).Candidates;
+            T.Eq("nobatch", string.Join(",", vk.Select(c => c.Option.Token)), "Vulkan: tries off");
 
-        T.Run("the full tune finds planted gains and follows them to the fine steps; the quick tune leaves them out", () =>
-        {
-            // Clear steps, so this checks the search path rather than the decision rule's power (tested elsewhere):
-            // bg: 4 is +4%, 5 and 6 are +8%. spin: 1 ms +2%, 2 ms +4%, 4 ms +8%.
-            var truth = Planted(new() { [4] = 1.04, [5] = 1.08, [6] = 1.08 }, new() { [1_000_000] = 1.02, [2_000_000] = 1.04, [4_000_000] = 1.08 });
-            int n = 100, qBg = 0, qSpin = 0, fBg = 0, fSpin = 0;
+            // Turning it back on wins where it is faster.
+            var truth = Planted(c => c.Api == GraphicsApi.DX11 && c.JobBatching == 1 ? 1.05 : 1.0);
+            int n = 40, on = 0;
             for (int i = 0; i < n; i++)
-            {
-                var q = Run(Opts(TuneMode.Quick, ApiChoice.Vulkan), new SimExecutor(truth, SimulationTests.Gauss1, 1100 + i)).Final;
-                if (q.BackgroundWorkers == 2) qBg++;          // the quick tune leaves both out (no gain on any PC so far)
-                if (q.SpinTimeNs == 500_000) qSpin++;
-                var f = Run(Opts(TuneMode.Full, ApiChoice.Auto), new SimExecutor(truth, SimulationTests.Gauss1, 1300 + i)).Final;
-                if (f.BackgroundWorkers == 5) fBg++;          // quick round 1 and 4; 4 wins; its neighbours 3 and 5: 5 (+4% more); 6 ties
-                if (f.SpinTimeNs == 4_000_000) fSpin++;       // quick round 125 us and 2 ms; 2 ms wins; its neighbours: 4 ms (+4% more)
-            }
-            Console.WriteLine($"        quick: bg 2 in {qBg}/{n}, spin 0.5 ms in {qSpin}/{n}; full: bg 5 in {fBg}/{n}, spin 4 ms in {fSpin}/{n}");
-            T.True(qBg == n && qSpin == n, "the quick tune leaves both as they are");
-            T.True(fBg >= n * 0.85 && fSpin >= n * 0.85, "the full tune steps on to the better values");
+                if (Run(Opts(TuneMode.Quick, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2500 + i)).Result.Final.JobBatching == 1) on++;
+            Console.WriteLine($"        job batching on (+5% on DX11) adopted in {on}/{n}");
+            T.True(on >= n * 0.85, "found in >= 85%");
         });
 
-        T.Run("no effect (the reference PC): values are rarely changed, and never to no spin (-4%)", () =>
+        T.Run("the sync check: the other value only, skipped without graphics jobs or without the key", () =>
         {
-            int n = 300, changed = 0, noSpin = 0;
-            for (int i = 0; i < n; i++)
-            {
-                var mode = i % 3 == 0 ? TuneMode.Full : TuneMode.Quick;
-                var api = mode == TuneMode.Full ? ApiChoice.Auto : i % 3 == 1 ? ApiChoice.Vulkan : ApiChoice.DX11;
-                var f = Run(Opts(mode, api), new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 1500 + i)).Final;
-                if (f.IsStock) continue;
-                if (f.BackgroundWorkers != 2 || f.SpinTimeNs != 500000) changed++;
-                if (f.SpinTimeNs == 0) noSpin++;
-            }
-            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        a no-effect value kept in {100.0 * changed / n:0.0}% of tunes, no spin in {noSpin}/{n}"));
-            T.True(changed <= n * 0.09, "no-effect values rarely adopted");
-            T.Eq(0, noSpin, "no spin adopted");
-        });
+            var p = ProfileTests.Ryzen7600X();
+            var sync = ExtraParameters.ById["sync"];
+            var ctx = new ExtraContext();
+            var dx11 = PriorRules.For(GraphicsApi.DX11, p).Config;
+            T.Eq(ManagedKeys.LateUpdateSync, dx11.JobsSync, "DX11 starts with late-update sync");
+            var c1 = sync.Build(dx11, ctx).Candidates;
+            T.True(c1.Count == 1 && c1[0].Config.JobsSync == null, "DX11: tries Unity's default");
+            var vk = PriorRules.For(GraphicsApi.Vulkan, p).Config;
+            var c2 = sync.Build(vk, ctx).Candidates;
+            T.True(c2.Count == 1 && c2[0].Config.JobsSync == ManagedKeys.LateUpdateSync, "Vulkan: tries late-update");
+            T.True(sync.SkipWhen!(vk with { GfxJobs = 0 }) != null, "skipped with graphics jobs off");
+            T.True(sync.SkipWhen!(vk) == null, "not skipped with graphics jobs on");
 
-        T.Run("a game that doesn't read the keys skips both phases", () =>
-        {
-            var keys = ManagedKeys.All.Where(k => k != ManagedKeys.BackgroundJobWorkerCount && k != ManagedKeys.JobSystemWaitSpinTimeNs).ToHashSet();
-            var e = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 1900);
-            var s = new TuneState { SessionId = "sim", Profile = ProfileTests.Ryzen7600X() };
-            new Tuner(Opts(TuneMode.Quick, ApiChoice.Vulkan) with { SupportedKeys = keys }, s, e, new SilentUi(), new NullStore())
-                .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
-            T.True(s.Comparisons.All(c => c.Phase is not ("bg" or "spin")), "no bg or spin comparison");
-            T.True(s.Final != null && s.Final.BackgroundWorkers == 2 && s.Final.SpinTimeNs == 500000, "starting values kept");
+            var keys = ManagedKeys.All.Where(k => k != ManagedKeys.GfxJobsSync).ToHashSet();
+            var (_, s) = Run(Opts(TuneMode.Quick, ApiChoice.Vulkan) with { SupportedKeys = keys }, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 2600));
+            T.Eq(ExtraOutcome.Skipped, s.ExtraResults.Single(x => x.Id == "sync").Outcome, "a game that doesn't read the key skips it");
+            T.True(s.Runs.All(r => r.Config.JobsSync == null || r.Config.IsStock), "never written");
         });
     }
 }

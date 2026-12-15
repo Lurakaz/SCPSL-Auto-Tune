@@ -79,6 +79,9 @@ public sealed class SimExecutor : IRunExecutor
             return Task.FromResult(new RunOutcome { Ok = false, StartupFailure = true, FailReason = "benchmark did not start (simulated no-join)", StartUtc = start, EndUtc = start.AddMinutes(len) });
         if (StartupFailOnLaunch?.Invoke(Launches) == true)
             return Task.FromResult(new RunOutcome { Ok = false, StartupFailure = MarkStartupFailures, FailReason = "the game closed while loading the map without an error message (simulated)", StartUtc = start, EndUtc = start.AddMinutes(0.5) });
+        if (request.Purpose == RunPurpose.Measure && FocusLostOnLaunch?.Invoke(Launches, config) == true)
+            return Task.FromResult(new RunOutcome { Ok = false, FocusLost = true, FocusLostTo = "Discord", FocusPct = 40,
+                FailReason = "the game window lost focus to Discord during the measurement (simulated)", StartUtc = start, EndUtc = start.AddMinutes(1.2) });
         if (FailWhen != null && FailWhen(config))
             return Task.FromResult(new RunOutcome { Ok = false, StartupFailure = true, FailReason = "the game exited before its window appeared (simulated)", StartUtc = start, EndUtc = start.AddMinutes(0.5) });
         if (RejectWhen != null && RejectWhen(config))
@@ -125,7 +128,21 @@ public sealed class SimExecutor : IRunExecutor
             PriorityResets = config.HighPriority || PriorityOther == null ? null : PriorityResets,
             PriorityPartial = config.HighPriority ? PriorityPartial : null,
             CpuMhz = request.Purpose == RunPurpose.Measure ? ClockOnLaunch?.Invoke(Launches, stats.AvgFps) : null,
+            PriorityLeft = config.HighPriority ? null : PriorityLeft,
         });
+    }
+
+    /// <summary>Launch n with this config loses the game window's focus (someone used the PC).</summary>
+    public Func<int, TuneConfig, bool>? FocusLostOnLaunch { get; init; }
+    /// <summary>What another program kept setting of the priority, which the runs at normal priority left to it (null: nothing).</summary>
+    public string? PriorityLeft { get; init; }
+    /// <summary>Calls of <see cref="WaitForIdleUserAsync"/>.</summary>
+    public int IdleWaits { get; private set; }
+
+    public Task WaitForIdleUserAsync(CancellationToken ct)
+    {
+        IdleWaits++;
+        return Task.CompletedTask;
     }
 
     /// <summary>The CPUs another program (such as Process Lasso) keeps the simulated game on ("0-5"; null: every CPU).</summary>
@@ -392,7 +409,7 @@ public static class SimulationTests
             T.True(minutes[n / 2] <= 80, "median duration <= 80 min at 2 min per run");
         });
 
-        T.Run("forced DX11 tune lands on DX11 w2 m3 late-update", () =>
+        T.Run("forced DX11 tune lands on DX11 w2 m3 late-update (job batching off, the DX11 start: no effect in this truth)", () =>
         {
             int ok = 0, n = 200;
             for (int i = 0; i < n; i++)
@@ -400,12 +417,12 @@ public static class SimulationTests
                 var exec = new SimExecutor(ReferenceTruth, Gauss1, 99 + i);
                 var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
                 var res = tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
-                if (res.Final.ShortName == "dx11 w2 m3 late") ok++;
+                if (res.Final.ShortName == "dx11 w2 m3 late nobatch") ok++;
             }
             T.True(ok >= n * 0.9, $"known DX11 best in {ok}/{n}");
         });
 
-        T.Run("full tune compares Vulkan, DX12 and DX11 (the game's API as baseline), tests mode 2 without graphics jobs and late-update, lands within 1% of the known best", () =>
+        T.Run("full tune compares Vulkan, DX12 and DX11 (the game's API as baseline), tests mode 2 without graphics jobs and the sync check, lands within 1% of the known best", () =>
         {
             int ok = 0, n = 100;
             double bestAvg = ReferenceTruth(new TuneConfig { Api = GraphicsApi.Vulkan, ThreadingMode = 6, Workers = 4 }).Item1;
@@ -422,7 +439,7 @@ public static class SimulationTests
                 finals[res.Final.ShortName] = finals.GetValueOrDefault(res.Final.ShortName) + 1;
                 if (ReferenceTruth(res.Final).Item1 >= bestAvg * 0.99) ok++;
                 minutes.Add(exec.ElapsedMinutes);
-                T.True(state.Comparisons.Any(c => c.Phase == "sync"), "full mode tests sync on Vulkan");
+                T.True(state.ExtraResults.Any(r => r.Id == "sync" && r.Outcome != ExtraOutcome.Pending), "the sync check ran (a fine-tuning check since 1.5)");
                 T.True(state.Comparisons.Any(c => c.Phase == "mode" && c.Candidates.Any(k => k.Config.ThreadingMode == 2 && k.Config.GfxJobs == 0)),
                     "full mode tests mode 2 the way Unity runs it: without graphics jobs");
                 T.True(state.Comparisons.Where(c => c.Phase == "mode").SelectMany(c => c.Candidates).All(k => k.Config.ThreadingMode != 2 || k.Config.GfxJobs == 0),

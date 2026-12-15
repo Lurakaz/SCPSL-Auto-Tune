@@ -55,6 +55,10 @@ public static class ResultView
             rows.Add(new[] { S("Clock    ", Dim), S(Cap(clock.Text), Text) });
         if (TuneSummary.Server(s) is { } server)
             rows.Add(new[] { S("Server   ", Dim), S(Cap(server.Text), Text) });
+        if (TuneSummary.PriorityLeft(s) is string left)
+            rows.Add(new[] { S("Priority ", Dim), S(Cap(left), Neutral) });
+        if (TuneSummary.Duration(s) is string took)
+            rows.Add(new[] { S("Took     ", Dim), S(took, Text) });
         var crashes = TuneSummary.Crashes(s);
         for (int i = 0; i < crashes.Count; i++)
             rows.Add(new[] { S(i == 0 ? "Crashes  " : "         ", Dim), S(crashes[i], Text) });
@@ -81,7 +85,7 @@ public static class ResultView
         if (s.Applied && s.AppliedChanges.Count > 0)
         {
             ui.Heading("Changes applied to your game");
-            foreach (var c in s.AppliedChanges) ui.Line(S("    " + Arrows(ui, c), Text));
+            foreach (var c in s.AppliedChanges) ui.Line(S("    " + Arrows(ui, TuneSummary.ChangeLine(c)), Text));
         }
 
         ui.Heading("Next");

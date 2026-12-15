@@ -9,7 +9,7 @@ public sealed class Args
     private static readonly HashSet<string> ValueOptions = new(StringComparer.OrdinalIgnoreCase)
     {
         "game-dir", "server-dir", "port", "from", "api", "rounds", "minutes", "session", "measure",
-        "warmup-seconds", "join-timeout", "results", "fix", "name", "color", "color2", "style", "days", "cpus",
+        "warmup-seconds", "join-timeout", "results", "fix", "name", "color", "color2", "style", "days", "cpus", "extras", "current",
     };
 
     private static readonly HashSet<string> FlagOptions = new(StringComparer.OrdinalIgnoreCase)

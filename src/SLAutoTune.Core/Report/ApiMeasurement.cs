@@ -74,3 +74,32 @@ public sealed class ApiMeasurement
         };
     }
 }
+
+/// <summary>The graphics API a quick tune uses when it is left to decide (--api auto, or the question's default).</summary>
+public static class QuickApi
+{
+    public static ApiChoice ToChoice(GraphicsApi api) => api switch
+    {
+        GraphicsApi.Vulkan => ApiChoice.Vulkan,
+        GraphicsApi.DX12 => ApiChoice.DX12,
+        _ => ApiChoice.DX11,
+    };
+
+    /// <summary>
+    /// A quick tune measures the API the game uses now against DirectX 11 first: the game is on DirectX 12 or Vulkan and
+    /// no API comparison was measured on this PC yet. DirectX 11 was the fastest or tied in 9 of the 12 tunes users sent
+    /// in that compared the APIs, so that is the comparison most worth the time; Vulkan won on the reference PC and
+    /// DirectX 12 on another, so nothing is picked without measuring it on this one.
+    /// </summary>
+    public static bool CompareWithDx11(GraphicsApi? current, ApiMeasurement? measured)
+        => measured?.Recommended == null && (current ?? GraphicsApi.DX11) != GraphicsApi.DX11;
+
+    /// <summary>
+    /// The API a quick tune uses without asking (--api auto, --yes): the measured fastest; else, on DirectX 12 or Vulkan,
+    /// that against DirectX 11 (<see cref="ApiChoice.Auto"/>); else DirectX 11, the game's default.
+    /// </summary>
+    public static ApiChoice Default(GraphicsApi? current, ApiMeasurement? measured)
+        => measured?.Recommended is { } r ? ToChoice(r)
+         : CompareWithDx11(current, measured) ? ApiChoice.Auto
+         : ToChoice(current ?? GraphicsApi.DX11);
+}

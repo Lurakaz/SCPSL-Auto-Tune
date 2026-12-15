@@ -19,7 +19,12 @@ public sealed class BenchRunner : IRunExecutor
 {
     private readonly BenchContext _c;
 
-    public BenchRunner(BenchContext context) => _c = context;
+    public BenchRunner(BenchContext context)
+    {
+        _c = context;
+        // Measured once now (a 120 ms spin), not inside a run's teardown.
+        _ = CycleClock.Hz;
+    }
 
     private static string Slug(string s)
     {
@@ -91,9 +96,12 @@ public sealed class BenchRunner : IRunExecutor
             capture = new PresentCapture();
             capture.Start();
 
+            // A program that keeps setting the game's priority (seen earlier in the session) is left to it: see Abort().
+            bool leave = !cfg.HighPriority && _c.PriorityLeftToOther != null;
             client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, _c.GcLog ? Path.Combine(runDir, "gc.log") : null, cfg.AffinityMask,
-                cfg.HighPriority);
+                cfg.HighPriority, leave);
             _c.CurrentClient = client;
+            if (leave) o.PriorityLeft = _c.PriorityLeftToOther;
             NoteOtherPriority(o, client, client.FoundAtStart);
             if (client.AffinityError is string affinityError)
                 return Reject(o, $"the game could not be kept on {CpuAffinity.Words(cfg.AffinityMask)} ({affinityError})");
@@ -102,11 +110,15 @@ public sealed class BenchRunner : IRunExecutor
             // From the scene on, once a second: the run keeps the priority it measures (another program may change it).
             bool guardOn = false, measuring = false;
             long guardNext = 0;
+            int changes = 0;
             o.PriorityResets = 0;
+            // The measurement fails once the game window has been out of front longer than MinFocusPct allows: stop then.
+            double focusAllowedSec = _c.Scenario.MeasureSec * (100 - _c.MinFocusPct) / 100.0;
             string? Abort()
             {
                 if (localClient.HasExited) return "the game exited during the run";
                 if (!_c.Server.IsRunning) return "the benchmark server stopped";
+                if (measuring && focus != null && focus.UnfocusedSec > focusAllowedSec) return "focus";
                 if (guardOn && Stopwatch.GetTimestamp() >= guardNext)
                 {
                     guardNext = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
@@ -114,8 +126,27 @@ public sealed class BenchRunner : IRunExecutor
                     if (drift.Count > 0)
                     {
                         NoteOtherPriority(o, localClient, drift);
-                        if (measuring) o.PriorityResets++;
-                        localClient.ApplyPriority();
+                        if (localClient.LeavePriority)
+                        {
+                            localClient.ApplyPriority();   // only reads it: the new state is the one this run measures
+                        }
+                        else if (++changes >= ForeignPriorityChanges && !cfg.HighPriority && _c.PriorityLeftToOther == null)
+                        {
+                            // Another program keeps setting it: setting it back would make every run a mix of both.
+                            _c.PriorityLeftToOther = o.PriorityOther ?? string.Join(", ", drift);
+                            _c.PriorityLeftBy = o.PriorityBy ?? "";
+                            localClient.LeavePriority = true;
+                            localClient.ApplyPriority();
+                            o.PriorityLeft = _c.PriorityLeftToOther;
+                            _c.Ui.Warn(ForeignPriorityWarning(_c.PriorityLeftToOther, _c.PriorityLeftBy));
+                            // Measuring already: this run saw both; it is measured again.
+                            if (measuring) return "priority";
+                        }
+                        else
+                        {
+                            if (measuring) o.PriorityResets++;
+                            localClient.ApplyPriority();
+                        }
                     }
                 }
                 return null;
@@ -206,7 +237,7 @@ public sealed class BenchRunner : IRunExecutor
             if (!client.IsForeground) client.BringToForeground();
             focus.Begin();
             var cpu = new ThreadCpuSampler(client.Pid);
-            cpu.Begin();
+            cpu.Begin(client.MainThreadId);
             gpu = new GpuBusySampler(client.Pid);
             gpu.Begin();
             clock = new CpuClockSampler();
@@ -232,7 +263,7 @@ public sealed class BenchRunner : IRunExecutor
             measuring = false;
             guardOn = false;
             o.FocusPct = focus.End();
-            var cpuRes = cpu.End(client.MainThreadId);
+            var cpuRes = cpu.End();
             o.GpuBusyPct = gpu.End();
             o.CpuMhz = clock.End();
             if (background != null && BackgroundCpu.Take() is { } backgroundEnd)
@@ -282,7 +313,7 @@ public sealed class BenchRunner : IRunExecutor
                 return Fail(o, $"no frames captured ({stats.Frames}, source {source}).{hint}");
             }
             if (o.FocusPct < _c.MinFocusPct)
-                return Fail(o, string.Create(CultureInfo.InvariantCulture, $"game window was focused only {o.FocusPct:0}% of the measurement (needs {_c.MinFocusPct:0}%); don't touch the PC during runs"));
+                return FocusFail(o, focus, stoppedEarly: false);
             double window = end - start;
             if (window < _c.Scenario.MeasureSec * 0.8 || stats.DurationSec < window * 0.8)
                 return Fail(o, string.Create(CultureInfo.InvariantCulture, $"measurement window incomplete ({stats.DurationSec:0.0} s of frames in {window:0.0} s)"));
@@ -296,6 +327,16 @@ public sealed class BenchRunner : IRunExecutor
 
             o.Ok = true;
             return o;
+        }
+        catch (RunAbortedException ex) when (ex.Message == "focus" && focus != null)
+        {
+            return FocusFail(o, focus, stoppedEarly: true);
+        }
+        catch (RunAbortedException ex) when (ex.Message == "priority")
+        {
+            // Not the setting's doing: the tuner measures it again (Disturbed), now with the priority left as it is.
+            o.Disturbed = true;
+            return Fail(o, $"another program kept changing the game's priority during this run ({o.PriorityOther}); the runs from now on leave it as that program sets it");
         }
         catch (RunAbortedException ex)
         {
@@ -334,6 +375,60 @@ public sealed class BenchRunner : IRunExecutor
             }
             catch { }
         }
+    }
+
+    // ---- focus and priority -----------------------------------------------------------------------------
+
+    /// <summary>
+    /// Changes of the game's priority by another program in one run after which the session leaves the priority to
+    /// that program (see <see cref="BenchContext.PriorityLeftToOther"/>). Process Lasso setting it once at the start of
+    /// a few runs stays below this; a program that sets it every few seconds (about 20 times per run in one tune) is
+    /// found within the run's warm-up in the scene, before its measurement starts.
+    /// </summary>
+    public const int ForeignPriorityChanges = 3;
+
+    /// <summary>What the console says once when the session leaves the priority to another program.</summary>
+    public static string ForeignPriorityWarning(string what, string by)
+        => $"Another program keeps setting SCP:SL's priority ({what}{(by.Length > 0 ? "; " + by : "")}). Setting it back every time would " +
+           "make each run a mix of both, so from now on the runs leave it as that program sets it, the way the game runs when you " +
+           "play; the high priority check is left out. To measure Windows' default priority, close that program and start the tune again.";
+
+    /// <summary>A run that lost the game window's focus: not counted, and not the setting's doing (see <see cref="RunOutcome.FocusLost"/>).</summary>
+    private RunOutcome FocusFail(RunOutcome o, FocusSampler? focus, bool stoppedEarly)
+    {
+        o.FocusLost = true;
+        o.FocusLostTo = focus?.LostTo();
+        if (stoppedEarly && focus != null) o.FocusPct = focus.End();
+        string to = o.FocusLostTo is string name ? $" to {name}" : "";
+        return Fail(o, stoppedEarly
+            ? $"the game window lost focus{to} during the measurement (someone used the PC, or a program came to the front); stopped at once"
+            : string.Create(CultureInfo.InvariantCulture,
+                $"the game window was in front only {o.FocusPct:0}% of the measurement (needs {_c.MinFocusPct:0}%; it lost focus{to})"));
+    }
+
+    /// <summary>No keyboard or mouse input for this long counts as the PC being left alone (see <see cref="WaitForIdleUserAsync"/>).</summary>
+    public static readonly TimeSpan IdleNeeded = TimeSpan.FromSeconds(10);
+    /// <summary>The longest <see cref="WaitForIdleUserAsync"/> waits; the run is then measured anyway.</summary>
+    public static readonly TimeSpan IdleMaxWait = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// After a run lost focus: waits until nobody has pressed a key or moved the mouse for <see cref="IdleNeeded"/> (at
+    /// most <see cref="IdleMaxWait"/>), saying so on the console.
+    /// </summary>
+    public async Task WaitForIdleUserAsync(CancellationToken ct)
+    {
+        string key = "idle-" + (++_waits).ToString(CultureInfo.InvariantCulture);
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < IdleMaxWait)
+        {
+            var idle = Native.UserIdle();
+            if (idle == null || idle.Value >= IdleNeeded) return;
+            _c.Ui.Status(string.Create(CultureInfo.InvariantCulture,
+                $"Waiting until the PC is left alone (last key press or mouse move {idle.Value.TotalSeconds:0} s ago; the run starts {IdleNeeded.TotalSeconds:0} s after it)  " +
+                $"{(int)sw.Elapsed.TotalMinutes}:{sw.Elapsed.Seconds:00}"), key);
+            await Task.Delay(1000, ct);
+        }
+        _c.Ui.Warn("The PC is still being used; measuring again anyway. Runs need the game window in front and the PC left alone.");
     }
 
     // ---- a quiet PC before each run --------------------------------------------------------------------

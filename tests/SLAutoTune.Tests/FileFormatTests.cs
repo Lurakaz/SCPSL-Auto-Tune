@@ -241,7 +241,7 @@ public static class FileFormatTests
             T.Eq(3, BenchScene.Version, "current scene version");
         });
 
-        T.Run("resume: same major version, the same benchmark scene, the same game build and GPU driver only", () =>
+        T.Run("resume: a version with the same search, the same benchmark scene, the same game build and GPU driver only", () =>
         {
             var Ok = SLAutoTune.Core.Search.ResumeRules.Block.None;
             SLAutoTune.Core.Model.SystemProfile P(string build, string driver) => new()
@@ -256,6 +256,9 @@ public static class FileFormatTests
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Scene, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", 1), "1.0.0"), "scene 1 measured SCP-106's room");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Scene, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", 0), "1.0.0"), "scene 0 measured SCP-079's room");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Version, SLAutoTune.Core.Search.ResumeRules.Check(S("2.0.0", BenchScene.Version), "1.0.0"), "another major version");
+            T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Version, SLAutoTune.Core.Search.ResumeRules.Check(S("1.4.0", BenchScene.Version), "1.5.0"), "1.5 searches differently");
+            T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.5.0", BenchScene.Version), "1.5.2"), "a 1.5 patch continues a 1.5 tune");
+            T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.5.1", BenchScene.Version), "1.6.0"), "later versions keep 1.5's search");
             T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", BenchScene.Version), "1.0.0", P("20761234", "566.36")), "same game build and driver");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Environment, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", BenchScene.Version), "1.0.0", P("20799999", "566.36")), "game updated");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Environment, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", BenchScene.Version), "1.0.0", P("20761234", "572.16")), "driver updated");

@@ -48,7 +48,11 @@ public static class ApplyService
         if (regBefore == null || !regBefore.AsSpan().SequenceEqual(regAfter))
         {
             files.WriteRegistry(regAfter);
-            changes.Add($"registry.txt graphics API: {oldApi ?? "(unset)"} -> {(int)cfg.Api} ({cfg.Api.DisplayName()})");
+            string target = ((int)cfg.Api).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // The API was already this one (in one of its two keys): only the other key changed, nothing the game sees.
+            changes.Add(oldApi?.Trim() == target
+                ? $"registry.txt graphics API: both of its keys now say {target} ({cfg.Api.DisplayName()}, as before)"
+                : $"registry.txt graphics API: {oldApi ?? "(unset)"} -> {target} ({cfg.Api.DisplayName()})");
         }
 
         if (changes.Count == 0) ui.Info("Nothing to change: the game already uses this config.");
@@ -130,7 +134,7 @@ public static class ApplyService
         if (aq != "0")
         {
             doc.Set(GameSettingsKeys.AnimationQuality, "0");
-            changes.Add($"AnimationQuality: {aq ?? "(default)"} -> 0 (measured +10% FPS, +7% lows)");
+            changes.Add($"AnimationQuality: {aq ?? "(default)"} -> 0 ({GameSettingsKeys.AnimationQualityGain}; not measured in the tune)");
         }
         string? hk = doc.Get(GameSettingsKeys.CustomHotkeyDefinitions);
         if (hk != null)
@@ -139,7 +143,7 @@ public static class ApplyService
             if (changed > 0)
             {
                 doc.Set(GameSettingsKeys.CustomHotkeyDefinitions, v);
-                changes.Add($"hotkey HUD icons: {changed} of {total} hidden (measured +4.6% FPS; hotkeys keep working)");
+                changes.Add($"hotkey HUD icons: {changed} of {total} hidden ({GameSettingsKeys.HotkeyIconsGain}, not measured in the tune; hotkeys keep working)");
             }
         }
         // No hotkeys set up: no icons to hide (the callers say so before asking).

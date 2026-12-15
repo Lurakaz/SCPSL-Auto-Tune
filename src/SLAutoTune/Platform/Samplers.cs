@@ -176,13 +176,103 @@ public sealed unsafe class CpuClockSampler : IDisposable
     }
 }
 
-/// <summary>Per-thread CPU time of the game between two snapshots.</summary>
+/// <summary>
+/// CPU time from CPU cycles. Windows' usual CPU times (GetProcessTimes, GetThreadTimes, GetSystemTimes) are sampled at
+/// its clock tick, and on some PCs that undercounts badly: on one laptop (Ryzen 7 7840HS) they put the game at 0.1 CPU
+/// cores and its main thread at 3% busy while it rendered 85 FPS, about 25 times too little, and every run of its tune
+/// said so. The cycle counts Windows keeps per thread (QueryThreadCycleTime, QueryProcessCycleTime and the process list)
+/// are exact: they count the CPU's time-stamp counter, which runs at one fixed rate, while the thread runs. That rate is
+/// measured once (<see cref="Hz"/>), by spinning this thread and comparing its cycles with the clock.
+/// </summary>
+public static class CycleClock
+{
+    [DllImport("kernel32.dll")]
+    private static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenThread(uint access, bool inherit, uint threadId);
+
+    private const uint THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
+
+    private static readonly Lazy<double?> _hz = new(Measure);
+
+    /// <summary>Cycles per second of the counter the cycle times use, or null when Windows does not keep them (Wine).</summary>
+    public static double? Hz => _hz.Value;
+
+    /// <summary>
+    /// Spins this thread three times for 40 ms and takes the highest cycles per second (a spin that Windows interrupted
+    /// counts fewer cycles, never more). Sane only between 0.5 and 10 GHz.
+    /// </summary>
+    private static double? Measure()
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows()) return null;
+            double best = 0;
+            var me = GetCurrentThread();
+            for (int i = 0; i < 3; i++)
+            {
+                if (!QueryThreadCycleTime(me, out ulong c0)) return null;
+                long t0 = Stopwatch.GetTimestamp();
+                while (Stopwatch.GetElapsedTime(t0).TotalMilliseconds < 40) { }
+                if (!QueryThreadCycleTime(me, out ulong c1)) return null;
+                double sec = Stopwatch.GetElapsedTime(t0).TotalSeconds;
+                if (sec > 0 && c1 > c0) best = Math.Max(best, (c1 - c0) / sec);
+            }
+            return best is > 5e8 and < 1e10 ? best : null;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A process's cycles so far, or null.</summary>
+    public static ulong? Process(int pid)
+    {
+        IntPtr h = Native.OpenProcess(Native.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try { return QueryProcessCycleTime(h, out ulong c) ? c : null; }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return null; }
+        finally { Native.CloseHandle(h); }
+    }
+
+    /// <summary>A thread's cycles so far, or null.</summary>
+    public static ulong? Thread(int tid)
+    {
+        if (tid == 0) return null;
+        IntPtr h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, (uint)tid);
+        if (h == IntPtr.Zero) return null;
+        try { return QueryThreadCycleTime(h, out ulong c) ? c : null; }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { return null; }
+        finally { Native.CloseHandle(h); }
+    }
+
+    /// <summary>
+    /// The CPU time (seconds) between two cycle counts, or null without a measured rate or with counts that went backwards.
+    /// </summary>
+    public static double? Seconds(ulong? before, ulong? after)
+        => Hz is double hz && before is ulong a && after is ulong b && b >= a ? (b - a) / hz : null;
+}
+
+/// <summary>
+/// CPU time of the game and of its main thread between two snapshots: from CPU cycles (<see cref="CycleClock"/>) where
+/// Windows keeps them, else from Windows' CPU times.
+/// </summary>
 public sealed class ThreadCpuSampler
 {
     private readonly int _pid;
     private Dictionary<int, TimeSpan> _start = new();
     private long _startTicks;
     private TimeSpan _startTotal;
+    private ulong? _startCycles, _startMainCycles;
+    private int _mainThreadId;
 
     public ThreadCpuSampler(int pid) => _pid = pid;
 
@@ -208,18 +298,27 @@ public sealed class ThreadCpuSampler
         return d;
     }
 
-    public void Begin()
+    public void Begin(int mainThreadId)
     {
+        _mainThreadId = mainThreadId;
         _start = Snapshot(out _startTotal);
+        _startCycles = CycleClock.Process(_pid);
+        _startMainCycles = CycleClock.Thread(mainThreadId);
         _startTicks = Stopwatch.GetTimestamp();
     }
 
-    public sealed record Result(double? MainThreadPct, double ProcessCores, List<(int Tid, double Pct)> TopThreads);
+    /// <summary>
+    /// <see cref="FromCycles"/>: the figures come from CPU cycles; false when they come from Windows' CPU times (no cycle
+    /// rate, or cycle figures that make no sense).
+    /// </summary>
+    public sealed record Result(double? MainThreadPct, double ProcessCores, List<(int Tid, double Pct)> TopThreads, bool FromCycles = false);
 
-    public Result End(int mainThreadId)
+    public Result End()
     {
-        var end = Snapshot(out var endTotal);
         double wall = Stopwatch.GetElapsedTime(_startTicks).TotalSeconds;
+        var endCycles = CycleClock.Process(_pid);
+        var endMainCycles = CycleClock.Thread(_mainThreadId);
+        var end = Snapshot(out var endTotal);
         if (wall <= 0) return new Result(null, 0, new());
         var per = new List<(int, double)>();
         foreach (var (tid, t1) in end)
@@ -228,13 +327,23 @@ public sealed class ThreadCpuSampler
             per.Add((tid, (t1 - t0).TotalSeconds / wall * 100.0));
         }
         per.Sort((a, b) => b.Item2.CompareTo(a.Item2));
-        double? main = mainThreadId != 0 && per.Any(x => x.Item1 == mainThreadId) ? per.First(x => x.Item1 == mainThreadId).Item2 : null;
+        double? main = _mainThreadId != 0 && per.Any(x => x.Item1 == _mainThreadId) ? per.First(x => x.Item1 == _mainThreadId).Item2 : null;
         double cores = (endTotal - _startTotal).TotalSeconds / wall;
-        return new Result(main, cores, per.Take(8).ToList());
+        var top = per.Take(8).ToList();
+        // Cycles where they make sense: no more than every logical processor for the process, one for a thread.
+        if (CycleClock.Seconds(_startCycles, endCycles) is double procSec && procSec / wall <= Environment.ProcessorCount + 0.5)
+        {
+            double? mainCycles = CycleClock.Seconds(_startMainCycles, endMainCycles) is double ms && ms / wall <= 1.05
+                ? Math.Min(100.0, ms / wall * 100.0) : null;
+            return new Result(mainCycles ?? main, procSec / wall, top, FromCycles: true);
+        }
+        return new Result(main, cores, top);
     }
 }
 
-/// <summary>Samples every 100 ms whether the game window is in the foreground.</summary>
+/// <summary>
+/// Samples every 100 ms whether the game window is in the foreground, and which program had the front when it was not.
+/// </summary>
 public sealed class FocusSampler : IDisposable
 {
     private readonly Func<int> _pid;
@@ -244,6 +353,8 @@ public sealed class FocusSampler : IDisposable
     private volatile bool _recording;
     private readonly List<(double Sec, bool Focused)> _timeline = new();
     private readonly object _lock = new();
+    /// <summary>The process that had the front the first time the game did not (0: none yet, or no window in front).</summary>
+    private int _otherPid;
 
     public FocusSampler(Func<int> pid)
     {
@@ -258,6 +369,7 @@ public sealed class FocusSampler : IDisposable
         while (!_cts.IsCancellationRequested)
         {
             bool focused = false;
+            uint other = 0;
             try
             {
                 var fg = Native.GetForegroundWindow();
@@ -265,6 +377,7 @@ public sealed class FocusSampler : IDisposable
                 {
                     Native.GetWindowThreadProcessId(fg, out uint p);
                     focused = p == (uint)_pid();
+                    if (!focused) other = p;
                 }
             }
             catch { }
@@ -275,6 +388,7 @@ public sealed class FocusSampler : IDisposable
                 {
                     _samples++;
                     if (focused) _focused++;
+                    else if (_otherPid == 0 && other != 0) _otherPid = (int)other;
                     _timeline.Add((Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency, focused));
                 }
             }
@@ -284,7 +398,7 @@ public sealed class FocusSampler : IDisposable
 
     public void Begin()
     {
-        lock (_lock) { _samples = 0; _focused = 0; _timeline.Clear(); }
+        lock (_lock) { _samples = 0; _focused = 0; _otherPid = 0; _timeline.Clear(); }
         _recording = true;
     }
 
@@ -292,6 +406,42 @@ public sealed class FocusSampler : IDisposable
     {
         _recording = false;
         lock (_lock) return _samples == 0 ? 0 : 100.0 * _focused / _samples;
+    }
+
+    /// <summary>Seconds the game window was not in front since <see cref="Begin"/> (from the 100 ms samples).</summary>
+    public double UnfocusedSec
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_timeline.Count < 2) return 0.1 * (_samples - _focused);
+                // Each sample stands for the time to the next one (about 100 ms; longer when the PC is busy).
+                double sec = 0;
+                for (int i = 0; i + 1 < _timeline.Count; i++)
+                    if (!_timeline[i].Focused) sec += Math.Min(1.0, _timeline[i + 1].Sec - _timeline[i].Sec);
+                if (!_timeline[^1].Focused) sec += 0.1;
+                return sec;
+            }
+        }
+    }
+
+    /// <summary>The name of the program that had the front when the game first lost it ("Discord"), or null.</summary>
+    public string? LostTo()
+    {
+        int pid;
+        lock (_lock) pid = _otherPid;
+        if (pid == 0) return null;
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            string name = p.ProcessName;
+            return name.Length == 0 ? null : name;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>(QPC seconds, focused) samples recorded since Begin.</summary>

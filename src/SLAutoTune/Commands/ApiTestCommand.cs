@@ -51,7 +51,8 @@ public static class ApiTestCommand
             new[] { S("APIs      ", Dim), S(string.Join(", ", configs.Select(c => $"{c.Api.DisplayName()} ({c.ShortName})")), Strong) },
             new[] { S("Settings  ", Dim), S("each API with the settings that suit it on this PC (rule-based, as the tune would start)", Text) },
             new[] { S("Steps     ", Dim), S((warm || skipWarmup ? "" : "Vulkan shader warm-up (~8 min), ") + "one unmeasured launch per API, then " +
-                                             $"{1 + 2 * rounds * (configs.Count - 1)} measured runs in turns ({ApiTestMinutes(warm || skipWarmup, rounds, configs.Count)})", Text) },
+                                             $"up to {1 + 2 * rounds * (configs.Count - 1)} measured runs in turns ({ApiTestMinutes(warm || skipWarmup, rounds, configs.Count)}; " +
+                                             "an API that is clearly slower after the first round gets no more)", Text) },
             new[] { S("Baseline  ", Dim), S($"{configs[0].Api.DisplayName()} ({(current == null ? "the game's default, which it uses now" : "the API you play with now")}): " +
                                              "every other API is compared with it, and a tie keeps it", Text) },
             new[] { S("Your game ", Dim), S("boot.config and the API setting are restored after the test; nothing changes unless you say so at the end", Text) },
@@ -170,10 +171,15 @@ public static class ApiTestCommand
         return rc;
     }
 
-    private static string ApiTestMinutes(bool noWarmup, int rounds, int apis)
+    /// <summary>
+    /// The test's length: 2.25 minutes a measured run and 1.35 an unmeasured one (the sessions users sent back: 2.1-2.35
+    /// minutes a launch), from every other API stopped after its first round to every round measured and one run repeated.
+    /// </summary>
+    public static string ApiTestMinutes(bool noWarmup, int rounds, int apis)
     {
-        int runs = 1 + 2 * rounds * (apis - 1);
-        int min = runs * 2 + apis * 2 + (noWarmup ? 0 : 8) + 2;
-        return $"about {min - 3}-{min + 7} minutes";
+        int most = 1 + 2 * rounds * (apis - 1), least = 1 + 2 * (apis - 1);
+        double fixedMin = apis * 1.35 + (noWarmup ? 0 : 8);
+        int lo = (int)Math.Floor(least * 2.25 + fixedMin), hi = (int)Math.Ceiling((most + 1) * 2.25 + fixedMin);
+        return $"about {lo}-{hi} minutes";
     }
 }
