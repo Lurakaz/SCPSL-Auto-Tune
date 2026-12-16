@@ -99,10 +99,10 @@ public static class ExtrasTests
                 prior with { JobsSync = "wait-for-present", JobBatching = 0 },
                 prior.WithSettings(new KeySetting(Vtx, "0")),
             };
-            T.Eq("dx11 w2 m3 late flip", cfgs[0].ShortName, "name 0");
-            T.Eq("dx11 w2 m3 late nobatch flip", cfgs[1].ShortName, "name 1");
-            T.Eq("dx11 w2 m3 late present-default", cfgs[2].ShortName, "name 2");
-            T.Eq("dx11 w2 m3 late bitblt", cfgs[3].ShortName, "name 3");
+            T.Eq("dx11 w2 m3 flip", cfgs[0].ShortName, "name 0");
+            T.Eq("dx11 w2 m3 nobatch flip", cfgs[1].ShortName, "name 1");
+            T.Eq("dx11 w2 m3 present-default", cfgs[2].ShortName, "name 2");
+            T.Eq("dx11 w2 m3 bitblt", cfgs[3].ShortName, "name 3");
             T.Eq("vulkan w4 m6 strict-shader-variant-matching=1 -vulkan-vertex-input-dynamic-state", cfgs[4].ShortName, "name 4");
             T.Eq("vulkan w4 m6 sync=wait-for-present nobatch", cfgs[5].ShortName, "name 5");
             T.Eq("vulkan w4 m6 novtxdyn", cfgs[6].ShortName, "name 6");
@@ -112,16 +112,16 @@ public static class ExtrasTests
                 var back = ConfigSpec.Parse(c.ShortName, p, null, null);
                 T.Eq(c.Hash, back.Hash, $"'{c.ShortName}' parses back to the same config");
             }
-            var spec = ConfigSpec.Parse("dx11,w2,m3,late,flip,job-batching=0", p, null, null);
+            var spec = ConfigSpec.Parse("dx11,w2,m3,flip,job-batching=0", p, null, null);
             T.Eq(cfgs[1].Hash, spec.Hash, "key=value spelling is the same config");
             var lone = ConfigSpec.Parse("dx11,w2,m3,late,force-d3d11-flip-mode=1", p, null, null);
             T.Eq("dx11 w2 m3 late force-d3d11-flip-mode=1", lone.ShortName, "a lone key keeps its key=value name");
             // The DX11 start (job batching off) is named so, and its name parses back to it.
             var start = PriorRules.For(GraphicsApi.DX11, p).Config;
-            T.Eq("dx11 w2 m3 late nobatch", start.ShortName, "the DX11 start");
+            T.Eq("dx11 w2 m3 nobatch", start.ShortName, "the DX11 start");
             T.Eq(start.Hash, ConfigSpec.Parse(start.ShortName, p, null, null).Hash, "its name parses back to it");
-            T.Eq(1, ConfigSpec.Parse("dx11 w2 m3 late", p, null, null).JobBatching, "without nobatch: on");
-            T.Eq(1, ConfigSpec.Parse("dx11 w2 m3 late nobatch batch", p, null, null).JobBatching, "'batch' turns it on");
+            T.Eq(1, ConfigSpec.Parse("dx11 w2 m3", p, null, null).JobBatching, "without nobatch: on");
+            T.Eq(1, ConfigSpec.Parse("dx11 w2 m3 nobatch batch", p, null, null).JobBatching, "'batch' turns it on");
         });
 
         T.Run("bench specs refuse keys the tool never writes", () =>
@@ -306,7 +306,7 @@ public static class ExtrasTests
             T.True(BootKeys.All.Where(k => k.Role == KeyRole.Extra).Select(k => k.Key).OrderBy(k => k).SequenceEqual(ExtraParameters.OwnedKeys.OrderBy(k => k)),
                 "the keys marked 'fine-tune' are exactly the catalog's own keys");
             T.True(ExtraParameters.All.Select(p => p.Id).SequenceEqual(new[] { "batching", "flip", "sync", "bg", "spin" }),
-                "the checks: job batching, DX11 flip model, graphics-jobs sync; background workers and the spin wait with --extras all");
+                "the checks: job batching and graphics-jobs sync; the DX11 flip model, background workers and the spin wait with --extras all");
             foreach (var p in ExtraParameters.All)
             {
                 foreach (var k in p.Keys)
@@ -321,11 +321,11 @@ public static class ExtrasTests
                 foreach (var o in plan.Options)
                 {
                     T.True(o.Settings.All(s => p.Keys.Contains(s.Key)), $"{p.Id}/{o.Token} writes only its own keys");
-                    var back = ConfigSpec.Parse("dx11 w2 m3 late " + o.Token, ProfileTests.Ryzen7600X(), null, null);
+                    var back = ConfigSpec.Parse("dx11 w2 m3 " + o.Token, ProfileTests.Ryzen7600X(), null, null);
                     var direct = (PriorRules.For(GraphicsApi.DX11, ProfileTests.Ryzen7600X()).Config with { JobBatching = 1 }).WithSettings(o.Settings);
                     T.Eq(direct.Hash, back.Hash, $"token {o.Token} means its settings");
                 }
-                T.Eq(p.Id is "bg" or "spin" ? ExtraTier.All : ExtraTier.Default, p.Tier, $"{p.Id}: when it runs");
+                T.Eq(p.Id is "bg" or "spin" or "flip" ? ExtraTier.All : ExtraTier.Default, p.Tier, $"{p.Id}: when it runs");
             }
             T.True(ExtraParameters.ById["flip"].AppliesTo(GraphicsApi.DX11) && !ExtraParameters.ById["flip"].AppliesTo(GraphicsApi.Vulkan), "flip is DX11 only");
             T.True(ManagedKeys.IsHarmful("force-vulkan-onscreen-swapchain", out var why) && why.Contains("mode 6"), "onscreen swapchain stays on the do-not-add list");
@@ -343,12 +343,13 @@ public static class ExtrasTests
             {
                 var exec = new SimExecutor(truth, SimulationTests.Gauss1, 500 + i);
                 var state = NewState(Amd());
-                var res = Run(Opts(TuneMode.Quick, ExtrasSelection.Default) with { Api = ApiChoice.DX11 }, state, exec);
+                // The flip check runs with --extras all (or by name) since 1.6: here by name, with the default ones.
+                var res = Run(Opts(TuneMode.Quick, ExtrasSelection.Parse("batching,flip,sync")) with { Api = ApiChoice.DX11 }, state, exec);
                 if (ExtraKeys.PresentState(k => res.Final.ExtraSettings.FirstOrDefault(x => x.Key == k).Value) == "flip") adopted++;
                 if (res.Final.JobBatching == 0) offKept++;
                 T.Eq(5, state.ExtraResults.Count, "every check has a result (background workers and the spin wait: not measured)");
                 T.True(state.ExtraResults.Where(r => r.Id is "batching" or "flip" or "sync").All(r => r.Outcome is not (ExtraOutcome.Pending or ExtraOutcome.Skipped)),
-                    "the default checks ran");
+                    "the named checks ran");
             }
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        +3% flip adopted in {adopted}/{n}; job batching off (-3% here) kept in {offKept}/{n}"));
             T.True(adopted >= n * 0.85, "real +3% gain adopted in >= 85%");
@@ -363,11 +364,12 @@ public static class ExtrasTests
                 int kept = 0;
                 for (int i = 0; i < n; i++)
                 {
-                    var exec = new SimExecutor(SimulationTests.ReferenceTruth, noise, 9000 + i);
-                    var opts = Opts(TuneMode.Quick, ExtrasSelection.Default) with { Api = ApiChoice.DX11 };
+                    // Job batching, the flip model and graphics-jobs sync have no effect in this truth (as on users' PCs).
+                    var exec = new SimExecutor(c => SimulationTests.ReferenceTruth(c with { JobsSync = ManagedKeys.LateUpdateSync }), noise, 9000 + i);
+                    var opts = Opts(TuneMode.Quick, ExtrasSelection.Parse("batching,flip,sync")) with { Api = ApiChoice.DX11 };
                     var res = Run(opts, NewState(), exec);
-                    // Job batching has no effect in this truth (off is the DX11 start); late-update sync is +1.9% (the start).
-                    if (res.Final.ExtraSettings.Any(x => x.Value != null) || res.Final.JobBatching != 0 || res.Final.JobsSync != ManagedKeys.LateUpdateSync) kept++;
+                    // The DX11 start: job batching off, Unity's default sync, no flip key.
+                    if (res.Final.ExtraSettings.Any(x => x.Value != null) || res.Final.JobBatching != 0 || res.Final.JobsSync != null) kept++;
                 }
                 double pct = 100.0 * kept / n;
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        {noise.Name}: a no-effect setting kept in {pct:0.0}% of DX11 tunes (three checks)"));
@@ -382,7 +384,7 @@ public static class ExtrasTests
                 FailWhen = c => c.ExtraSettings.Any(x => x.Key == ExtraKeys.D3D11FlipMode && x.Value == "1"),
             };
             var state = NewState();
-            var res = Run(Opts(TuneMode.Quick, ExtrasSelection.Default) with { Api = ApiChoice.DX11 }, state, exec);
+            var res = Run(Opts(TuneMode.Quick, ExtrasSelection.AllParams) with { Api = ApiChoice.DX11 }, state, exec);
             T.True(state.Finished, "finished");
             var r = state.ExtraResults.First(x => x.Id == "flip");
             T.Eq(ExtraOutcome.Failed, r.Outcome, "marked failed");
@@ -400,7 +402,11 @@ public static class ExtrasTests
             T.True(state.Comparisons.Any(c => c.Phase == "extras-screen" && c.Candidates.Any(k => k.Config.JobBatching == 0)), "quick check of job batching off");
             var dx = NewState();
             Run(Opts(TuneMode.Quick, ExtrasSelection.Default) with { Api = ApiChoice.DX11 }, dx, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 32));
-            T.True(dx.ExtraResults.Where(r => r.Id is "batching" or "flip" or "sync").All(r => r.Outcome != ExtraOutcome.Skipped), "the three checks run on DX11");
+            T.True(dx.ExtraResults.Where(r => r.Id is "batching" or "sync").All(r => r.Outcome != ExtraOutcome.Skipped), "the default checks run on DX11");
+            T.True(dx.ExtraResults.Single(r => r.Id == "flip").Outcome == ExtraOutcome.Skipped, "the flip check only with --extras all (1.6)");
+            var all = NewState();
+            Run(Opts(TuneMode.Quick, ExtrasSelection.AllParams) with { Api = ApiChoice.DX11 }, all, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 33));
+            T.True(all.ExtraResults.Single(r => r.Id == "flip").Outcome != ExtraOutcome.Skipped, "with --extras all it runs on DX11");
             T.True(dx.ExtraResults.Where(r => r.Id is "bg" or "spin").All(r => r.Outcome == ExtraOutcome.Skipped), "background workers and the spin wait: not by default");
         });
 

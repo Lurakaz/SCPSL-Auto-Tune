@@ -43,8 +43,8 @@ public static class CpuAffinity
     public const string KindCustom = "custom";
 
     /// <summary>
-    /// Fewest cores one CCD or the P-cores must keep, first core left out, to be measured: the game's main and render
-    /// threads and a few job workers need them.
+    /// Fewest cores one CCD or the P-cores must have to be measured: the game's main and render threads and a few job
+    /// workers need them.
     /// </summary>
     public const int MinCores = 4;
 
@@ -172,9 +172,6 @@ public static class CpuAffinity
     /// <summary>How many cores of <paramref name="cpu"/> the CPUs of <paramref name="mask"/> belong to.</summary>
     public static int CoresIn(CpuInfo cpu, ulong mask) => cpu.CoreMasks.Count(c => (c & mask) != 0);
 
-    /// <summary>Whether <paramref name="mask"/> includes the first core (CPU 0, or its SMT sibling).</summary>
-    public static bool UsesFirstCore(CpuInfo cpu, ulong mask) => ((cpu.FirstCoreMask != 0 ? cpu.FirstCoreMask : 1UL) & mask) != 0;
-
     /// <summary>Null when the game's CPUs can be set on <paramref name="cpu"/>, else why not.</summary>
     private static string? Unusable(CpuInfo cpu)
     {
@@ -184,11 +181,11 @@ public static class CpuAffinity
         return null;
     }
 
-    private const string FirstCoreFree = "; the first core stays free for Windows";
-
     /// <summary>
-    /// The CCD a game belongs on (the one with the 3D V-Cache, else the first) on AMD CPUs with two, without the first
-    /// core; null on other CPUs or when fewer than <paramref name="minCores"/> cores would be left.
+    /// The CCD a game belongs on (the one with the 3D V-Cache, else the first) on AMD CPUs with two, all of it: AMD's
+    /// chipset driver keeps games on the whole V-Cache CCD, its first core included, and keeping the game off the first
+    /// core never measured faster on users' PCs (twice about 3% slower on a Ryzen 7 7800X3D). Null on other CPUs or
+    /// when the CCD has fewer than <paramref name="minCores"/> cores.
     /// </summary>
     private static AffinityOption? Ccd(CpuInfo cpu, int minCores)
     {
@@ -200,46 +197,42 @@ public static class CpuAffinity
                   ?? (unequal ? cpu.L3Domains.OrderByDescending(d => d.SizeBytes).ThenBy(d => d.Index).First()
                               : cpu.L3Domains.OrderBy(d => d.Index).First());
         if (ccd.Group != 0) return null;
-        ulong whole = ccd.Mask & cpu.AllMask;
-        ulong m = whole & ~cpu.FirstCoreMask;
+        ulong m = ccd.Mask & cpu.AllMask;
         if (m == 0 || m == cpu.AllMask || CoresIn(cpu, m) < minCores) return null;
-        bool freed = m != whole;
         if (ccd.IsX3D)
-            return new AffinityOption(KindCcd, "the 3D V-Cache CCD" + (freed ? " but its first core" : ""), m,
-                "the CCD with the 3D V-Cache, where AMD's chipset driver is meant to keep games (it does not recognise every game)" +
-                (freed ? FirstCoreFree : ""));
+            return new AffinityOption(KindCcd, "the 3D V-Cache CCD", m,
+                "the CCD with the 3D V-Cache, where AMD's chipset driver is meant to keep games (it does not recognise every game, and " +
+                "parks the other CCD only with its Game Mode settings)");
         if (unequal)
-            return new AffinityOption(KindCcd, "the cores with the larger L3 cache" + (freed ? " but the first" : ""), m,
+            return new AffinityOption(KindCcd, "the cores with the larger L3 cache", m,
                 "the core complex with the larger L3 cache: on Ryzen AI chips these are the full-size Zen 5 cores, which clock higher than " +
-                "the compact Zen 5c cores (AMD's closest thing to Intel's E-cores)" + (freed ? FirstCoreFree : ""));
-        return new AffinityOption(KindCcd, "the first CCD" + (freed ? " but its first core" : ""), m,
-            "one CCD, so the game's threads share data within it instead of over the slower link between the two" + (freed ? FirstCoreFree : ""));
+                "the compact Zen 5c cores (AMD's closest thing to Intel's E-cores)");
+        return new AffinityOption(KindCcd, "the first CCD", m,
+            "one CCD, so the game's threads share data within it instead of over the slower link between the two");
     }
 
     /// <summary>
-    /// The performance cores of a hybrid CPU without the first core, or null: Intel's P-cores (not the E-cores), or on
-    /// AMD chips with two kinds of cores the full-size Zen cores (not the compact Zen 4c/5c ones).
+    /// The performance cores of a hybrid CPU, all of them, or null: Intel's P-cores (not the E-cores), or on AMD chips
+    /// with two kinds of cores the full-size Zen cores (not the compact Zen 4c/5c ones). The first core stays in: the set
+    /// measures avoiding the slower cores, nothing else.
     /// </summary>
     private static AffinityOption? PCores(CpuInfo cpu, int minCores)
     {
         if (!cpu.IsHybrid || cpu.PerformanceMask == 0) return null;
-        ulong whole = cpu.PerformanceMask & cpu.AllMask;
-        ulong m = whole & ~cpu.FirstCoreMask;
+        ulong m = cpu.PerformanceMask & cpu.AllMask;
         if (m == 0 || m == cpu.AllMask || CoresIn(cpu, m) < minCores) return null;
-        bool freed = m != whole;
         if (cpu.Vendor == CpuVendor.Amd)
-            return new AffinityOption(KindPCores, "the full-size cores" + (freed ? " but the first" : ""), m,
+            return new AffinityOption(KindPCores, "the full-size cores", m,
                 "the full-size Zen cores: the compact Zen c cores clock lower and have less cache, much like Intel's E-cores, and the game's " +
-                "job workers can land on them" + (freed ? FirstCoreFree : ""));
-        return new AffinityOption(KindPCores, "the P-cores" + (freed ? " but the first" : ""), m,
-            "the performance cores: Windows should give a game the P-cores, but its job workers can still land on the slower E-cores" +
-            (freed ? FirstCoreFree : ""));
+                "job workers can land on them");
+        return new AffinityOption(KindPCores, "the P-cores", m,
+            "the performance cores: Windows should give a game the P-cores, but its job workers can still land on the slower E-cores");
     }
 
     /// <summary>
     /// The CPU's kinds of cores in words, and which ones the CPU affinity test keeps the game on: Intel's P- and
     /// E-cores, AMD's full-size and compact cores, AMD's two CCDs (one with 3D V-Cache), or one kind of core (most
-    /// desktop Ryzen, older Intel), where the closest thing to avoiding E-cores is keeping the game off the first core.
+    /// desktop Ryzen, older Intel), where Windows' own scheduling is what measured best on users' PCs.
     /// </summary>
     public static string CoreTypesWords(CpuInfo cpu)
     {
@@ -260,8 +253,7 @@ public static class CpuAffinity
             return (cpu.L3Domains.Select(d => d.SizeBytes).Distinct().Count() > 1 && !cpu.L3Domains.Any(d => d.IsX3D)
                 ? "two core complexes: " : "two CCDs: ") + string.Join(" and ", parts);
         }
-        return $"{cpu.CoreMasks.Count} cores of one kind: no E-cores to avoid (keeping the game off the first core, which Windows uses most, " +
-               "is the closest thing)";
+        return $"{cpu.CoreMasks.Count} cores of one kind: no E-cores or second CCD for the game to avoid";
     }
 
     /// <summary>Every core but the first, or null when fewer than <paramref name="minCores"/> would be left.</summary>
@@ -274,18 +266,19 @@ public static class CpuAffinity
     }
 
     /// <summary>
-    /// One logical processor of each core but the first, on CPUs with SMT/Hyper-Threading (the cores' second threads
-    /// left to everything else), or null.
+    /// One logical processor of each core, on CPUs with SMT/Hyper-Threading (the cores' second threads left to everything
+    /// else), or null: much like SMT/Hyper-Threading off for the game alone, which reviews measured a few percent faster
+    /// in games on some CPUs and no different on others.
     /// </summary>
     private static AffinityOption? OnePerCore(CpuInfo cpu, int minCores)
     {
         if (!cpu.CoreMasks.Any(c => BitOperations.PopCount(c) > 1)) return null;
         ulong m = 0;
-        foreach (var core in cpu.CoreMasks.Skip(1)) m |= core & (~core + 1);   // the core's lowest CPU
+        foreach (var core in cpu.CoreMasks) m |= core & (~core + 1);   // the core's lowest CPU
         if (m == 0 || CoresIn(cpu, m) < minCores) return null;
-        return new AffinityOption(KindOnePerCore, "one thread of each core but the first", m,
+        return new AffinityOption(KindOnePerCore, "one thread of each core", m,
             "one thread of each core: the game's threads never share a core with each other and the cores' second threads are left to " +
-            "everything else, much like SMT/Hyper-Threading off for the game alone" + FirstCoreFree);
+            "everything else, much like SMT/Hyper-Threading off for the game alone");
     }
 
     /// <summary>
@@ -298,7 +291,11 @@ public static class CpuAffinity
     private static AffinityOption? Compact(CpuInfo cpu, int cores)
     {
         ulong group = (PCores(cpu, MinCoresForTest) ?? Ccd(cpu, MinCoresForTest))?.Mask ?? (cpu.AllMask & ~cpu.FirstCoreMask);
-        var inGroup = cpu.CoreMasks.Where(c => c != 0 && (c & group) == c && (c & cpu.FirstCoreMask) == 0).ToList();
+        List<ulong> Off(ulong g) => cpu.CoreMasks.Where(c => c != 0 && (c & g) == c && (c & cpu.FirstCoreMask) == 0).ToList();
+        var inGroup = Off(group);
+        // CCDs that are all alike (a Ryzen 5 3600's two CCXs of 3 cores): any cores will do when one CCD is too small.
+        bool alike = !cpu.IsHybrid && !cpu.L3Domains.Any(d => d.IsX3D) && cpu.L3Domains.Select(d => d.SizeBytes).Distinct().Count() <= 1;
+        if (inGroup.Count <= cores && alike) inGroup = Off(cpu.AllMask);
         if (inGroup.Count <= cores) return null;
         ulong m = 0;
         foreach (var c in inGroup.TakeLast(cores)) m |= c;
@@ -309,15 +306,15 @@ public static class CpuAffinity
             { Workers = workers };
     }
 
-    /// <summary>CPUs someone named for the CPU affinity test (slauto-tune affinity 2-15).</summary>
+    /// <summary>CPUs someone named for the CPU affinity test (scpsl-auto-tune affinity 2-15).</summary>
     public static AffinityOption Custom(ulong mask) => new(KindCustom, Words(mask), mask, "the CPUs you chose");
 
     /// <summary>
-    /// The CPUs a tune measures the game on, against Windows' own scheduling, after its final check. Every set leaves
-    /// the first core (CPU 0 and its SMT sibling) free, and none is empty: on AMD CPUs with two CCDs the CCD with the
-    /// 3D V-Cache (else the first one); on Intel hybrid CPUs the P-cores; on other CPUs with at least
-    /// <see cref="MinCoresForReserve"/> cores (with <paramref name="closer"/>, --affinity-check: 4) every core but the
-    /// first. Null when there is nothing to measure on this CPU (<paramref name="skip"/> says why).
+    /// The CPUs a tune measures the game on, against Windows' own scheduling, after its final check: on AMD CPUs with two
+    /// CCDs the whole CCD with the 3D V-Cache (else the first one); on Intel hybrid CPUs all the P-cores (AMD's
+    /// full-size cores on chips with compact ones); on other CPUs, with <paramref name="closer"/> (--affinity-check),
+    /// every core but the first when at least <see cref="MinCoresForTest"/> stay. Null when there is nothing to measure
+    /// on this CPU (<paramref name="skip"/> says why).
     /// </summary>
     public static AffinityOption? Plan(CpuInfo cpu, bool closer, out string skip)
     {
@@ -325,13 +322,14 @@ public static class CpuAffinity
         if (skip.Length > 0) return null;
         var plan = PCores(cpu, MinCores) ?? Ccd(cpu, MinCores);
         if (plan != null) return plan;
-        // Cores all of one kind: keeping the game off the first core never measured faster (Ryzen 7 7800X3D four times,
-        // 9800X3D once, all within 1%), so tunes leave it to the CPU affinity test unless --affinity-check asks.
+        // Cores all of one kind: keeping the game off the first core never measured faster on users' PCs (Ryzen 7 7700
+        // twice, 9800X3D, 5700G and 7800X3D within noise; the 7800X3D twice about 3% slower in a quick round), so tunes
+        // leave it to the CPU affinity test unless --affinity-check asks.
         bool kinds = cpu.IsHybrid || cpu.IsMultiCcd || PCores(cpu, MinCoresForTest) != null || Ccd(cpu, MinCoresForTest) != null;
         if (!closer && !kinds)
         {
-            skip = "this CPU's cores are all of one kind, where keeping the game off the first core has never measured faster; the CPU affinity & " +
-                   "priority test (menu 4) measures it and smaller sets of cores (--affinity-check runs it in the tune)";
+            skip = "this CPU's cores are all of one kind, and keeping the game off the first core never measured faster on users' PCs (menu 4 " +
+                   "measures it, or --affinity-check)";
             return null;
         }
         int need = closer ? MinCoresForTest + 1 : MinCoresForReserve;
@@ -345,10 +343,10 @@ public static class CpuAffinity
     }
 
     /// <summary>
-    /// The CPU sets the CPU affinity test measures (slauto-tune affinity), each leaving the first core free: the CCD,
-    /// the P-cores or AMD's full-size cores where the CPU has them, every core but the first, one thread per core (with
-    /// SMT/Hyper-Threading), and only 4 and only 3 cores (with job workers sized to them). Empty when the CPU has too few
-    /// cores (<paramref name="skip"/> says why).
+    /// The CPU sets the CPU affinity test measures (scpsl-auto-tune affinity): the whole CCD with the V-Cache (or the
+    /// first), the P-cores or AMD's full-size cores where the CPU has them, every core but the first, one thread of each
+    /// core (with SMT/Hyper-Threading), and only 4 and only 3 cores off the first one (with job workers sized to them).
+    /// Empty when the CPU has too few cores (<paramref name="skip"/> says why).
     /// </summary>
     public static List<AffinityOption> TestOptions(CpuInfo cpu, out string skip)
     {
@@ -359,8 +357,8 @@ public static class CpuAffinity
         {
             if (o != null && list.All(x => x.Mask != o.Mask)) list.Add(o);
         }
-        // The test may keep the game on as few as MinCoresForTest cores (a tune on MinCores): laptops with 4 full-size
-        // cores, or 4 P-cores, have 3 left once the first core is free.
+        // The test may keep the game on as few as MinCoresForTest cores (a tune needs MinCores): three are enough for the
+        // game's main and render threads and one job worker.
         // The P-cores first: on AMD chips with two kinds of cores the same CPUs are also the complex with the larger L3,
         // and "the full-size cores" says better what they are.
         Add(PCores(cpu, MinCoresForTest));
@@ -373,20 +371,19 @@ public static class CpuAffinity
         Add(Compact(cpu, 4));
         Add(Compact(cpu, 3));
         if (list.Count == 0)
-            skip = $"this CPU has {cpu.CoreMasks.Count} cores: with the first one left free the game would keep fewer than {MinCoresForTest}";
+            skip = $"this CPU has {cpu.CoreMasks.Count} cores: every set the test measures would keep the game on fewer than {MinCoresForTest}";
         return list;
     }
 
     /// <summary>
     /// Why the CPU affinity test cannot measure <paramref name="mask"/> (CPUs someone chose), or null when it can: it
-    /// must name CPUs this PC has, leave the first core free, and keep at least <see cref="MinCoresForTest"/> cores.
+    /// must name CPUs this PC has, not all of them, and keep at least <see cref="MinCoresForTest"/> cores.
     /// </summary>
     public static string? TestProblem(ulong mask, CpuInfo cpu)
     {
         if (Problem(mask, cpu) is string p) return p;
         if (Unusable(cpu) is string u) return u;
-        if (UsesFirstCore(cpu, mask))
-            return $"it includes the first core ({Words(cpu.FirstCoreMask)}), which the test always leaves free for Windows";
+        if (cpu.AllMask != 0 && mask == cpu.AllMask) return "it names every CPU, which is what the test compares the sets with";
         int cores = CoresIn(cpu, mask);
         if (cores < MinCoresForTest)
             return $"it keeps the game on {cores} core{(cores == 1 ? "" : "s")}; the game needs at least {MinCoresForTest}";

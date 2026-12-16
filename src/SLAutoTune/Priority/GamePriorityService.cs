@@ -9,19 +9,24 @@ using SLAutoTune.UI;
 namespace SLAutoTune.Priority;
 
 /// <summary>
-/// Game priority: a scheduled task (<see cref="GamePriorityTask.Name"/>) that runs SL Auto-Tune's background agent as
+/// Game priority: a scheduled task (<see cref="GamePriorityTask.Name"/>) that runs SCPSL Auto-Tune's background agent as
 /// SYSTEM from a copy in Program Files, so it can set the game's I/O and GPU priority (which need administrator rights)
-/// each time the game starts, without SL Auto-Tune itself running. Its files live in a folder only administrators can
+/// each time the game starts, without SCPSL Auto-Tune itself running. Its files live in a folder only administrators can
 /// change (a program that runs as SYSTEM must never run or read anything a normal user could replace).
 /// </summary>
 public static class GamePriorityService
 {
-    public static string InstallDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SL Auto-Tune");
-    public static string AgentExe => Path.Combine(InstallDir, "slauto-tune.exe");
+    public static string InstallDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SCPSL Auto-Tune");
+    public static string AgentExe => Path.Combine(InstallDir, "scpsl-auto-tune.exe");
     public static string SettingsPath => Path.Combine(InstallDir, "game-priority.json");
     public static string StatusPath => Path.Combine(InstallDir, "agent-status.json");
     public static string LogPath => Path.Combine(InstallDir, "agent.log");
     public static string PausePath => Path.Combine(InstallDir, "pause.json");
+
+    /// <summary>Game priority as versions before 1.6 (SL Auto-Tune) installed it: moved to the names above (<see cref="MoveFromLegacy"/>).</summary>
+    private static string LegacyInstallDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "SL Auto-Tune");
+    private static string LegacyAgentExe => Path.Combine(LegacyInstallDir, "slauto-tune.exe");
+    private static string LegacySettingsPath => Path.Combine(LegacyInstallDir, "game-priority.json");
 
     /// <summary>What is installed, and what the background task reported.</summary>
     public sealed record State(bool Installed, bool TaskExists, GamePrioritySettings? Settings, bool AgentRunning, GamePriorityAgentStatus? Status, string? Problem)
@@ -58,7 +63,7 @@ public static class GamePriorityService
     }
 
     /// <summary>
-    /// After SL Auto-Tune wrote a new boot.config <paramref name="doc"/> (a tune's result, a set of CPUs' job workers):
+    /// After SCPSL Auto-Tune wrote a new boot.config <paramref name="doc"/> (a tune's result, a set of CPUs' job workers):
     /// Keep boot.config, when on, keeps that file from now on instead of the lines it kept before. True when updated.
     /// </summary>
     public static bool KeepNewBootConfig(BootConfigDocument doc)
@@ -73,7 +78,7 @@ public static class GamePriorityService
     }
 
     /// <summary>
-    /// After SL Auto-Tune changed one line of boot.config (the job workers of a set of CPUs): Keep boot.config, when on,
+    /// After SCPSL Auto-Tune changed one line of boot.config (the job workers of a set of CPUs): Keep boot.config, when on,
     /// keeps that line from now on (the other kept lines stay as they are). True when updated.
     /// </summary>
     public static bool KeepLine(string key, string? value)
@@ -88,7 +93,7 @@ public static class GamePriorityService
 
     /// <summary>
     /// The lines Keep boot.config would keep from the game's boot.config as it is now, or null when it has nothing tuned
-    /// to keep (SL Auto-Tune has not changed it: it matches the original in every line kept) or cannot be read.
+    /// to keep (SCPSL Auto-Tune has not changed it: it matches the original in every line kept) or cannot be read.
     /// </summary>
     public static List<BootLine>? TunedBootLines(Game.GameInstall game)
     {
@@ -107,26 +112,94 @@ public static class GamePriorityService
     }
 
     /// <summary>
-    /// Game priority installed by an older version of SL Auto-Tune: its background task is updated to this version (its
+    /// Game priority installed by an older version of SCPSL Auto-Tune: its background task is updated to this version (its
     /// fixes, and what new settings need), with the same settings. Quietly does nothing otherwise.
     /// </summary>
     public static void UpdateIfOutdated(ConsoleUi ui)
     {
         try
         {
+            MoveFromLegacy(ui);
             if (!File.Exists(SettingsPath)) return;
             var st = Read(checkTask: false);
             if (st.Settings is not { } settings || settings.Problem() != null) return;
             if (!System.Version.TryParse(settings.ToolVersion, out var installed) || !System.Version.TryParse(App.Version, out var mine) ||
                 installed >= mine)
                 return;
+            string was = settings.ToolVersion;   // Install sets it to this version
             Install(ui, settings);
-            ui.Info($"Game priority: its background task was updated from version {settings.ToolVersion} to {App.Version}.");
+            ui.Info($"Game priority: its background task was updated from version {was} to {App.Version}.");
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or Win32Exception)
         {
             ui.Warn("Game priority: its background task could not be updated to this version: " + ex.Message);
         }
+    }
+
+    /// <summary>
+    /// Game priority installed by a version before 1.6 (SL Auto-Tune: its folder "SL Auto-Tune" in Program Files, its task
+    /// SLAutoTune-GamePriority): installed again under this version's names with the same settings, then the old task and
+    /// folder removed. If that fails, the old one runs on as it was. Quietly does nothing when there is none.
+    /// </summary>
+    private static void MoveFromLegacy(ConsoleUi ui)
+    {
+        // The folder first: no process started when there is nothing to move (the usual case).
+        if (!Directory.Exists(LegacyInstallDir)) return;
+        bool legacyTask = Schtasks($"/Query /TN \"{GamePriorityTask.LegacyName}\"", out _);
+        GamePrioritySettings? settings = null;
+        string? problem = null;
+        try
+        {
+            if (File.Exists(LegacySettingsPath)) settings = Json.Deserialize<GamePrioritySettings>(File.ReadAllText(LegacySettingsPath));
+            problem = settings == null ? "no settings" : settings.Problem();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            problem = "its settings could not be read: " + ex.Message;
+        }
+        if (legacyTask) Schtasks($"/End /TN \"{GamePriorityTask.LegacyName}\"", out _);
+        StopProcesses(LegacyAgentExe);
+        if (settings != null && problem == null && !File.Exists(SettingsPath))
+        {
+            try
+            {
+                Install(ui, settings);
+                ui.Info("Game priority: moved to SCPSL Auto-Tune's folder in Program Files and its new task, with the same settings.");
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                if (legacyTask) Schtasks($"/Run /TN \"{GamePriorityTask.LegacyName}\"", out _);
+                ui.Warn($"Game priority: it could not be moved to SCPSL Auto-Tune's folder ({ex.Message}); it keeps running as an earlier version installed it.");
+                return;
+            }
+        }
+        else if (problem != null && File.Exists(LegacySettingsPath) && !File.Exists(SettingsPath))
+        {
+            ui.Warn($"Game priority from an earlier version was removed ({problem}): turn it on again in menu 7 if you want it.");
+        }
+        RemoveLegacy(legacyTask);
+    }
+
+    /// <summary>The old task and the files of the old folder deleted (a file still in use at the next restart).</summary>
+    private static List<string> RemoveLegacy(bool legacyTask)
+    {
+        var removed = new List<string>();
+        if (legacyTask && Schtasks($"/Delete /TN \"{GamePriorityTask.LegacyName}\" /F", out _))
+            removed.Add($"an earlier version's task ({GamePriorityTask.LegacyName}) deleted");
+        if (!Directory.Exists(LegacyInstallDir)) return removed;
+        StopProcesses(LegacyAgentExe);
+        foreach (var f in new[] { "game-priority.json", "agent-status.json", "agent.log", "pause.json", "task.xml", "slauto-tune.exe.new", "slauto-tune.exe" })
+        {
+            string path = Path.Combine(LegacyInstallDir, f);
+            if (File.Exists(path) && !TryDelete(path)) MoveFileEx(path, null, MOVEFILE_DELAY_UNTIL_REBOOT);
+        }
+        try
+        {
+            if (Directory.Exists(LegacyInstallDir) && !Directory.EnumerateFileSystemEntries(LegacyInstallDir).Any()) Directory.Delete(LegacyInstallDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        removed.Add($"an earlier version's folder {LegacyInstallDir} removed" + (Directory.Exists(LegacyInstallDir) ? " (the rest goes at the next restart)" : ""));
+        return removed;
     }
 
     /// <summary>The background agent runs now.</summary>
@@ -137,17 +210,21 @@ public static class GamePriorityService
         return procs.Count > 0;
     }
 
-    /// <summary>The background agent's processes (the copy in Program Files running), never this process.</summary>
-    public static List<Process> AgentProcesses()
+    /// <summary>
+    /// The background agent's processes (the copy in Program Files running, or the copy at <paramref name="exe"/>),
+    /// never this process.
+    /// </summary>
+    public static List<Process> AgentProcesses(string? exe = null)
     {
+        exe ??= AgentExe;
         var list = new List<Process>();
-        foreach (var p in Process.GetProcessesByName("slauto-tune"))
+        foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
         {
             bool ours = false;
             try
             {
                 ours = p.Id != Environment.ProcessId &&
-                       GamePrioritySettings.SamePath(Platform.Native.ProcessImagePath(p.Id) ?? "", AgentExe);
+                       GamePrioritySettings.SamePath(Platform.Native.ProcessImagePath(p.Id) ?? "", exe);
             }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
             if (ours) list.Add(p);
@@ -201,7 +278,7 @@ public static class GamePriorityService
             if (AgentRunning()) return;
             Thread.Sleep(250);
         }
-        ui.Warn("Game priority: the background task did not start within 10 seconds; it starts with Windows next time. 'slauto-tune priority' shows its state.");
+        ui.Warn("Game priority: the background task did not start within 10 seconds; it starts with Windows next time. 'scpsl-auto-tune priority' shows its state.");
     }
 
     /// <summary>
@@ -232,6 +309,9 @@ public static class GamePriorityService
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             removed.Add($"its folder {InstallDir} removed" + (Directory.Exists(InstallDir) ? " (the rest goes at the next restart)" : ""));
         }
+        bool legacyTask = Schtasks($"/Query /TN \"{GamePriorityTask.LegacyName}\"", out _);
+        if (legacyTask) Schtasks($"/End /TN \"{GamePriorityTask.LegacyName}\"", out _);
+        removed.AddRange(RemoveLegacy(legacyTask));
         return removed;
     }
 
@@ -239,7 +319,13 @@ public static class GamePriorityService
     private static void StopAgent()
     {
         if (TaskExists()) Schtasks($"/End /TN \"{GamePriorityTask.Name}\"", out _);
-        foreach (var p in AgentProcesses())
+        StopProcesses(AgentExe);
+    }
+
+    /// <summary>Waits briefly for the agent copy at <paramref name="exe"/> to end, then ends it.</summary>
+    private static void StopProcesses(string exe)
+    {
+        foreach (var p in AgentProcesses(exe))
         {
             try
             {
@@ -268,7 +354,7 @@ public static class GamePriorityService
     }
 
     /// <summary>
-    /// While a benchmark session runs: tells the background agent to leave the games SL Auto-Tune starts alone (they get
+    /// While a benchmark session runs: tells the background agent to leave the games SCPSL Auto-Tune starts alone (they get
     /// the priority the run asks for). Null when Game priority is not installed. Dispose to end the pause; should the
     /// tool crash, the agent sees that the process in the file is gone.
     /// </summary>

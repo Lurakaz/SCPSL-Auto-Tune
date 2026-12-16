@@ -1,0 +1,196 @@
+using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Search;
+using SLAutoTune.Core.Util;
+
+namespace SLAutoTune.Tests;
+
+/// <summary>
+/// What the Intel tunes showed (1.6): on an i7-14700K every Vulkan launch crashed inside two capture hooks (OBS Studio's
+/// and Overwolf's) and every DirectX launch froze while connecting, and the tune stopped blaming Vulkan alone.
+/// </summary>
+public static class FailureTests
+{
+    private static TuneOptions Opts(TuneMode mode, GraphicsApi current) => new()
+    {
+        Mode = mode,
+        Api = ApiChoice.Auto,
+        CurrentApi = current,
+        ShaderCacheWarm = true,
+        AssumeYes = true,
+        RetryCooldownSeconds = 0,
+        AffinityCheck = AffinityCheck.Off,
+        PriorityCheck = false,
+    };
+
+    private static TuneState NewState() => new() { SessionId = "sim", Profile = ProfileTests.Ryzen7600X(), CreatedUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+
+    private static TuneResult Run(TuneOptions o, TuneState s, SimExecutor e)
+        => new Tuner(o, s, e, new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    private static readonly List<string> Hooks = new() { "OBS Studio (game capture)", "Overwolf (game capture)" };
+
+    /// <summary>A launch that crashed inside the two capture hooks, as the i7-14700K's Vulkan launches did.</summary>
+    private static RunOutcome HookCrash() => new()
+    {
+        Ok = false,
+        StartupFailure = true,
+        Hooks = new List<string>(Hooks),
+        CrashHooks = new List<string>(Hooks),
+        FailReason = "the game crashed while starting (exit code 0xC0000005, an access violation) (the crash went through OBS Studio's game capture " +
+                     "and Overwolf's game capture: close them or turn them off for SCP:SL) (simulated)",
+    };
+
+    public static void All()
+    {
+        T.Section("a graphics API the game cannot run");
+
+        T.Run("the API the game uses now crashes every time: the tune goes on with DirectX 11 and says so", () =>
+        {
+            var exec = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6100)
+            {
+                OutcomeOnLaunch = (_, c, _) => c.Api == GraphicsApi.Vulkan ? HookCrash() : null,
+            };
+            var state = NewState();
+            var res = Run(Opts(TuneMode.Full, GraphicsApi.Vulkan), state, exec);
+            T.True(state.Finished && res.Final.Api != GraphicsApi.Vulkan, "finished on an API that runs: " + res.Final.ShortName);
+            int vulkanLaunches = exec.Launched.Count(l => l.Config.Api == GraphicsApi.Vulkan);
+            T.Eq(3, vulkanLaunches, "three tries, no retries for a spell: a crash through a hook happens every time");
+            T.True(state.Notes.Any(n => n.Contains("could not run Vulkan", StringComparison.Ordinal) && n.Contains("started from DirectX 11", StringComparison.Ordinal)),
+                string.Join(" | ", state.Notes));
+            var api = state.Comparisons.Single(c => c.Phase == "api");
+            T.Eq(GraphicsApi.DX11, api.Baseline.Api, "DirectX 11 took the baseline's place");
+            T.True(api.Candidates.Select(c => c.Config.Api).SequenceEqual(new[] { GraphicsApi.DX12 }), "Vulkan is not tried again");
+        });
+
+        T.Run("only one API runs: it is tuned; none runs: the tune stops naming each with its reason", () =>
+        {
+            var only = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6200)
+            {
+                OutcomeOnLaunch = (_, c, _) => c.Api != GraphicsApi.DX12 ? HookCrash() : null,
+            };
+            var s1 = NewState();
+            var r1 = Run(Opts(TuneMode.Full, GraphicsApi.Vulkan), s1, only);
+            T.True(s1.Finished && r1.Final.Api == GraphicsApi.DX12, "DirectX 12, the one that runs: " + r1.Final.ShortName);
+            T.True(!s1.Comparisons.Any(c => c.Phase == "api"), "nothing to compare");
+
+            var none = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6300) { OutcomeOnLaunch = (_, _, _) => HookCrash() };
+            string? message = null;
+            try { Run(Opts(TuneMode.Full, GraphicsApi.Vulkan), NewState(), none); }
+            catch (TuneAbortedException ex) { message = ex.Message; }
+            T.True(message != null && message.StartsWith("the game could not run any graphics API: Vulkan: ", StringComparison.Ordinal) &&
+                   message.Contains("; DirectX 12: ", StringComparison.Ordinal) && message.Contains("; DirectX 11: ", StringComparison.Ordinal), message ?? "it should stop");
+            T.Eq(9, none.Launches, "three tries each, nothing more");
+        });
+
+        T.Run("a quick tune on Vulkan that crashes: DirectX 11 is tuned", () =>
+        {
+            var exec = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6400)
+            {
+                OutcomeOnLaunch = (_, c, _) => c.Api == GraphicsApi.Vulkan ? HookCrash() : null,
+            };
+            var state = NewState();
+            var res = Run(Opts(TuneMode.Quick, GraphicsApi.Vulkan), state, exec);
+            T.True(state.Finished && res.Final.Api == GraphicsApi.DX11, res.Final.ShortName);
+        });
+
+        T.Section("overlay and capture hooks");
+
+        T.Run("after their programs are closed, a failed run is tried again and not held against the setting", () =>
+        {
+            int closedOn = 0;
+            var exec = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6500)
+            {
+                // The first launch of 3 workers crashes through the hooks; the user agrees to close them (HooksClosed).
+                OutcomeOnLaunch = (n, c, p) =>
+                {
+                    if (closedOn != 0 || p != RunPurpose.Measure || c.IsStock || c.Workers != 3) return null;
+                    closedOn = n;
+                    var o = HookCrash();
+                    o.HooksClosed = true;
+                    return o;
+                },
+            };
+            var state = NewState();
+            Run(Opts(TuneMode.Quick, GraphicsApi.DX11), state, exec);
+            T.True(closedOn > 0 && state.Finished, "it happened, and the tune finished");
+            var w3 = state.Comparisons.First(c => c.Phase == "workers").Candidates.Single(c => c.Config.Workers == 3);
+            T.True(w3.FailReason == null && w3.Rounds.Count >= 2, "3 workers measured, not dropped");
+            var failed = state.Runs.Single(r => r.CrashHooks != null);
+            T.True(!failed.Counted && failed.Hooks!.SequenceEqual(Hooks), "the failed run is kept with its hooks, not counted");
+        });
+
+        T.Run("what a failed run says about the hooks in the game", () =>
+        {
+            var crash = new RunOutcome { Hooks = new() { "OBS Studio (game capture)", "Overwolf (game capture)", "NVIDIA's in-game overlay (capture)" },
+                                         CrashHooks = new() { "OBS Studio (game capture)", "Overwolf (game capture)" } };
+            T.Eq(" (the crash went through OBS Studio's game capture and Overwolf's game capture: close them or turn them off for SCP:SL)",
+                FailureText.Hooks(crash, crashed: true), "the hooks the crash went through");
+            var frozen = new RunOutcome { Frozen = true, Hooks = new() { "OBS Studio (game capture)", "NVIDIA's in-game overlay (capture)" } };
+            T.Eq(" (loaded into the game: OBS Studio (game capture); overlay and capture hooks are a common cause of freezes: close them if it happens again)",
+                FailureText.Hooks(frozen, crashed: false), "NVIDIA's overlay (on most NVIDIA PCs) is left out of the list");
+            T.Eq("", FailureText.Hooks(new RunOutcome { Hooks = new() { "NVIDIA's in-game overlay (capture)" } }, crashed: true), "only the common one: nothing");
+            T.Eq("NVIDIA's in-game overlay", PlayerLogParser.Possessive("NVIDIA's in-game overlay (capture)"), "possessive of a possessive");
+        });
+
+        T.Run("a Vulkan crash inside implicit layers: named as layers, with the variables that turn them off", () =>
+        {
+            // OBS Studio's manifest as it installs it (C:\ProgramData\obs-studio-hook\obs-vulkan64.json), Steam's overlay
+            // (only when Steam turns it on), and a manifest with two layers (its names and variable made up), one a meta
+            // layer without a DLL.
+            const string obs = "{ \"file_format_version\": \"1.1.2\", \"layer\": { \"name\": \"VK_LAYER_OBS_HOOK\", \"type\": \"GLOBAL\", " +
+                               "\"library_path\": \".\\\\graphics-hook64.dll\", \"api_version\": \"1.3.0\", \"implementation_version\": \"1\", " +
+                               "\"description\": \"Open Broadcaster Software hook\", \"functions\": { \"vkNegotiateLoaderLayerInterfaceVersion\": \"OBS_Negotiate\" }, " +
+                               "\"disable_environment\": { \"DISABLE_VULKAN_OBS_CAPTURE\": \"1\" } } }";
+            const string steam = "{ \"file_format_version\": \"1.0.0\", \"layer\": { \"name\": \"VK_LAYER_VALVE_steam_overlay_64\", " +
+                                 "\"library_path\": \"SteamOverlayVulkanLayer64.dll\", \"enable_environment\": { \"ENABLE_VK_LAYER_VALVE_steam_overlay_1\": \"1\" }, " +
+                                 "\"disable_environment\": { \"DISABLE_VK_LAYER_VALVE_steam_overlay_1\": \"1\" } } }";
+            const string two = "{ \"file_format_version\": \"1.0.1\", \"layers\": [ { \"name\": \"VK_LAYER_OW_HOOK\", \"library_path\": " +
+                               "\"C:/Program Files (x86)/Overwolf/0.169.0.22/obs/data/obs-plugins/win-capture/ow-graphics-hook64.dll\", " +
+                               "\"disable_environment\": { \"DISABLE_VULKAN_OW_OBS_CAPTURE\": \"1\" } }, { \"name\": \"VK_LAYER_META\", \"component_layers\": [ \"x\" ] } ] }";
+            var layers = VulkanLayer.Parse(obs).Concat(VulkanLayer.Parse(steam)).Concat(VulkanLayer.Parse(two)).ToList();
+            T.Eq(3, layers.Count, "the meta layer (no DLL) is left out");
+            T.Eq("graphics-hook64.dll", layers[0].LibraryFile, "a relative library path: its file name");
+            T.Eq("DISABLE_VULKAN_OBS_CAPTURE=1", layers[0].Off, "OBS's variable");
+            T.True(layers[0].AlwaysOn && !layers[1].AlwaysOn, "Steam's overlay loads only when Steam turns it on");
+            T.Eq("ow-graphics-hook64.dll", layers[2].LibraryFile, "a full path with forward slashes: its file name");
+
+            var hooks = new List<string> { "OBS Studio (game capture)", "Overwolf (game capture)" };
+            var matched = VulkanLayer.Match(hooks, layers);
+            T.Eq(2, matched.Count, "both crash hooks are layers");
+            T.Eq(0, VulkanLayer.Match(hooks, layers.Take(2).Skip(1).ToList()).Count, "an enable-only layer does not count");
+
+            var crash = new RunOutcome
+            {
+                Hooks = hooks, CrashHooks = hooks, CrashLayers = matched.Select(m => m.Hook).ToList(),
+                LayersOff = matched.Select(m => m.Layer.Off!).ToList(),
+            };
+            T.True(crash.CrashOnlyInLayers, "every crash hook is a layer");
+            T.Eq(" (the crash went through OBS Studio's game capture and Overwolf's game capture: on Vulkan they load into every game as layers, with their " +
+                 "programs closed too; to play SCP:SL on Vulkan, set the environment variables DISABLE_VULKAN_OBS_CAPTURE=1 and DISABLE_VULKAN_OW_OBS_CAPTURE=1 " +
+                 "(Windows: \"Edit environment variables for your account\") or uninstall them)", FailureText.Hooks(crash, crashed: true), "layers");
+            var one = new RunOutcome { CrashHooks = new() { "OBS Studio (game capture)" }, CrashLayers = new() { "OBS Studio (game capture)" } };
+            T.Eq(" (the crash went through OBS Studio's game capture: on Vulkan it loads into every game as a layer, with its program closed too; to play " +
+                 "SCP:SL on Vulkan, uninstall it)", FailureText.Hooks(one, crashed: true), "no variable known");
+            var mixed = new RunOutcome { CrashHooks = hooks, CrashLayers = new() { "OBS Studio (game capture)" } };
+            T.True(!mixed.CrashOnlyInLayers && FailureText.Hooks(mixed, crashed: true).EndsWith("close them or turn them off for SCP:SL)", StringComparison.Ordinal),
+                "one hook is not a layer: closing may help");
+        });
+
+        T.Section("join failures in words");
+
+        T.Run("where the game got stuck, whether the server saw it, and the --join-timeout hint only when it may be slow", () =>
+        {
+            var q = TimeSpan.FromSeconds(41);
+            var w = TimeSpan.FromSeconds(62);
+            // The i7-14700K's DirectX launches: "Connection IP set", then nothing; the server never saw it; the window hung.
+            T.Eq("the game froze while connecting (it had begun, but the benchmark server never saw it arrive): its window stopped responding and its log had not changed for 41 s",
+                FailureText.Join(JoinStage.LoadingMap, reachedServer: false, frozen: true, stalled: true, q, w), "frozen");
+            T.Eq("benchmark did not start: the client did not join within 62 s (it was still connecting: it had begun, but the benchmark server never saw it arrive, and its log had not changed for 41 s)",
+                FailureText.Join(JoinStage.LoadingMap, reachedServer: false, frozen: false, stalled: true, q, w), "stuck: no hint");
+            T.Eq("benchmark did not start: the client did not join within 62 s (it was still loading the map; raise the limit with --join-timeout if this PC is just slow)",
+                FailureText.Join(JoinStage.LoadingMap, reachedServer: true, frozen: false, stalled: false, q, w), "still loading: maybe slow");
+            T.True(FailureText.Join(JoinStage.LoggingIn, true, false, true, q, w).EndsWith("for 41 s; raise the limit with --join-timeout if this PC is just slow)", StringComparison.Ordinal),
+                "logging in: the login servers can be slow");
+        });
+    }
+}

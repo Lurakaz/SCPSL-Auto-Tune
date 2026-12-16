@@ -28,7 +28,7 @@ public static class PriorityCommand
         }
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
-        ui.Title("Game priority", "SL Auto-Tune " + App.Version);
+        ui.Title("Game priority", "SCPSL Auto-Tune " + App.Version);
         var state = GamePriorityService.Read();
         ShowStatus(app, game, state);
 
@@ -274,13 +274,13 @@ public static class PriorityCommand
         if (state.Problem != null) rows.Add(new[] { S("Problem   ", Dim), S(state.Problem, Bad) });
         if (state.Status?.Problem is string ap) rows.Add(new[] { S("Problem   ", Dim), S(ap, Bad) });
         rows.Add(new[] { S("Measured  ", Dim), S(measured is { } m ? "high priority " + m.Words()
-            : "high priority not measured yet (the full tune checks it; menu 4 measures it with more rounds)", Text) });
+            : "high priority not measured yet (every tune checks it; menu 4 measures it with more rounds)", Text) });
         if (cpus is { } cm)
             rows.Add(new[] { S("          ", Dim), S(cm.Faster ? $"CPUs: the game was faster kept on {cm.Title} (CPUs {cm.Cpus}) ({cm.Source})"
                 : $"CPUs: no set of CPUs was clearly faster ({cm.Source})", Text) });
         ui.Card("Game priority", state.On ? Tone.Good : Tone.Info, rows);
         ui.Wrapped("    ", $"{Cap(GamePriority.Title)} is {GamePriority.Words}: {GamePriority.Why}. A scheduled task ({Core.Util.GamePriorityTask.Name}) " +
-                           "sets it, and the CPUs if chosen, each time the game starts; it leaves the dedicated server and SL Auto-Tune's benchmark runs alone. " +
+                           "sets it, and the CPUs if chosen, each time the game starts; it leaves the dedicated server and SCPSL Auto-Tune's benchmark runs alone. " +
                            "Keep boot.config sets your tuned boot.config lines again when a game update puts the game's own file back.", Dim);
     }
 

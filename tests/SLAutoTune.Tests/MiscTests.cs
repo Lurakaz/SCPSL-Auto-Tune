@@ -9,42 +9,106 @@ public static class MiscTests
 {
     public static void All()
     {
-        T.Run("results folder: IP addresses, SteamIDs, names, the Windows user and PC name are hidden", () =>
+        T.Run("results folder: IP addresses, SteamIDs, names, the Windows user and PC name are never written", () =>
         {
-            const string server = "[2026-12-11 17:59:52.931 +03:00] Done, your server IP address is 203.0.113.77\n" +
-                                  "[2026-12-11 17:59:55.876 +03:00] Your server won't be visible on the public server list - (203.0.113.77)\n" +
-                                  "[x] 76561190000000001@steam authenticated from endpoint 127.0.0.1:57163. Player ID assigned: 3. Auth token serial number: AbCdEfGh-IjKlMnOp.\n" +
-                                  "[x] Nickname of 76561190000000001@steam is now the quiet one in blue.\n" +
-                                  "[x] 123456789012345678@discord joined\n";
+            var privacy = new PersonalData("Robin", "DESKTOP-ABC1234");
+            privacy.LearnName(PersonalData.RegistryNicknameOf(System.Text.Encoding.UTF8.GetBytes("13nickname::-%(|::Player DESKTOP-ABC1234\r\n")));
+            string[] server =
+            {
+                "[2026-12-11 17:59:52.931 +03:00] Done, your server IP address is 203.0.113.77",
+                "[2026-12-10 08:59:21.249 +11:00] Done, your server IP address is 2001:db8:1a2b:9000:8c8c:3d4e:5f60:7a8b",
+                "[2026-12-11 17:59:55.876 +03:00] Your server won't be visible on the public server list - (203.0.113.77)",
+                "[x] Requested challenge for incoming connection from endpoint 127.0.0.1:51631.",
+                "[x] Player 76561190000000001@steam preauthenticated from endpoint 127.0.0.1:57163.",
+                "[x] 76561190000000001@steam authenticated from endpoint 127.0.0.1:57163. Player ID assigned: 3. Auth token serial number: AbCdEfGh-IjKlMnOp.",
+                "[x] Nickname of 76561190000000001@steam is now the quiet one in blue.",
+                "[x] 123456789012345678@discord joined",
+                "[x] Config files loaded from C:\\Users\\Robin\\AppData\\Roaming\\SCP Secret Laboratory\\config/7790\\",
+                "[2026-12-16 00:17:29.179 -05:00] LocalAdmin v. 2.5.16, salt: Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv",
+            };
+            var s = server.Select(privacy.ServerLine).ToList();
+            T.True(s[0].EndsWith("server IP address is [ip]", StringComparison.Ordinal) && s[1].EndsWith("server IP address is [ip]", StringComparison.Ordinal), s[0] + " | " + s[1]);
+            T.True(s[2].EndsWith("list - ([ip])", StringComparison.Ordinal) && s[3].Contains("endpoint 127.0.0.1:51631"), s[2]);
+            T.True(s[4].Contains("Player [steamid]@steam preauthenticated") && s[5].Contains("serial number: [hidden]"), s[5]);
+            T.True(s[6].EndsWith("is now [name].", StringComparison.Ordinal) && s[7].Contains("[id]@discord"), s[6]);
+            T.True(s[8].Contains("C:\\Users\\[user]\\AppData") && s[9] == server[9], s[8]);
+            T.True(privacy.Names.Contains("the quiet one in blue"), "a name the server printed is learned");
+
             const string player = "Started Steam Client (Nightjar - 76561190000000001)\nOwner:Nightjar (76561190000000001)\n" +
-                                  "Connection IP set to 127.0.0.1, port: 7790\nConnecting to 198.51.100.76:7777!\n" +
-                                  "Driver 32.0.16.210 loaded, version 1.2.3.4\n" +
+                                  "IP Address:127.0.0.1:7790\nMembers(2/20):\nNightjar\nAb\n[T10] [DEBUG_SDAUTH] Auth ticket signed!\n" +
+                                  "[FROM SERVER] Hi Ab! You have been authenticated on this server.\n" +
+                                  "Connection IP set to 127.0.0.1, port: 7790\nConnecting to 198.51.100.76:7777!\nConnecting to [2001:db8::5]:7777\n" +
+                                  "Driver 32.0.16.210 loaded, version 1.2.3.4\nTime: 2026-12-10 09:04:58.337 +11:00\n" +
+                                  "07UserSettings_0A50_5000::-%(|::3\n" +
                                   "Vulkan PSO: cache data not found [path=C:/Users/Robin/AppData/Local/Temp/Northwood/SCPSL/vulkan_pso_cache.bin]\n" +
                                   "Launch arguments: \"c:\\program files (x86)\\steam\\SCPSL.exe\" -logFile C:\\Users\\John Smith\\x\\player.log\n" +
-                                  "Hello DESKTOP-ABC1234, Nightjar's Robinia\n";
-            const string registry = "07hint_keycard::-%(|::1\r\n13nickname::-%(|::Player DESKTOP-ABC1234\r\n00HideIP::-%(|::true\r\n";
-            const string json = "{\"sessionDir\": \"C:\\\\Users\\\\Robin\\\\Downloads\\\\results\\\\x\", \"driver\": \"32.0.16.210\"}";
-
-            var names = new HashSet<string>(Redactor.Names(server).Concat(Redactor.Names(player)).Concat(Redactor.Names(registry)));
-            T.True(names.SetEquals(new[] { "Nightjar", "the quiet one in blue", "Player DESKTOP-ABC1234" }), string.Join(" | ", names));
-
-            string s = Redactor.Redact(server, names, allIps: true, "Robin", "DESKTOP-ABC1234");
-            T.True(!s.Contains("203.0.113.77") && s.Contains("server IP address is [ip]") && s.Contains("list - ([ip])"), s);
-            T.True(s.Contains("[steamid]@steam authenticated from endpoint 127.0.0.1:57163") && s.Contains("serial number: [hidden]"), s);
-            T.True(s.Contains("is now [name].") && s.Contains("[id]@discord"), s);
-
-            string p = Redactor.Redact(player, names, allIps: false, "Robin", "DESKTOP-ABC1234");
-            T.True(!p.Contains("Nightjar") && !p.Contains("7656119") && !p.Contains("198.51.100.76") && p.Contains("Connecting to [ip]:7777!"), p);
+                                  "Hello DESKTOP-ABC1234, Nightjar's Robinia, the quiet one in blue\n";
+            string p = privacy.Log(player);
+            T.True(!p.Contains("Nightjar") && !p.Contains("7656119") && !p.Contains("Hi Ab!") && !p.Contains("\nAb\n"), p);
+            T.True(p.Contains("Owner:[name] ([steamid])") && p.Contains("Members(2/20):\n[name]\n[name]\n[T10] [DEBUG_SDAUTH]"), "member list hidden, the game's own line kept");
+            T.True(p.Contains("Connecting to [ip]:7777!") && p.Contains("Connecting to [[ip]]:7777") && p.Contains("IP Address:127.0.0.1:7790"), "IPs on address lines, loopback kept");
             T.True(p.Contains("Connection IP set to 127.0.0.1") && p.Contains("Driver 32.0.16.210 loaded, version 1.2.3.4"), "loopback and versions stay");
+            T.True(p.Contains("Time: 2026-12-10 09:04:58.337 +11:00") && p.Contains("07UserSettings_0A50_5000::-%(|::3"), "times and settings stay");
             T.True(p.Contains("C:/Users/[user]/AppData") && p.Contains(@"C:\Users\[user]\x\player.log") && p.Contains("[pc]") && p.Contains("Robinia"), p);
+            T.True(p.Contains("[name]'s Robinia, [name]") && !p.Contains("quiet one"), "names learned from the server's log too");
+            T.Eq(p, privacy.Log(p), "a second pass changes nothing");
 
-            string r = Redactor.Redact(registry, names, allIps: false);
-            T.Eq("07hint_keycard::-%(|::1\r\n13nickname::-%(|::[name]\r\n00HideIP::-%(|::true\r\n", r, "registry.txt: the nickname only");
+            var reg = System.Text.Encoding.UTF8.GetBytes("07hint_keycard::-%(|::1\r\n13nickname::-%(|::Player DESKTOP-ABC1234\r\n00HideIP::-%(|::true\r\n");
+            T.Eq("07hint_keycard::-%(|::1\r\n13nickname::-%(|::[name]\r\n00HideIP::-%(|::true\r\n", System.Text.Encoding.UTF8.GetString(PersonalData.Registry(reg)),
+                "registry.txt copy: the nickname only");
+            // Server-specific settings: every server joined is in a key, and what was typed there in a string value.
+            var servers = System.Text.Encoding.UTF8.GetBytes("07SrvSp_192.0.2.161_1_0::-%(|::0\r\n13SrvSp_198.51.100.14_5_-6232::-%(|::xd\r\n" +
+                "00SrvSp_203.0.113.90_3_57340::-%(|::true\r\n06SrvSp_2001:db8:c17:1234::1_4_58720::-%(|::0.75\r\n13SrvSp_play.example.net_2_7::-%(|::\r\n" +
+                "13translation_path::-%(|::English (default)\r\n20GameConsoleScale::-%(|::1179.047;;`'.+=;;660.5314\r\n13LastServer::-%(|::192.0.2.68:7777\r\n");
+            var hidden = PersonalData.Registry(servers);
+            T.Eq("07SrvSp_[ip]_1_0::-%(|::0\r\n13SrvSp_[ip]_5_-6232::-%(|::[hidden]\r\n00SrvSp_[ip]_3_57340::-%(|::true\r\n" +
+                 "06SrvSp_[ip]_4_58720::-%(|::0.75\r\n13SrvSp_[ip]_2_7::-%(|::\r\n13translation_path::-%(|::English (default)\r\n" +
+                 "20GameConsoleScale::-%(|::1179.047;;`'.+=;;660.5314\r\n13LastServer::-%(|::[ip]:7777\r\n", System.Text.Encoding.UTF8.GetString(hidden),
+                "registry.txt copy: the servers joined and what was typed there hidden, the settings kept");
+            T.True(ReferenceEquals(hidden, PersonalData.Registry(hidden)), "a second pass changes nothing");
+            var plain = System.Text.Encoding.UTF8.GetBytes("07hint_keycard::-%(|::1\n");
+            T.True(ReferenceEquals(plain, PersonalData.Registry(plain)), "nothing to hide: the same bytes");
+            var bomReg = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes("13nickname::-%(|::Robin\n")).ToArray();
+            T.Eq("\uFEFF13nickname::-%(|::[name]\n", System.Text.Encoding.UTF8.GetString(PersonalData.Registry(bomReg)), "a byte order mark is kept, the first line read");
 
-            string j = Redactor.Redact(json, null, allIps: false, "Robin", "PC");
-            T.Eq("{\"sessionDir\": \"C:\\\\Users\\\\[user]\\\\Downloads\\\\results\\\\x\", \"driver\": \"32.0.16.210\"}", j, "JSON paths");
+            // boot.config copies: a build name (Build name, menu 12, or another program's) hidden, the game's GUID kept.
+            string Boot(string text) => System.Text.Encoding.UTF8.GetString(PersonalData.BootConfig(System.Text.Encoding.UTF8.GetBytes(text)));
+            T.Eq("gfx-enable-gfx-jobs=1\r\nbuild-guid=[name]\r\njob-worker-count=3\r\n",
+                Boot("gfx-enable-gfx-jobs=1\r\nbuild-guid=<color=#1A6FBF><b>Lunarium</b></color>\r\njob-worker-count=3\r\n"), "a build name");
+            T.Eq("Build-GUID = [name]\n", Boot("Build-GUID = <b><color=#0000a0>L</color><color=#0024ae>u</color></b>\n"), "spaces and case as Unity reads them");
+            var shipped = System.Text.Encoding.UTF8.GetBytes("build-guid=ac0f95fd8a44465eaefbe62740a33b6f\nbuild-guid=\n");
+            T.True(ReferenceEquals(shipped, PersonalData.BootConfig(shipped)), "the game's GUID and an empty value stay: the same bytes");
+            T.Eq("build-guid=[name]", Boot("build-guid=stable"), "any other value counts as a name");
+            T.Eq(Boot("build-guid=Lunar\n"), Boot(Boot("build-guid=Lunar\n")), "a second pass changes nothing");
+            var bomBoot = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes("build-guid=Lunar\n")).ToArray();
+            var bomBack = PersonalData.BootConfig(bomBoot);
+            T.True(bomBack.Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }) && System.Text.Encoding.UTF8.GetString(bomBack, 3, bomBack.Length - 3) == "build-guid=[name]\n",
+                "a byte order mark is kept");
+            // The game prints the build-guid value as "Build:" and "Build GUID:" in its log.
+            string built = new PersonalData().Log("Build: <color=#1A6FBF><b>Lunarium</b></color>\r\nBuild info:\r\nBuild timestamp: 2026-10-29 20:59:21Z\r\n" +
+                                                  "Build GUID: <color=#1A6FBF><b>Lunarium</b></color>\r\nBuild GUID: ac0f95fd8a44465eaefbe62740a33b6f\r\n");
+            T.Eq("Build: [name]\r\nBuild info:\r\nBuild timestamp: 2026-10-29 20:59:21Z\r\nBuild GUID: [name]\r\nBuild GUID: ac0f95fd8a44465eaefbe62740a33b6f\r\n",
+                built, "the log's build lines");
+
+            // As Json.Serialize writes it: one property per line.
+            string json = Json.Serialize(new Dictionary<string, string>
+            {
+                ["sessionDir"] = @"C:\Users\Robin\Downloads\results\x",
+                ["driver"] = "32.0.16.210",
+                ["note"] = "server address 2001:db8:85a3::8a2e:370:7334",
+            });
+            string j = PersonalData.Clean(json);
+            var back = Json.Deserialize<Dictionary<string, string>>(j)!;
+            T.Eq(@"C:\Users\[user]\Downloads\results\x", back["sessionDir"], "JSON path");
+            T.Eq("32.0.16.210", back["driver"], "a version on a line about something else stays");
+            T.Eq("server address [ip]", back["note"], "an IPv6 address on a line about an address");
             T.True(Json.Deserialize<Dictionary<string, string>>(j) != null, "still valid JSON");
-            T.Eq(s, Redactor.Redact(s, names, allIps: true, "Robin", "DESKTOP-ABC1234"), "a second pass changes nothing");
+            T.Eq(j, PersonalData.Clean(j), "a second pass changes nothing");
+
+            foreach (var notAddress in new[] { "09:01:32", "::1", "::ffff:127.0.0.1", "fe80::1", "aa:bb:cc:dd:ee:ff", "12:34:56:78" })
+                T.True(!PersonalData.IsPersonalIpv6(notAddress), notAddress);
+            foreach (var address in new[] { "2001:db8:1a2b:9000:8c8c:3d4e:5f60:7a8b", "2001:db8::5", "fd12:3456:789a:1::1" })
+                T.True(PersonalData.IsPersonalIpv6(address), address);
         });
 
         T.Section("bench config specs");
@@ -52,7 +116,8 @@ public static class MiscTests
         {
             var p = ProfileTests.Ryzen7600X();
             T.Eq("vulkan w5 m6", ConfigSpec.Parse("vulkan,w5", p, null, null).ShortName, "workers override");
-            T.Eq("dx11 w2 m3 late", ConfigSpec.Parse("dx11", p, null, null).ShortName, "dx11 prior");
+            T.Eq("dx11 w2 m3", ConfigSpec.Parse("dx11", p, null, null).ShortName, "dx11 prior (Unity's default sync since 1.6)");
+            T.Eq("dx11 w2 m3 late", ConfigSpec.Parse("dx11 late", p, null, null).ShortName, "late-update sync by name");
             T.Eq("dx11 w3 m3", ConfigSpec.Parse("dx11 w3 nosync", p, null, null).ShortName, "nosync");
             T.Eq("vulkan w4 m6 sync=wait-for-present", ConfigSpec.Parse("vulkan:w4:m6:sync=wait-for-present", p, null, null).ShortName, "custom sync");
             T.True(ConfigSpec.Parse("stock,vulkan", p, null, null).IsStock, "stock");
@@ -72,7 +137,7 @@ public static class MiscTests
             T.Eq("threading mode 3 (legacy graphics jobs)", SLAutoTune.Core.Report.ConfigText.Change(vk, vk with { ThreadingMode = 3 }), "mode, full");
             T.Eq("threading mode 3", SLAutoTune.Core.Report.ConfigText.Change(vk, vk with { ThreadingMode = 3 }, brief: true), "mode, brief");
             T.Eq("DirectX 11", SLAutoTune.Core.Report.ConfigText.Change(vk, dx, brief: true), "API, brief");
-            T.Eq("DirectX 11 (2 workers, mode 3, late-update sync)", SLAutoTune.Core.Report.ConfigText.Change(vk, dx), "API, full");
+            T.Eq("DirectX 11 (2 workers, mode 3)", SLAutoTune.Core.Report.ConfigText.Change(vk, dx), "API, full");
             var flip = dx.WithSettings(ExtraParameters.FlipOption().Settings);
             T.Eq("DX11 flip model forced", SLAutoTune.Core.Report.ConfigText.Change(dx, flip), "flip added");
             T.Eq("without DX11 flip model forced", SLAutoTune.Core.Report.ConfigText.Change(flip, dx), "flip dropped (combined check)");
@@ -145,7 +210,44 @@ public static class MiscTests
                 @"D:\Steam\gameoverlayrenderer64.dll:gameoverlayrenderer64.dll (00007FFA4D6F0000)",
             };
             var hooks = SLAutoTune.Core.Util.PlayerLogParser.HookPrograms(lines);
-            T.True(hooks.SequenceEqual(new[] { "OBS Studio (game capture)", "CapFrameX overlay", "HudSight" }), string.Join(", ", hooks));
+            T.True(hooks.SequenceEqual(new[] { "OBS Studio (game capture)", "CapFrameX (overlay)", "HudSight (crosshair overlay)" }), string.Join(", ", hooks));
+        });
+
+        T.Run("a crash inside OBS Studio's and Overwolf's capture hooks is named (the i7-14700K's Vulkan crash)", () =>
+        {
+            // From a user's Player.log: every Vulkan launch crashed in NVIDIA's driver, called through both hooks.
+            var lines = new[]
+            {
+                "Screen: Exclusive fullscreen not supported on Vulkan",
+                "InitializeOrResetSwapChain 2560x1440 hdr=0 samples=1",
+                "Crash!!!",
+                @"C:\WINDOWS\System32\DriverStore\FileRepository\nvmdi.inf_amd64_d9379a506a4c3691\nvoglv64.dll:nvoglv64.dll (00007FFFA3200000), size: 48779264",
+                @"C:\ProgramData\obs-studio-hook\graphics-hook64.dll:graphics-hook64.dll (00007FF887400000), size: 315392 (result: 0)",
+                @"C:\Program Files (x86)\Overwolf\0.317.1.6\ow-graphics-vulkan.dll:ow-graphics-vulkan.dll (00007FF8873B0000), size: 294912",
+                @"C:\Users\[user]\AppData\Local\Overwolf\Extensions\x\obs\data\obs-plugins\win-capture\ow-graphics-hook64.dll:ow-graphics-hook64.dll (00007FF881DA0000)",
+                @"C:\Program Files (x86)\Overwolf\0.317.1.6\owclient.dll:owclient.dll (00007FFFFA870000), size: 4390912",
+                @"C:\WINDOWS\system32\nvspcap64.dll:nvspcap64.dll (00007FFFD15F0000), size: 1458176",
+                "",
+                "========== OUTPUTTING STACK TRACE ==================",
+                "",
+                "0x00007FFFA4061977 (nvoglv64) vkGetInstanceProcAddr",
+                "0x00007FFFA405F339 (nvoglv64) vkGetInstanceProcAddr",
+                "0x00007FF88740E96C (graphics-hook64) dummy_debug_proc",
+                "0x00007FF881DAB194 (ow-graphics-hook64) dummy_debug_proc",
+                "0x00007FFFCFC1FE72 (UnityPlayer) UnityMain",
+                "========== END OF STACKTRACE ===========",
+            };
+            var loaded = SLAutoTune.Core.Util.PlayerLogParser.HookPrograms(lines);
+            T.True(loaded.SequenceEqual(new[] { "OBS Studio (game capture)", "Overwolf (game capture)", "NVIDIA's in-game overlay (capture)" }), string.Join(", ", loaded));
+            var stack = SLAutoTune.Core.Util.PlayerLogParser.HooksInCrashStack(lines);
+            T.True(stack.SequenceEqual(new[] { "OBS Studio (game capture)", "Overwolf (game capture)" }), string.Join(", ", stack));
+            T.Eq("OBS Studio and Overwolf", SLAutoTune.Core.Util.PlayerLogParser.ProgramNames(stack), "names");
+            T.Eq("nvoglv64", SLAutoTune.Core.Util.CrashParsing.FromPlayerLogStack(lines)!.Module, "the top frame stays the crash module");
+            var live = SLAutoTune.Core.Util.PlayerLogParser.HookProgramsOfModules(new[] { "SCPSL.exe", "ow-graphics-vulkan.dll", "OWClient.dll", "GRAPHICS-HOOK64.DLL" });
+            T.True(live.SequenceEqual(new[] { "OBS Studio (game capture)", "Overwolf (overlay)" }), string.Join(", ", live));
+            // Medal's hook, loaded in one of that PC's crashed launches.
+            var medal = SLAutoTune.Core.Util.PlayerLogParser.HookProgramsOfModules(new[] { @"C:\Users\[user]\AppData\Local\Medal\HookDLL\MedalHook_17228\medal-hook64-v2.dll" });
+            T.True(medal.SequenceEqual(new[] { "Medal (clip recording)" }), string.Join(", ", medal));
         });
 
         T.Run("a Player.log line the game is still writing is not read during the run", () =>
@@ -403,7 +505,8 @@ public static class MiscTests
         T.Run("what was tested: changes the final check did not keep are marked, not shown as found", () =>
         {
             var p = ProfileTests.Ryzen7600X();
-            var prior = PriorRules.For(GraphicsApi.DX11, p).Config;   // w2 m3 late
+            // A 1.5 session: its DirectX 11 start had late-update sync (w2 m3 late).
+            var prior = PriorRules.For(GraphicsApi.DX11, p).Config with { JobsSync = ManagedKeys.LateUpdateSync };
             var tuned = prior with { JobsSync = null };
             SLAutoTune.Core.Search.CandidateResult Win(TuneConfig c) => new()
             {

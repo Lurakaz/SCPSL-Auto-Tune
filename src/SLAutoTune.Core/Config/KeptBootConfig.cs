@@ -6,13 +6,13 @@ namespace SLAutoTune.Core.Config;
 public sealed record BootLine(string Key, string? Value);
 
 /// <summary>
-/// Keep boot.config: the tuned lines of boot.config (the keys SL Auto-Tune manages), which Game priority's background
+/// Keep boot.config: the tuned lines of boot.config (the keys SCPSL Auto-Tune manages), which Game priority's background
 /// task sets again when a game update or Steam's file check puts the original file back. Every other line is left as
 /// the game ships it (its build-guid included).
 /// </summary>
 public static partial class KeptBootConfig
 {
-    /// <summary>The keys kept: those SL Auto-Tune tunes, and the dead lines it removes.</summary>
+    /// <summary>The keys kept: those SCPSL Auto-Tune tunes, and the dead lines it removes.</summary>
     public static IReadOnlyList<string> Keys =>
         ManagedKeys.All.Concat(ExtraParameters.OwnedKeys).Concat(ManagedKeys.InertRemoved.Select(x => x.Key))
                        .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -57,7 +57,7 @@ public static partial class KeptBootConfig
         var keys = new HashSet<string>(Keys, StringComparer.OrdinalIgnoreCase);
         foreach (var l in lines)
         {
-            if (!keys.Contains(l.Key)) return $"'{l.Key}' is not a key SL Auto-Tune keeps";
+            if (!keys.Contains(l.Key)) return $"'{l.Key}' is not a key SCPSL Auto-Tune keeps";
             if (l.Value != null && !SafeValue().IsMatch(l.Value)) return $"the value of {l.Key} has characters a boot.config value does not";
         }
         return null;

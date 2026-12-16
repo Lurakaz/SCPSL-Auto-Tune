@@ -15,7 +15,7 @@ public static class ReportBuilder
 {
     private static readonly CultureInfo Ci = CultureInfo.InvariantCulture;
 
-    public const string UndoCommand = "slauto-tune restore";
+    public const string UndoCommand = "scpsl-auto-tune restore";
     public const string UndoSteam = "Steam -> SCP: Secret Laboratory -> Properties -> Installed Files -> Verify integrity of game files";
 
     /// <summary>The "how to read this" lines, shared by the reports and the console.</summary>
@@ -40,7 +40,9 @@ public static class ReportBuilder
         "round varies by on this PC) or so much less smooth (1% lows at least 10% worse) that the rounds left could not " +
         "make it win. Replayed on 15 earlier tunes, that never stopped a setting that went on to win.",
         "Quick check (fine-tuning): one round first; only promising settings (+0.5% avg or +3% 1% lows) get the full test.",
-        "Final check: the tuned config against Northwood's stock config and the rule-based config, on fresh runs.",
+        "Final check: the tuned config against Northwood's stock config, and against your settings before the tune when " +
+        "your boot.config had settings of its own (or else the rule-based config), on fresh runs. Settings of your own are " +
+        "only replaced by something clearly faster than them: the tuned config, or stock when it was clearly faster than both.",
         "Not counted: a run that something outside the game slowed down, or in which the game window lost focus, is " +
         "measured again and never held against the setting. A run that failed is tried again; only a setting the game " +
         "fails with twice while it runs fine without it is dropped.",
@@ -60,11 +62,13 @@ public static class ReportBuilder
     /// <summary>How the CPU affinity test ran, and what the benchmark cannot show about it.</summary>
     public static readonly string[] AffinityTestHow =
     {
-        "Every set of CPUs leaves the first core (CPU 0, and its second thread with SMT/Hyper-Threading) free for Windows, " +
-        "which does much of its own work and handles many device interrupts there. The runs alternate between every CPU, " +
-        "as Windows schedules the game by default, and each set, so slow drift cancels out.",
+        "The sets: the P-cores or the CCD with the V-Cache (whole: AMD's own driver keeps games on the whole V-Cache CCD), " +
+        "every core but the first (CPU 0, and its second thread with SMT/Hyper-Threading, where Windows does much of its " +
+        "own work and handles many device interrupts), one thread of each core (like SMT off for the game alone), and a " +
+        "few cores off the first one. The runs alternate between every CPU, as Windows schedules the game by default, and " +
+        "each set, so slow drift cancels out.",
         "The benchmark runs with nothing else open. In real play Discord, a browser, voice chat and overlays need CPU time " +
-        "too, and leaving the first core to them can matter more there than here. To check it in real matches, record a " +
+        "too, and keeping the game off some cores can matter more there than here. To check it in real matches, record a " +
         "few with the setting and a few without it (Match recording, menu 6) and compare their hitches.",
     };
 
@@ -97,7 +101,7 @@ public static class ReportBuilder
     {
         var sb = new StringBuilder();
         string kind = TuneSummary.KindOf(s);
-        string title = $"SL Auto-Tune {(s.ToolVersion.Length > 0 ? s.ToolVersion + " " : "")}- {TuneSummary.Title(s)} report";
+        string title = $"SCPSL Auto-Tune {(s.ToolVersion.Length > 0 ? s.ToolVersion + " " : "")}- {TuneSummary.Title(s)} report";
         sb.AppendLine(title);
         sb.AppendLine(new string('=', Math.Max(title.Length, 78)));
         sb.AppendLine($"Session  {s.SessionId}" + (kind == "tune" ? $"  ({ModeLine(s)})" : $"  ({s.Rounds} rounds)"));
@@ -165,6 +169,14 @@ public static class ReportBuilder
             sb.AppendLine();
         }
 
+        if (kind == "tune" && s.PriorReasons.Count > 0)
+        {
+            Section(sb, "STARTING POINT");
+            AppendWrapped(sb, "  ", "  ", $"The search started from {ConfigText.Describe(s.Prior)} ({s.Prior.ShortName}), from what measured best on users' PCs:", 100);
+            foreach (var r in s.PriorReasons) AppendWrapped(sb, "  - ", "    ", r, 100);
+            sb.AppendLine();
+        }
+
         Section(sb, "HOW TO READ THIS");
         foreach (var line in HowToReadFor(s)) AppendWrapped(sb, "  - ", "    ", line, 100);
         sb.AppendLine();
@@ -209,7 +221,13 @@ public static class ReportBuilder
             return;
         }
         sb.AppendLine($"  Config       {ConfigText.Describe(s.Final)}");
-        sb.AppendLine($"               (short name: {s.Final.ShortName})");
+        if (KeptSettings(s) is string keptText)
+            AppendWrapped(sb, "               ", "               ", $"({keptText})", 100);
+        else
+            sb.AppendLine($"               (short name: {s.Final.ShortName})");
+        if (s.FinalVsCurrentPct is double vc && !s.KeptCurrent)
+            sb.AppendLine($"  vs yours     {Pct(vc)} average FPS" + (s.FinalVsCurrentLow1Pct is double vl ? $", {Pct(vl)} 1% lows" : "") +
+                          " (your boot.config before the tune)");
         if (s.FinalVsPriorPct is double vp && s.Final.Hash != s.Prior.Hash)
             sb.AppendLine($"  vs rule-based config  {Pct(vp)} average FPS (the starting point of the search)");
         if (s.ExtrasGainPct is double eg && s.BeforeExtras != null && s.Final.Hash != s.BeforeExtras.Hash)
@@ -221,8 +239,27 @@ public static class ReportBuilder
             AppendWrapped(sb, "  Priority     ", "               ", PriorityFinding(fp) + " Game priority (menu 7) sets it each time the game starts.", 100);
         sb.AppendLine(s.Applied
             ? $"  Applied      yes (see the changes below). Undo: {UndoCommand}"
-            : $"  Applied      no. Apply with: slauto-tune apply --from \"{s.SessionDir}\"");
+            : $"  Applied      no. Apply with: scpsl-auto-tune apply --from \"{SessionName(s)}\"");
     }
+
+    /// <summary>
+    /// The settings of a boot.config the tune kept as it was ("2 job workers, threading mode 3 ..."), from what the
+    /// tune read when it started; null when the result is not a kept file.
+    /// </summary>
+    public static string? KeptSettings(TuneState s)
+    {
+        if (s.Final is not { IsCurrent: true } kept || s.Profile.Game?.CurrentConfig is not { } file) return null;
+        string text = ConfigText.Describe(file with { Api = kept.Api });
+        string api = kept.Api.DisplayName() + ", ";
+        return text.StartsWith(api, StringComparison.Ordinal) ? text[api.Length..] : text;
+    }
+
+    /// <summary>
+    /// The session's folder name, which 'apply --from' finds in the results folder (the full path would name the
+    /// Windows user).
+    /// </summary>
+    public static string SessionName(TuneState s)
+        => s.SessionId.Length > 0 ? s.SessionId : Path.GetFileName(s.SessionDir.TrimEnd('\\', '/'));
 
     /// <summary>
     /// <paramref name="text"/> and where the launch option goes, wrapped, then the launch option on a line of its own
@@ -455,7 +492,7 @@ public static class ReportBuilder
         var (headline, tone) = TuneSummary.Headline(s);
         var sb = new StringBuilder();
         sb.Append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
-          .Append("<title>SL Auto-Tune - ").Append(E(TuneSummary.Title(s))).Append(' ').Append(E(s.SessionId)).Append("</title><style>")
+          .Append("<title>SCPSL Auto-Tune - ").Append(E(TuneSummary.Title(s))).Append(' ').Append(E(s.SessionId)).Append("</title><style>")
           .Append(":root{--bg:#0f1419;--card:#172029;--line:#263241;--text:#d9e2ec;--dim:#8796a8;--acc:#36c5d6;--good:#3fb27f;--bad:#e5534b;--neu:#d4a72c}")
           .Append("*{box-sizing:border-box}body{background:var(--bg);color:var(--text);font:15px/1.5 'Segoe UI',system-ui,sans-serif;margin:0;padding:2rem 1rem}")
           .Append("main{max-width:1100px;margin:auto}h1{font-size:1.6rem;margin:0 0 .25rem;letter-spacing:.04em}h1 b{color:var(--acc)}")
@@ -495,7 +532,11 @@ public static class ReportBuilder
         sb.Append("<div class=\"card hero ").Append(ToneClass(tone)).Append("\"><div class=\"big\">").Append(E(Capital(headline))).Append("</div>");
         if (kind == "tune" && s.Final != null)
         {
-            sb.Append("<div class=\"kv\"><div>Config</div><div>").Append(E(ConfigText.Describe(s.Final))).Append(" <span class=\"dim\">(").Append(E(s.Final.ShortName)).Append(")</span></div>");
+            sb.Append("<div class=\"kv\"><div>Config</div><div>").Append(E(ConfigText.Describe(s.Final))).Append(" <span class=\"dim\">(")
+              .Append(E(KeptSettings(s) ?? s.Final.ShortName)).Append(")</span></div>");
+            if (s.FinalVsCurrentPct is double vc && !s.KeptCurrent)
+                sb.Append("<div>vs yours</div><div>").Append(Delta(vc)).Append(" average FPS")
+                  .Append(s.FinalVsCurrentLow1Pct is double vl ? ", " + Delta(vl) + " 1% lows" : "").Append(" <span class=\"dim\">(your boot.config before the tune)</span></div>");
             sb.Append("<div>Why</div><div>").Append(E(s.FinalReason)).Append("</div>");
             if (s.FinalVsPriorPct is double vp && s.Final.Hash != s.Prior.Hash)
                 sb.Append("<div>vs rule-based</div><div>").Append(Delta(vp)).Append(" average FPS</div>");
@@ -503,7 +544,7 @@ public static class ReportBuilder
                 sb.Append("<div>CPU affinity</div><div>").Append(E(AffinityFinding(aff))).Append(' ').Append(KeepCpusHtml(aff.LaunchOption)).Append("</div>");
             if (s.Priority is { Outcome: AffinityOutcome.Faster } prio)
                 sb.Append("<div>Priority</div><div>").Append(E(PriorityFinding(prio))).Append(" Game priority (menu 7) sets it each time the game starts.</div>");
-            sb.Append("<div>Applied</div><div>").Append(s.Applied ? "yes &middot; undo with <code>" + UndoCommand + "</code>" : "no &middot; apply with <code>slauto-tune apply --from \"" + E(s.SessionDir) + "\"</code>").Append("</div></div>");
+            sb.Append("<div>Applied</div><div>").Append(s.Applied ? "yes &middot; undo with <code>" + UndoCommand + "</code>" : "no &middot; apply with <code>scpsl-auto-tune apply --from \"" + E(SessionName(s)) + "\"</code>").Append("</div></div>");
         }
         else if (kind == "tune" && s.Aborted)
         {
@@ -546,6 +587,14 @@ public static class ReportBuilder
                 sb.Append("<tr><td><code>").Append(E(k)).Append("</code></td><td><span class=\"dim\">removed if present (").Append(E(why)).Append(")</span></td></tr>");
             sb.Append("<tr><td>registry.txt graphics API</td><td>").Append((int)s.Final.Api).Append(" (").Append(E(s.Final.Api.DisplayName())).Append(")</td></tr></table>")
               .Append("<div class=\"dim\">Every other line of boot.config, build-guid included, is left as it was.</div></div>");
+        }
+
+        if (kind == "tune" && s.PriorReasons.Count > 0)
+        {
+            sb.Append("<h2>Starting point</h2><div class=\"card\"><div>The search started from ").Append(E(ConfigText.Describe(s.Prior)))
+              .Append(" (<code>").Append(E(s.Prior.ShortName)).Append("</code>), from what measured best on users' PCs:</div><ul>");
+            foreach (var r in s.PriorReasons) sb.Append("<li>").Append(E(r)).Append("</li>");
+            sb.Append("</ul></div>");
         }
 
         sb.Append("<h2>How to read this</h2><div class=\"card\"><ul>");

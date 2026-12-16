@@ -91,7 +91,7 @@ public static class GamePriorityOffer
 
         bool slower = measured?.Outcome == AffinityOutcome.Slower;
         string measuredText = measured != null ? "Measured on this PC: " + measured.Words() + "."
-            : "Not measured on this PC yet: the full tune checks it, and the CPU affinity and priority test (menu 4) measures it with more rounds.";
+            : "Not measured on this PC yet: every tune checks it, and the CPU affinity and priority test (menu 4) measures it with more rounds.";
 
         Plan plan;
         if (current == null)
@@ -102,8 +102,8 @@ public static class GamePriorityOffer
                                "It matters most when other programs (Discord, a browser, OBS) are busy while you play; programs beside the game then " +
                                "get less CPU time when the game needs all of it.", Text);
             ui.Wrapped("    ", measuredText, slower ? Neutral : Dim);
-            ui.Wrapped("    ", $"How: a scheduled task ({Core.Util.GamePriorityTask.Name}) starts with Windows as SYSTEM, from a copy of SL Auto-Tune in " +
-                               $"{GamePriorityService.InstallDir}, and sets them when the game starts (it leaves the dedicated server and SL Auto-Tune's " +
+            ui.Wrapped("    ", $"How: a scheduled task ({Core.Util.GamePriorityTask.Name}) starts with Windows as SYSTEM, from a copy of SCPSL Auto-Tune in " +
+                               $"{GamePriorityService.InstallDir}, and sets them when the game starts (it leaves the dedicated server and SCPSL Auto-Tune's " +
                                "own benchmark runs alone). Turn it off in Game priority (menu 7) or with Restore (menu 11).", Dim);
             bool high = Ask("Turn on Game priority (run the game at high priority whenever you play)?", !slower, forcePriority);
             ulong mask = 0;

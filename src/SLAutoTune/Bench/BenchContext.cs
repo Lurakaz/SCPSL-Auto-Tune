@@ -21,6 +21,8 @@ public sealed class BenchContext
     public required HashSet<string> SupportedKeys { get; init; }
     public required SystemProfile Profile { get; init; }
     public ScenarioSettings Scenario { get; init; } = new();
+    /// <summary>Keeps personal details out of the session's files (shared with the server's log, see <see cref="PersonalData"/>).</summary>
+    public PersonalData Privacy { get; init; } = new(Environment.UserName, Environment.MachineName);
     public bool RemoveHarmfulKeys { get; set; }
     /// <summary>Extra keys an earlier apply left in the snapshot, mapped to the user's own value (see ExtraLedger).</summary>
     public IReadOnlyDictionary<string, string?> ExtrasRevert { get; init; } = new Dictionary<string, string?>();
@@ -42,6 +44,13 @@ public sealed class BenchContext
     public Action<string>? SceneFingerprintSet { get; set; }
 
     public volatile ClientSession? CurrentClient;
+
+    /// <summary>
+    /// After a run crashed or froze with overlay or capture hooks in the game (texts as "OBS Studio (game capture)"):
+    /// closes the programs behind them that are running, asking the user (see HookCheck.AfterFailure). True when one was
+    /// closed, so the next try runs without it. Null: never closes anything.
+    /// </summary>
+    public Func<IReadOnlyList<string>, bool>? CloseHooks { get; set; }
 
     /// <summary>
     /// What another program kept setting of the game's priority ("CPU priority High, I/O priority High"), once a run saw
@@ -98,7 +107,7 @@ public sealed class BenchContext
     public string WriteSessionJson(string name, object value)
     {
         var p = Path.Combine(SessionDir, name);
-        Json.WriteFileAtomic(p, Json.Serialize(value));
+        Json.WriteFileAtomic(p, PersonalData.Clean(Json.Serialize(value)));
         return p;
     }
 }

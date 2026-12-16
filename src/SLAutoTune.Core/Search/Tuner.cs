@@ -76,8 +76,9 @@ public sealed class Tuner
         _s.PriorReasons.AddRange(prior.Reasons);
         Save();
 
-        _ui.Phase("Prepare", $"Starting point, from rules measured on the reference PC: {ConfigText.Describe(prior.Config)} ({prior.Config.ShortName}).");
-        foreach (var r in _s.PriorReasons) _ui.Note(r);
+        // The reasons for each setting go into the report (STARTING POINT); here the start in one line.
+        _ui.Phase("Prepare", $"Starting point, from what measured best on users' PCs: {ConfigText.Describe(prior.Config)} ({prior.Config.ShortName}). " +
+                             "The report says why for each setting.");
 
         TuneConfig best = prior.Config;
 
@@ -175,9 +176,36 @@ public sealed class Tuner
                                   $"({string.Join(", ", configs.Select(c => c.ShortName))}). The fastest is tuned further; a tie keeps {baseline.Api.DisplayName()}." +
                                   (_o.Mode == TuneMode.Full ? "" : " (The full tune also measures the third API.)"));
         _futureRunsEstimate = EstimateAfter("api", baseline);
+        // The API the game uses now is the baseline (a tie keeps it). When the game cannot run it at all (on one PC every
+        // Vulkan launch crashed inside two capture hooks), an API that runs takes its place, DirectX 11 first, so one API
+        // that fails does not stop the tune; the comparison then decides among the ones that run.
+        var unusable = await EnsureReadyAsync(baseline, cands, ct);
+        if (unusable.TryGetValue(baseline.Api, out var baseWhy))
+        {
+            var running = configs.Where(c => !unusable.ContainsKey(c.Api)).ToList();
+            if (running.Count == 0) throw new TuneAbortedException(NoApiRan(configs, unusable));
+            var next = running.FirstOrDefault(c => c.Api == GraphicsApi.DX11) ?? running[0];
+            string note = $"the game could not run {baseline.Api.DisplayName()} on this PC ({baseWhy}), so the graphics API comparison started " +
+                          $"from {next.Api.DisplayName()} instead";
+            _ui.Warn(Cap(note) + ".");
+            if (!_s.Notes.Contains(note)) _s.Notes.Add(note);
+            Save();
+            baseline = next;
+            cands = running.Where(c => c.Hash != next.Hash).ToList();
+            if (cands.Count == 0)
+            {
+                _ui.Outcome($"only {next.Api.DisplayName()} runs: it is tuned further");
+                return next;
+            }
+        }
         var rec = await CompareAsync("api", "graphics API", baseline, cands, ct, tolerateCandidateFailures: true);
         return rec.Winner ?? baseline;
     }
+
+    /// <summary>The reason a tune stops when the game could run none of the graphics APIs it tried, each with its own.</summary>
+    private static string NoApiRan(IReadOnlyList<TuneConfig> configs, IReadOnlyDictionary<GraphicsApi, string> unusable)
+        => "the game could not run any graphics API: " +
+           string.Join("; ", configs.Where(c => unusable.ContainsKey(c.Api)).Select(c => $"{c.Api.DisplayName()}: {unusable[c.Api]}"));
 
     /// <summary>Worker counts within <paramref name="radius"/> of <paramref name="start"/> that this CPU allows.</summary>
     private List<int> WorkerCandidates(int start, int radius)
@@ -232,29 +260,85 @@ public sealed class Tuner
     {
         var stock = TuneConfig.Stock(best.Api);
         var priorForApi = PriorRules.For(best.Api, P, Keys).Config;
+        // What the game had before the tune decides whether anything changes: measured here when it is none of the configs
+        // measured anyway (it then takes the rule-based config's place, which only served as a fallback).
+        var had = WhatTheGameHad(best, stock, priorForApi, out var hadIs);
         var cands = new List<TuneConfig> { stock };
-        if (priorForApi.Hash != best.Hash) cands.Add(priorForApi);
-        _ui.Phase("Final check", $"The tuned config ({best.ShortName}) vs " +
-                                 $"{string.Join(" and ", cands.Select(c => c.IsStock ? "Northwood's stock config" : "the rule-based starting config (" + c.ShortName + ")"))}, " +
-                                 "on fresh runs. If it doesn't clearly beat stock, the safer config is kept.");
+        if (had != null) cands.Add(had);
+        else if (priorForApi.Hash != best.Hash) cands.Add(priorForApi);
+        string Named(TuneConfig c) => c.IsStock ? "Northwood's stock config"
+            : c.IsCurrent ? $"your settings before the tune (your boot.config as it was, on {c.Api.DisplayName()})"
+            : "the rule-based starting config (" + c.ShortName + ")";
+        _ui.Phase("Final check", $"The tuned config ({best.ShortName}) vs {string.Join(" and ", cands.Select(Named))}, on fresh runs. " +
+                                 (had != null || hadIs == HadIs.Prior
+                                     ? "Your settings are only replaced by something clearly faster than them."
+                                     : "If it doesn't clearly beat stock, the safer config is kept."));
         _futureRunsEstimate = AffinityRunsEstimate() + PriorityRunsEstimate();
-        var rec = await CompareAsync("confirm", "tuned config vs Northwood's stock config" + (cands.Count > 1 ? " and the rule-based starting config" : ""),
-            best, cands, ct, decideWinner: false, invertDecision: true);
+        var rec = await CompareAsync("confirm", "tuned config vs " + string.Join(" and ", cands.Select(c => c.IsStock ? "Northwood's stock config"
+                : c.IsCurrent ? "your settings before the tune" : "the rule-based starting config")),
+            best, cands, ct, decideWinner: false, invertDecision: true, mayFail: c => c.IsCurrent);
 
         var stockRes = rec.Candidates.First(c => c.Config.Hash == stock.Hash);
         var finalOverStock = stockRes.Decision;
         double vsStock = finalOverStock.MeanAvgPct;
         double vsPrior = 0;
-        if (priorForApi.Hash != best.Hash)
+        var priorRes = rec.Candidates.FirstOrDefault(c => c.Config.Hash == priorForApi.Hash);
+        if (priorRes != null) vsPrior = InvertMean(priorRes.Rounds);
+        // The tuned config vs what the game had: measured as itself, or as the rule-based config it is the same as.
+        var hadRes = had != null ? rec.Candidates.First(c => c.Config.Hash == had.Hash) : hadIs == HadIs.Prior ? priorRes : null;
+        if (hadRes?.FailReason != null)
         {
-            var priorRes = rec.Candidates.First(c => c.Config.Hash == priorForApi.Hash);
-            vsPrior = InvertMean(priorRes.Rounds);
+            string note = $"your settings before the tune could not be measured in the final check ({hadRes.FailReason}), so the result is " +
+                          "decided against stock alone";
+            _ui.Warn(Cap(note) + ".");
+            if (!_s.Notes.Contains(note)) _s.Notes.Add(note);
+            hadRes = null;
         }
 
         TuneConfig final;
         string reason;
+        bool kept = false, stockOverYours = false;
         string vsStockText = "vs Northwood's stock config, " + ConfigText.Explain(rec, stockRes);
-        if (finalOverStock.Verdict == Verdict.Win)
+        bool stockClearlyFaster = finalOverStock.Verdict == Verdict.Loss;
+        if (hadRes != null)
+        {
+            // Your boot.config had settings of its own (an earlier tune, a guide, another API): they stay unless the tuned
+            // config is clearly faster than them. Stock clearly faster than a tuned config that is clearly faster than
+            // them is faster than them by more than either: then stock.
+            string vsHadText = "vs your settings before the tune, " + ConfigText.Explain(rec, hadRes);
+            if (hadRes.Decision.Verdict == Verdict.Win && stockClearlyFaster)
+            {
+                final = stock;
+                stockOverYours = true;
+                reason = $"{vsHadText}; {vsStockText}: Northwood's stock config was clearly faster than both, so it replaces your settings";
+            }
+            else if (hadRes.Decision.Verdict == Verdict.Win)
+            {
+                final = best;
+                reason = $"{vsHadText}; {vsStockText}";
+            }
+            else
+            {
+                final = TuneConfig.Current(HadApi);
+                kept = true;
+                reason = $"{vsHadText}: not a clear win, so your settings stay as they were ({vsStockText})";
+            }
+        }
+        else if (hadIs == HadIs.Tuned && stockClearlyFaster)
+        {
+            // Your boot.config had the tuned config's settings, and stock was clearly faster than them.
+            final = stock;
+            stockOverYours = true;
+            reason = $"{vsStockText}: your boot.config had these settings, and Northwood's stock config was clearly faster than them, so it " +
+                     "replaces them";
+        }
+        else if (hadIs == HadIs.Tuned)
+        {
+            // Your boot.config already had the tuned config's settings: nothing changes.
+            final = best;
+            reason = vsStockText + "; your boot.config already had these settings";
+        }
+        else if (finalOverStock.Verdict == Verdict.Win)
         {
             final = best;
             reason = vsStockText;
@@ -279,20 +363,117 @@ public sealed class Tuner
         }
 
         rec.Winner = final;
-        rec.Summary = final.Hash == best.Hash
-            ? $"the tuned config stays: {DecisionRule.Fmt(vsStock)} avg vs stock" + (priorForApi.Hash != best.Hash ? $", {DecisionRule.Fmt(vsPrior)} vs the rule-based config" : "")
-            : final.IsStock
-                ? "stock measured better than the rule-based config: Northwood's stock config is kept"
-                : $"the tuned config did not clearly beat stock: the rule-based starting config ({final.ShortName}) is kept";
+        rec.Summary = kept
+            ? $"your settings stay: the tuned config measured {DecisionRule.Fmt(InvertMean(hadRes!.Rounds))} vs them, not a clear win"
+            : stockOverYours
+                ? $"Northwood's stock config replaces your settings: the tuned config measured {DecisionRule.Fmt(vsStock)} vs stock, a clear loss" +
+                  (hadRes != null ? $", and {DecisionRule.Fmt(InvertMean(hadRes.Rounds))} vs your settings" : ", and your settings were the same")
+            : final.Hash == best.Hash
+                ? $"the tuned config stays: {DecisionRule.Fmt(vsStock)} avg vs stock" +
+                  (hadRes != null ? $", {DecisionRule.Fmt(InvertMean(hadRes.Rounds))} vs your settings before the tune"
+                   : priorRes != null ? $", {DecisionRule.Fmt(vsPrior)} vs the rule-based config" : "")
+                : final.IsStock
+                    ? "stock measured better than the rule-based config: Northwood's stock config is kept"
+                    : $"the tuned config did not clearly beat stock: the rule-based starting config ({final.ShortName}) is kept";
         _ui.Outcome(rec.Summary);
         _s.Final = final;
         _s.FinalReason = reason;
+        _s.KeptCurrent = kept;
+        _s.StockReplacesYours = stockOverYours;
         _s.FinalVsStockPct = final.Hash == best.Hash ? vsStock : null;
         _s.FinalVsStockLow1Pct = final.Hash == best.Hash ? finalOverStock.MeanLow1Pct : null;
         // Only when it was measured: a tuned config that is the rule-based one has nothing to compare with.
-        _s.FinalVsPriorPct = final.Hash == best.Hash && priorForApi.Hash != best.Hash ? vsPrior : null;
+        _s.FinalVsPriorPct = final.Hash == best.Hash && priorRes != null ? vsPrior : null;
+        // The tuned config's figures: of the result too, unless stock replaces it (its reason has both comparisons).
+        _s.FinalVsCurrentPct = hadRes != null && !stockOverYours ? InvertMean(hadRes.Rounds) : null;
+        _s.FinalVsCurrentLow1Pct = hadRes != null && !stockOverYours ? hadRes.Decision.MeanLow1Pct : null;
         Save();
-        return new TuneResult(final, reason, _s.FinalVsStockPct, _s.FinalVsPriorPct);
+        return new TuneResult(final, reason, _s.FinalVsStockPct, _s.FinalVsPriorPct, kept);
+    }
+
+    /// <summary>What the game had before the tune is the same as one of the configs the final check measures anyway.</summary>
+    private enum HadIs { Unknown, Other, Stock, Prior, Tuned }
+
+    /// <summary>
+    /// What the game had before the tune: your boot.config as it was, on the API the game used, as a config to measure
+    /// (<see cref="TuneConfig.Current(GraphicsApi)"/>). Null when it is not known, when its API could not run in this
+    /// session, or when it is the same as stock, the rule-based config or the tuned config (<paramref name="hadIs"/>
+    /// says which): those are measured or decided anyway.
+    /// </summary>
+    private TuneConfig? WhatTheGameHad(TuneConfig best, TuneConfig stock, TuneConfig prior, out HadIs hadIs)
+    {
+        hadIs = HadIs.Unknown;
+        if (_o.CurrentValues == null) return null;
+        if (SameAsTheGameHad(best)) { hadIs = HadIs.Tuned; return null; }
+        if (SameAsTheGameHad(stock)) { hadIs = HadIs.Stock; return null; }
+        if (SameAsTheGameHad(prior)) { hadIs = HadIs.Prior; return null; }
+        if (_unusable.TryGetValue(HadApi, out var why))
+        {
+            string note = $"your settings before the tune were not measured in the final check: the game could not run {HadApi.DisplayName()} " +
+                          $"in this session ({why})";
+            if (!_s.Notes.Contains(note)) _s.Notes.Add(note);
+            return null;
+        }
+        hadIs = HadIs.Other;
+        return TuneConfig.Current(HadApi);
+    }
+
+    /// <summary>
+    /// The graphics API of "what the game had" (<see cref="WhatTheGameHad"/>): the one the game used, or the one chosen for
+    /// this tune (a choice the tune was told to make, not one it measured).
+    /// </summary>
+    private GraphicsApi HadApi => _o.Api switch
+    {
+        ApiChoice.Vulkan => GraphicsApi.Vulkan,
+        ApiChoice.DX11 => GraphicsApi.DX11,
+        ApiChoice.DX12 => GraphicsApi.DX12,
+        _ => CurrentApi,
+    };
+
+    /// <summary>
+    /// True when <paramref name="c"/> makes the game run the way it did before the tune: the same graphics API, and the
+    /// same value of every key the tool manages (a key's absence and its engine default count as the same).
+    /// </summary>
+    private bool SameAsTheGameHad(TuneConfig c)
+    {
+        if (_o.CurrentValues == null || c.Api != HadApi || c.AffinityMask != 0 || c.HighPriority) return false;
+        if (c.IsCurrent) return c.Extras.Length == 0;
+        foreach (var key in ManagedKeys.All.Concat(ExtraParameters.OwnedKeys).Distinct())
+        {
+            if (Keys != null && !Keys.Contains(key) && ManagedKeys.All.Contains(key)) continue;   // not in this build: never written
+            if (EngineValue(key, Effective(c, key)) != EngineValue(key, _o.CurrentValues.GetValueOrDefault(key))) return false;
+        }
+        return true;
+    }
+
+    /// <summary>The value <paramref name="key"/> gets in the game's file when <paramref name="c"/> runs (null = absent).</summary>
+    private string? Effective(TuneConfig c, string key)
+    {
+        foreach (var x in c.ExtraSettings)
+            if (string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase)) return x.Value;
+        foreach (var (k, v) in c.CoreValues())
+            if (k == key) return v;
+        // Not written by this config: the file's own value (an earlier tune's leftovers put back, as a run does).
+        return _o.BaseExtraValues?.GetValueOrDefault(key) ?? _o.CurrentValues?.GetValueOrDefault(key);
+    }
+
+    /// <summary>A key's value as the engine reads it: booleans as 1/0, and the engine's default written out the same as the key left out.</summary>
+    private static string? EngineValue(string key, string? value)
+    {
+        value = value?.Trim();
+        if (string.IsNullOrEmpty(value)) value = null;
+        bool isBool = key == ManagedKeys.GfxEnableGfxJobs || key == ManagedKeys.JobBatching ||
+                      ExtraParameters.All.Any(p => p.IsBool && p.Keys.Contains(key)) || ExtraKeys.D3D11Present.Contains(key);
+        if (isBool && value != null && ExtraParameters.ParseBool(value) is bool b) value = b ? "1" : "0";
+        string? engineDefault = key switch
+        {
+            ManagedKeys.GfxEnableGfxJobs => "0",
+            ManagedKeys.JobBatching => "1",
+            ManagedKeys.JobSystemWaitSpinTimeNs => "500000",
+            _ when ExtraKeys.D3D11Present.Contains(key) => "0",
+            _ => null,
+        };
+        return value == engineDefault ? null : value;
     }
 
     // ---- CPU affinity ------------------------------------------------------------------------------------
@@ -310,7 +491,7 @@ public sealed class Tuner
         if (_s.Runs.LastOrDefault(r => r.Counted && r.Valid) is { CpuLimit: string limit })
         {
             skip = $"the game could use only CPUs {limit} in this tune's runs (another program, such as Process Lasso, limits it, or " +
-                   "SL Auto-Tune itself was started on those CPUs), so there is no run on every CPU to compare with";
+                   "SCPSL Auto-Tune itself was started on those CPUs), so there is no run on every CPU to compare with";
             return null;
         }
         return CpuAffinity.Plan(P.Cpu, closer: _o.AffinityCheck == AffinityCheck.On, out skip);
@@ -388,7 +569,7 @@ public sealed class Tuner
         {
             res.Outcome = AffinityOutcome.NotMeasured;
             res.Note = $"not measured: the game could use only CPUs {limited.CpuLimit} in the runs that should have used every CPU " +
-                       "(another program, such as Process Lasso, limits it, or SL Auto-Tune itself was started on those CPUs)";
+                       "(another program, such as Process Lasso, limits it, or SCPSL Auto-Tune itself was started on those CPUs)";
         }
 
         _ui.Outcome(res.Outcome switch
@@ -411,10 +592,7 @@ public sealed class Tuner
     {
         if (!_o.PriorityCheck)
         {
-            string why = _o.Mode == TuneMode.Quick
-                ? "the quick tune leaves it out (it never changes the result, and without other programs busy it rarely measures a difference); " +
-                  "the full tune and the CPU affinity and priority test (menu 4) measure it"
-                : "turned off with --no-priority-check";
+            const string why = "turned off with --no-priority-check";
             _s.Priority = new AffinityResult { Kind = GamePriority.KindPriority, Title = GamePriority.Title, Outcome = AffinityOutcome.Skipped, Note = why };
             _ui.Phase("High priority", "skipped: " + why);
             Save();
@@ -627,7 +805,7 @@ public sealed class Tuner
     }
 
     /// <summary>
-    /// The CPU affinity test (slauto-tune affinity): <paramref name="config"/> on every CPU, as Windows schedules it, vs
+    /// The CPU affinity test (scpsl-auto-tune affinity): <paramref name="config"/> on every CPU, as Windows schedules it, vs
     /// the game kept on each set of <paramref name="options"/>, in one interleaved comparison (each set followed by a
     /// run on every CPU, every round). A set that is clearly faster is compared once more on fresh runs, and counts only
     /// if it wins that too: with several sets, one of them would otherwise win by chance about one test in ten.
@@ -861,7 +1039,7 @@ public sealed class Tuner
             {
                 res.Outcome = AffinityOutcome.NotMeasured;
                 res.Note = $"not measured: the game could use only CPUs {limited.CpuLimit} in the runs that should have used every CPU " +
-                           "(another program, such as Process Lasso, limits it, or SL Auto-Tune itself was started on those CPUs)";
+                           "(another program, such as Process Lasso, limits it, or SCPSL Auto-Tune itself was started on those CPUs)";
             }
             confirmed.Clear();
         }
@@ -975,7 +1153,7 @@ public sealed class Tuner
         {
             var res = ResultFor(p);
             res.Outcome = ExtraOutcome.Skipped;
-            res.Note = p.Why;
+            res.Note = p.LeftOut ?? p.Why;
         }
 
         for (int i = 0; i < plan.Count; i++)
@@ -1213,8 +1391,10 @@ public sealed class Tuner
     /// </summary>
     public async Task<ComparisonRecord> CompareAsync(string phase, string title, TuneConfig baseline,
         IReadOnlyList<TuneConfig> candidates, CancellationToken ct, bool decideWinner = true, bool invertDecision = false,
-        int? rounds = null, bool tolerateCandidateFailures = false)
+        int? rounds = null, bool tolerateCandidateFailures = false, Func<TuneConfig, bool>? mayFail = null)
     {
+        // Candidates the comparison may drop when the game fails with them (all of them, or the ones mayFail names).
+        bool Tolerate(TuneConfig c) => tolerateCandidateFailures || (mayFail?.Invoke(c) ?? false);
         int nRounds = Math.Max(1, rounds ?? _o.Rounds);
         // A screening round (1) never gets more; a full comparison up to two more (see DecisionOptions.MaxRounds).
         _maxRounds = nRounds < 2 ? nRounds : nRounds + 2;
@@ -1245,7 +1425,7 @@ public sealed class Tuner
             throw new TuneAbortedException($"the game could not run {baseline.ShortName} on {baseline.Api.DisplayName()}: {baseWhy}");
         foreach (var c in cands.Where(c => unusable.ContainsKey(c.Api)))
         {
-            if (!tolerateCandidateFailures)
+            if (!Tolerate(c))
                 throw new TuneAbortedException($"the game could not run {c.Api.DisplayName()}: {unusable[c.Api]}");
             failed[c.Hash] = unusable[c.Api];
             _blockTotal -= 2 * nRounds;
@@ -1276,7 +1456,7 @@ public sealed class Tuner
             foreach (var c in cands)
             {
                 if (failed.ContainsKey(c.Hash) || futile.ContainsKey(c.Hash)) continue;
-                var run = await RunCountedAsync(c, phase, id, "candidate", round, rec, ct, tolerateCandidateFailures, nRounds);
+                var run = await RunCountedAsync(c, phase, id, "candidate", round, rec, ct, Tolerate(c), nRounds);
                 if (run == null)
                 {
                     failed[c.Hash] = _lastFailReason ?? "failed";
@@ -1622,14 +1802,22 @@ public sealed class Tuner
         foreach (var cfg in all.GroupBy(c => c.Api).Select(g => g.First()))
         {
             if (_launched.Contains(cfg.Api)) continue;
+            // Already failed every warm-up launch in this session: not tried again (the comparison that follows would).
+            if (_unusable.TryGetValue(cfg.Api, out var before))
+            {
+                unusable[cfg.Api] = before;
+                continue;
+            }
             string? why = null;
             int startupRetries = 0;
+            bool hooksRetried = false;
             for (int attempt = 1; attempt <= MaxAttempts; attempt++)
             {
                 await _exec.WaitForQuietPcAsync(ct);
-                var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Throwaway, Phase = "warmup", Role = "throwaway", Attempt = attempt + startupRetries };
+                int tries = attempt + startupRetries + (hooksRetried ? 1 : 0);
+                var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Throwaway, Phase = "warmup", Role = "throwaway", Attempt = tries };
                 int done = _s.Runs.Count(r => r.Counted);
-                var progress = new RunProgress("warmup", 0, 0, cfg, "warmup", 0, 0, attempt + startupRetries, Eta())
+                var progress = new RunProgress("warmup", 0, 0, cfg, "warmup", 0, 0, tries, Eta())
                 {
                     OverallDone = done,
                     OverallTotal = done + Math.Max(1, _blockTotal - _blockIndex) + _futureRunsEstimate,
@@ -1642,9 +1830,20 @@ public sealed class Tuner
                 why = o.FailReason ?? "warm-up launch failed";
                 if (o.Fatal) throw new TuneAbortedException(why);
                 if (o.Rejected) break;   // another API or mode ran: launching again will not change that
+                if (o.HooksClosed && !hooksRetried)
+                {
+                    // The programs whose hooks were in the game are closed now: one more try that does not count.
+                    hooksRetried = true;
+                    attempt--;
+                    _ui.Warn($"Warm-up launch failed ({why}); trying again without them.");
+                    await CooldownAsync(ct);
+                    continue;
+                }
                 // The baseline's API is the one the comparison cannot do without: a launch that closed while loading (often a
                 // spell of such failures, with any settings) is tried again a few more times before the API counts as unusable.
-                if (o.StartupFailure && startupRetries < MaxStartupRetries && (StartupFailuresAreTheEnvironment() || cfg.Api == baseline.Api))
+                // Not a crash that went through an overlay or capture hook: that happens every time until the program is closed.
+                if (o.StartupFailure && o.CrashHooks is not { Count: > 0 } && startupRetries < MaxStartupRetries &&
+                    (StartupFailuresAreTheEnvironment() || cfg.Api == baseline.Api))
                 {
                     startupRetries++;
                     attempt--;
@@ -1658,10 +1857,13 @@ public sealed class Tuner
                 }
             }
             if (why == null) _launched.Add(cfg.Api);
-            else unusable[cfg.Api] = why;
+            else unusable[cfg.Api] = _unusable[cfg.Api] = why;
         }
         return unusable;
     }
+
+    /// <summary>APIs whose warm-up launches all failed in this session, with the reason (see <see cref="EnsureReadyAsync"/>).</summary>
+    private readonly Dictionary<GraphicsApi, string> _unusable = new();
 
     /// <summary>Attempts for a run the comparison cannot do without (baselines, warm-up launches, final check).</summary>
     private const int MaxAttempts = 3;
@@ -1771,13 +1973,13 @@ public sealed class Tuner
         bool droppable = tolerateFailure && role == "candidate";
         int maxAttempts = droppable ? 2 : MaxAttempts;
         int repeats = 0, startupRetries = 0, focusLosses = 0;
-        bool lastStartup = false, controlled = false;
+        bool lastStartup = false, controlled = false, hooksRetried = false;
         DisturbanceFinding? lastDip = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             await _exec.WaitForQuietPcAsync(ct);
-            int tries = attempt + repeats + startupRetries + focusLosses;
+            int tries = attempt + repeats + startupRetries + focusLosses + (hooksRetried ? 1 : 0);
             var req = new RunRequest { Index = _s.Runs.Count + 1, Purpose = RunPurpose.Measure, Phase = phase, Role = role, Attempt = tries };
             int done = _s.Runs.Count(r => r.Counted);
             var progress = new RunProgress(phase, _blockIndex + 1, _blockTotal, config, role, round, rounds ?? _o.Rounds, tries, Eta())
@@ -1839,6 +2041,16 @@ public sealed class Tuner
                 await _exec.WaitForIdleUserAsync(ct);
                 continue;
             }
+            if (outcome.HooksClosed && !hooksRetried)
+            {
+                // The programs whose hooks were in the game are closed now: the next try runs without them, and this one
+                // says nothing about the setting.
+                hooksRetried = true;
+                attempt--;
+                _ui.Warn($"Run failed ({outcome.FailReason}); not counted, trying again without them.");
+                await CooldownAsync(ct);
+                continue;
+            }
             lastReason = outcome.FailReason;
             // A pinned frame rate with a candidate only (the baseline run before it was not pinned) comes from that
             // setting: drop it. Every other fatal failure is the environment and stops the tune.
@@ -1857,7 +2069,7 @@ public sealed class Tuner
                 throw new TuneAbortedException(lastReason ?? "the game did not run the config as requested");
             }
             lastStartup = outcome.StartupFailure;
-            if (outcome.StartupFailure && startupRetries < MaxStartupRetries)
+            if (outcome.StartupFailure && outcome.CrashHooks is not { Count: > 0 } && startupRetries < MaxStartupRetries)
             {
                 bool environment = StartupFailuresAreTheEnvironment();
                 if (!environment && droppable && attempt == maxAttempts && !controlled)
@@ -1954,6 +2166,9 @@ public sealed class Tuner
             FocusLost = o.FocusLost,
             FocusLostTo = o.FocusLostTo,
             PriorityLeft = o.PriorityLeft,
+            Hooks = o.Hooks is { Count: > 0 } hooks ? hooks : null,
+            CrashHooks = o.CrashHooks is { Count: > 0 } crashHooks ? crashHooks : null,
+            Frozen = o.Frozen,
         };
         if (req.Purpose == RunPurpose.Throwaway) r.Valid = false;
         // The versions the benchmark actually ran: detection reads the Player.log of the last time the game was played,

@@ -73,8 +73,11 @@ public sealed class BenchRunner : IRunExecutor
         if (slug.Length > 80) slug = slug[..72] + "-" + cfg.Hash;
         string runDir = Path.Combine(_c.SessionDir, "runs", $"{req.Index:000}-{slug}{kind}{(req.Attempt > 1 ? "-retry" : "")}");
         Directory.CreateDirectory(runDir);
-        o.RunDir = runDir;
-        string playerLog = Path.Combine(runDir, "player.log");
+        // Relative to the session folder: the full path would name the Windows user.
+        o.RunDir = Path.GetRelativePath(_c.SessionDir, runDir);
+        // The game writes its log outside the results folder (it names your Steam account); the run's folder gets a
+        // copy without personal details when the run ends (KeepLog).
+        string playerLog = ClientLog(runDir);
         ClientSession? client = null;
         PresentCapture? capture = null;
         FocusSampler? focus = null;
@@ -86,7 +89,7 @@ public sealed class BenchRunner : IRunExecutor
         {
             EnsureNoForeignClient();
             var boot = ApplyForRun(cfg);
-            File.WriteAllBytes(Path.Combine(runDir, "boot.config"), boot);
+            File.WriteAllBytes(Path.Combine(runDir, "boot.config"), PersonalData.BootConfig(boot));
             var appliedDoc = BootConfigDocument.Parse(boot);
 
             await _c.WaitServerIdleAsync(ct);
@@ -158,8 +161,17 @@ public sealed class BenchRunner : IRunExecutor
             }
 
             if (!await client.WaitForWindowAsync(_c.WindowTimeout, ct, pid => capture.AddTargetPid(pid)))
-                return StartupFail(o, client.HasExited ? await ExitReasonAsync(cfg, playerLog, client, sceneReady, o) : "the game window did not appear");
+            {
+                if (client.HasExited) return StartupFail(o, await ExitReasonAsync(cfg, playerLog, client, sceneReady, o));
+                o.Hooks = GameModules.Union(o.Hooks, GameModules.Hooks(client.Pid));
+                string noWindow = "the game window did not appear" + FailureText.Hooks(o, crashed: false);
+                OfferToCloseHooks(o);
+                return StartupFail(o, noWindow);
+            }
             capture.AddTargetPid(client.Pid);
+            // Overlay and capture programs put their DLLs into the game as it starts: read them now (a game that freezes
+            // later can't be asked) and again when the measurement starts.
+            o.Hooks = GameModules.Union(o.Hooks, GameModules.Hooks(client.Pid));
             // The game has started its graphics by now: Windows keeps a GPU priority from here on.
             NoteOtherPriority(o, client, client.ApplyPriority());
             client.BringToForeground();
@@ -170,6 +182,8 @@ public sealed class BenchRunner : IRunExecutor
             // launches connected just after the 60-second limit. A client stuck at one point is not waited for.
             var joinClock = Stopwatch.StartNew();
             var logProgress = new LogProgress(playerLog);
+            // How long the game window has been "Not Responding" without a break (sampled between the waits).
+            var hung = new Stopwatch();
             StatusLine? joined = null;
             bool stalled = false;
             while (true)
@@ -192,13 +206,24 @@ public sealed class BenchRunner : IRunExecutor
                 joined = await tail.WaitForAsync(l => l.Event == "joined", step, ct, OnLine, Abort);
                 if (joined != null) break;
                 logProgress.Check();
+                if (client.Window != IntPtr.Zero && Native.IsHungAppWindow(client.Window))
+                {
+                    if (!hung.IsRunning) hung.Start();
+                }
+                else
+                {
+                    hung.Reset();
+                }
             }
             if (joined == null)
             {
                 var stage = PlayerLogParser.ParseFile(playerLog).Stage;
-                string still = stalled ? string.Create(CultureInfo.InvariantCulture, $", and its log had not changed for {logProgress.QuietFor.TotalSeconds:0} s") : "";
-                return StartupFail(o, string.Create(CultureInfo.InvariantCulture, $"benchmark did not start: the client did not join within {joinClock.Elapsed.TotalSeconds:0} s ") +
-                                      $"(it was still {StuckText(stage)}{still}; raise the limit with --join-timeout if this PC is just slow)");
+                bool reached = _c.Server.LastIncomingUtc is DateTime seen && seen >= o.StartUtc;
+                o.Frozen = hung.Elapsed >= FrozenAfter && logProgress.QuietFor >= FrozenAfter;
+                o.Hooks = GameModules.Union(o.Hooks, GameModules.Hooks(client.Pid));
+                string reason = FailureText.Join(stage, reached, o.Frozen, stalled, logProgress.QuietFor, joinClock.Elapsed) + FailureText.Hooks(o, crashed: false);
+                OfferToCloseHooks(o);
+                return StartupFail(o, reason);
             }
             var ready = await tail.WaitForAsync(l => l.Event == "ready", TimeSpan.FromSeconds(60), ct, OnLine, Abort);
             if (ready == null) return StartupFail(o, "the scenario never reported 'ready' (see status.log)");
@@ -282,6 +307,8 @@ public sealed class BenchRunner : IRunExecutor
             if (PowerProblem() is string powerAtEnd) return Fail(o, powerAtEnd);
             if (CpusProblem(cfg, client, o, atStart: false) is string cpusAtEnd) return Reject(o, cpusAtEnd);
             if (PriorityProblem(cfg, client, o, atStart: false) is string priorityAtEnd) return Reject(o, priorityAtEnd);
+            // After the measurement (it takes a few milliseconds): hooks that came in after the start.
+            o.Hooks = GameModules.Union(o.Hooks, GameModules.Hooks(client.Pid));
 
             await client.CloseAsync();
             _c.CurrentClient = null;
@@ -363,18 +390,51 @@ public sealed class BenchRunner : IRunExecutor
             }
             capture?.Stop();
             o.EndUtc = DateTime.UtcNow;
+            KeepLog(playerLog, runDir);
             try
             {
-                File.WriteAllLines(Path.Combine(runDir, "status.log"), statusLines);
-                File.WriteAllText(Path.Combine(runDir, "summary.json"), Json.Serialize(new
+                File.WriteAllText(Path.Combine(runDir, "status.log"),
+                    _c.Privacy.Log(string.Concat(statusLines.Select(l => l + Environment.NewLine))), new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(runDir, "summary.json"), PersonalData.Clean(Json.Serialize(new
                 {
                     config = cfg,
                     request = req,
                     outcome = o,
-                }));
+                })), new UTF8Encoding(false));
             }
             catch { }
         }
+    }
+
+    // ---- the game's log ----------------------------------------------------------------------------------
+
+    /// <summary>Where the game writes its log for the run in <paramref name="runDir"/>: outside the results folder.</summary>
+    private static string ClientLog(string runDir)
+    {
+        Directory.CreateDirectory(AppPaths.ClientLogs);
+        string path = Path.Combine(AppPaths.ClientLogs, Path.GetFileName(runDir) + ".log");
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return path;
+    }
+
+    /// <summary>
+    /// Copies the game's log into the run's folder as player.log, without personal details (your Steam name and ID,
+    /// the Windows user in paths: see <see cref="PersonalData"/>), then deletes the original.
+    /// </summary>
+    private void KeepLog(string clientLog, string runDir)
+    {
+        try
+        {
+            if (!File.Exists(clientLog)) return;
+            string text;
+            using (var fs = new FileStream(clientLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var sr = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+                text = sr.ReadToEnd();
+            File.WriteAllText(Path.Combine(runDir, "player.log"), _c.Privacy.Log(text), new UTF8Encoding(false));
+            File.Delete(clientLog);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     // ---- focus and priority -----------------------------------------------------------------------------
@@ -591,14 +651,35 @@ public sealed class BenchRunner : IRunExecutor
         }
     }
 
-    /// <summary>Where a client that did not join in time got stuck, in words.</summary>
-    private static string StuckText(JoinStage stage) => stage switch
+    /// <summary>
+    /// A game window "Not Responding" this long without a break, with its log quiet as long, is frozen: a loading screen
+    /// hangs it for a few seconds, a game stuck in a deadlock (seen with two capture hooks in one game) for good.
+    /// </summary>
+    private static readonly TimeSpan FrozenAfter = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// After a crash or freeze with hooks in the game: the programs behind them can be closed for the next try (see
+    /// <see cref="BenchContext.CloseHooks"/>; the user is asked once a session).
+    /// </summary>
+    private void OfferToCloseHooks(RunOutcome o)
     {
-        JoinStage.Starting => "starting (it never connected to the benchmark server)",
-        JoinStage.LoadingMap => "loading the map",
-        JoinStage.LoggingIn => "logging in (the server checks the login with SCP:SL's central servers)",
-        _ => "joining: the server let it in, but the benchmark plugin did not see it",
-    };
+        // Implicit Vulkan layers stay in the game with their programs closed: closing them would only cost a launch.
+        if (o.CrashOnlyInLayers) return;
+        var hooks = o.CrashHooks is { Count: > 0 } inStack ? inStack : o.Hooks;
+        if (hooks is not { Count: > 0 } || _c.CloseHooks == null) return;
+        try
+        {
+            if (_c.CloseHooks(hooks))
+            {
+                o.HooksClosed = true;
+                o.Notes.Add($"closed {PlayerLogParser.ProgramNames(hooks)} after this run (their hooks were in the game): the next try runs without them");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _c.Ui.Detail("closing overlay and capture programs: " + ex.Message);
+        }
+    }
 
     /// <summary>The game ran something other than the requested config: retrying won't help, the tuner drops the candidate.</summary>
     private static RunOutcome Reject(RunOutcome o, string reason)
@@ -637,7 +718,7 @@ public sealed class BenchRunner : IRunExecutor
             {
                 _cpuLimitNoted = limit;
                 o.Notes.Add($"the game could use only {CpuAffinity.Words(limit)} of {CpuAffinity.Words(all)}: another program (such as Process Lasso) " +
-                            "limits it, or SL Auto-Tune itself was started on those CPUs; the runs measure the game that way");
+                            "limits it, or SCPSL Auto-Tune itself was started on those CPUs; the runs measure the game that way");
             }
         }
         return null;
@@ -761,7 +842,7 @@ public sealed class BenchRunner : IRunExecutor
     /// how far Player.log got), its exit code, where it crashed (Unity's crash report, or Windows' event log when the
     /// game's own handler never ran) and which overlay or capture hooks were loaded. Fills the outcome's crash fields.
     /// </summary>
-    private static async Task<string> ExitReasonAsync(TuneConfig cfg, string playerLog, ClientSession? client, bool sceneReady, RunOutcome o)
+    private async Task<string> ExitReasonAsync(TuneConfig cfg, string playerLog, ClientSession? client, bool sceneReady, RunOutcome o)
     {
         List<string> lines;
         try
@@ -774,7 +855,16 @@ public sealed class BenchRunner : IRunExecutor
         }
         catch (Exception) { lines = new List<string>(); }
         bool crashed = lines.Any(l => l.StartsWith("Crash!!!", StringComparison.Ordinal));
-        var hooks = PlayerLogParser.HookPrograms(lines);
+        // The hooks read from the game while it ran, and those its crash report lists; the ones the crash went through.
+        o.Hooks = GameModules.Union(o.Hooks, PlayerLogParser.HookPrograms(lines));
+        o.CrashHooks = crashed && PlayerLogParser.HooksInCrashStack(lines) is { Count: > 0 } inStack ? inStack : null;
+        // On Vulkan, a hook can be an implicit layer: in the game whether its program runs or not.
+        if (cfg.Api == GraphicsApi.Vulkan && o.CrashHooks is { Count: > 0 } through && VulkanLayer.Match(through, VulkanLayers.Implicit()) is { Count: > 0 } layers)
+        {
+            o.CrashLayers = layers.Select(x => x.Hook).ToList();
+            var off = layers.Select(x => x.Layer.Off).OfType<string>().Distinct().ToList();
+            o.LayersOff = off.Count > 0 ? off : null;
+        }
         string when = sceneReady ? "during the run" : PlayerLogParser.StageText(PlayerLogParser.Parse(lines).Stage);
         string msg = crashed ? $"the game crashed {when}" : $"the game closed {when} without an error message";
         o.ExitCode = client?.ExitCode;
@@ -791,10 +881,12 @@ public sealed class BenchRunner : IRunExecutor
             o.CrashNote = ErrorReporting.OffReason();
         }
         if (CrashParsing.Details(o.ExitCode, crash) is { Length: > 0 } details) msg += $" ({details})";
-        if (hooks.Count > 0)
-            msg += $" (loaded into the game: {string.Join(", ", hooks)}; overlay and capture hooks are a common cause of crashes, close them if it happens again)";
+        string hooks = FailureText.Hooks(o, crashed: true);
+        if (hooks.Length > 0)
+            msg += hooks;
         else if (crashed && cfg.Api == GraphicsApi.Vulkan)
             msg += " (a rare Vulkan crash at startup or map load is known)";
+        OfferToCloseHooks(o);
         return msg;
     }
 
@@ -868,17 +960,18 @@ public sealed class BenchRunner : IRunExecutor
         var started = DateTime.UtcNow;
         string runDir = Path.Combine(_c.SessionDir, "runs", $"shader-warmup-{Slug(cfg.ShortName)}");
         Directory.CreateDirectory(runDir);
+        string playerLog = ClientLog(runDir);
         ClientSession? client = null;
         try
         {
             EnsureNoForeignClient();
             var boot = ApplyForRun(cfg);
-            File.WriteAllBytes(Path.Combine(runDir, "boot.config"), boot);
+            File.WriteAllBytes(Path.Combine(runDir, "boot.config"), PersonalData.BootConfig(boot));
             string pipelineKey = ExtraKeys.PipelineKey(BootConfigDocument.Parse(boot));
             await _c.WaitServerIdleAsync(ct);
             _c.Server.WriteControl(_c.Scenario with { Scenario = "warmup", RunId = "warmup" });
             var tail = new StatusLogTail(_c.Server.StatusLogPath);
-            client = ClientSession.Start(_c.Game, Path.Combine(runDir, "player.log"), _c.Server.Port, cfg.Api, null);
+            client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, null);
             _c.CurrentClient = client;
             _c.Ui.Progress("shader warm-up", 0, "starting the game");
             var localClient = client;
@@ -915,7 +1008,15 @@ public sealed class BenchRunner : IRunExecutor
         }
         catch (RunAbortedException ex)
         {
-            _c.Ui.Warn("warm-up: " + ex.Message);
+            // The game is gone: why (a crash through an overlay or capture hook is named, and its program can be closed).
+            string why = ex.Message;
+            if (ex.Message.Contains("exited", StringComparison.Ordinal))
+            {
+                var o = new RunOutcome { StartUtc = started };
+                if (client != null) o.Hooks = GameModules.Union(o.Hooks, GameModules.Hooks(client.Pid));
+                why = await ExitReasonAsync(cfg, playerLog, client, sceneReady: false, o);
+            }
+            _c.Ui.Warn("warm-up: " + why);
             return false;
         }
         finally
@@ -925,6 +1026,7 @@ public sealed class BenchRunner : IRunExecutor
                 try { await client.CloseAsync(TimeSpan.FromSeconds(20)); } catch { }
                 _c.CurrentClient = null;
             }
+            KeepLog(playerLog, runDir);
         }
     }
 

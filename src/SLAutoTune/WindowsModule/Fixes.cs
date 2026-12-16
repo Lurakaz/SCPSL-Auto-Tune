@@ -125,7 +125,7 @@ public sealed class HvciFix : Fix
     public override string Explain =>
         "SECURITY TRADE-OFF: Memory Integrity stops malicious or vulnerable drivers from injecting code into the Windows kernel. " +
         "Turning it off makes that kind of attack possible again and Windows Security will show a warning. " +
-        "Some anti-cheats require it. You can turn it back on any time with 'slauto-tune windows undo hvci-off' or in Windows Security > Device security > Core isolation.";
+        "Some anti-cheats require it. You can turn it back on any time with 'scpsl-auto-tune windows undo hvci-off' or in Windows Security > Device security > Core isolation.";
     public override FixKind Kind => FixKind.Gain;
     public override bool NeedsReboot => true;
     public override bool SecurityTradeoff => true;
@@ -237,7 +237,7 @@ public sealed class ShaderWarmupFix : Fix
     public override string Id => "shader-warmup";
     public override string Title => "Vulkan shader cache warm-up + backup";
     public override string Effect => "0 mid-match compile stutters (was ~9); >100 ms stutters per 10 min 1.03 -> 0.30; 1% low +38%";
-    public override string Explain => "Run 'slauto-tune warmup' (about 8 minutes) after every NVIDIA driver or game update. 'slauto-tune warmup --restore-cache' puts a backed-up cache back for the same driver.";
+    public override string Explain => "Run 'scpsl-auto-tune warmup' (about 8 minutes) after every NVIDIA driver or game update. 'scpsl-auto-tune warmup --restore-cache' puts a backed-up cache back for the same driver.";
     public override FixKind Kind => FixKind.Guidance;
 
     public override FixStatus Detect(SystemProfile p)

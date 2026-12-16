@@ -136,9 +136,11 @@ public static class LadderTests
             var sync = ExtraParameters.ById["sync"];
             var ctx = new ExtraContext();
             var dx11 = PriorRules.For(GraphicsApi.DX11, p).Config;
-            T.Eq(ManagedKeys.LateUpdateSync, dx11.JobsSync, "DX11 starts with late-update sync");
+            T.Eq(null, dx11.JobsSync, "DX11 starts with Unity's default sync (1.6)");
             var c1 = sync.Build(dx11, ctx).Candidates;
-            T.True(c1.Count == 1 && c1[0].Config.JobsSync == null, "DX11: tries Unity's default");
+            T.True(c1.Count == 1 && c1[0].Config.JobsSync == ManagedKeys.LateUpdateSync, "DX11: tries late-update");
+            var c0 = sync.Build(dx11 with { JobsSync = ManagedKeys.LateUpdateSync }, ctx).Candidates;
+            T.True(c0.Count == 1 && c0[0].Config.JobsSync == null, "a start with late-update tries Unity's default");
             var vk = PriorRules.For(GraphicsApi.Vulkan, p).Config;
             var c2 = sync.Build(vk, ctx).Candidates;
             T.True(c2.Count == 1 && c2[0].Config.JobsSync == ManagedKeys.LateUpdateSync, "Vulkan: tries late-update");

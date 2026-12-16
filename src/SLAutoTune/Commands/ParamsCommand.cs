@@ -22,7 +22,7 @@ public static class ParamsCommand
         HashSet<string>? keys = null;
         try { if (game != null) keys = UnityKeyScanner.Scan(game, app.Tool); } catch { }
 
-        ui.Title("what gets tested", "SL Auto-Tune " + App.Version);
+        ui.Title("what gets tested", "SCPSL Auto-Tune " + App.Version);
 
         // ---- 1. how a tune decides ---------------------------------------------------------------
         ui.Card("How a tune decides", Tone.Info, new[]
@@ -36,7 +36,8 @@ public static class ParamsCommand
                               "more rounds"),
             Row("Retried   ", "a crashed or failed run is retried; a run you interrupt by using the PC is measured again and never held against " +
                               "the setting"),
-            Row("At the end", "the result against Northwood's stock boot.config: if it is not faster, a safer config is kept"),
+            Row("At the end", "the result against Northwood's stock boot.config, and against your settings before the tune when your " +
+                              "boot.config has settings of its own: they are only replaced by something clearly faster than them"),
             Row("Your files", "restored after every run; the result is applied at the end, and Restore (menu 11) undoes everything"),
         });
 
@@ -48,9 +49,8 @@ public static class ParamsCommand
             Setting("Job workers", ManagedKeys.JobWorkerCount, "1 up, 1 down", "2 up, 2 down"),
             Setting("Threading mode", ManagedKeys.GfxThreadingMode, "3 vs 6", "3, 6, 2"),
             Setting("Job batching", ManagedKeys.JobBatching, "quick round first", "quick round first"),
-            Setting("DX11 flip model", ExtraKeys.D3D11FlipMode, "quick round first", "quick round first"),
             Setting("Graphics-jobs sync", ManagedKeys.GfxJobsSync, "quick round first", "quick round first"),
-            Setting("Final check", "-", "vs stock", "vs stock"),
+            Setting("Final check", "-", "vs stock and yours", "vs stock and yours"),
         };
         ui.Table(new[] { "setting", "boot.config key", "quick tune", "full tune" }, rows);
         Explain(ui, "Graphics API", $"DirectX 11 was the fastest or tied in {PriorRules.Evidence.ApiDx11FastestOrTied} of the " +
@@ -65,14 +65,16 @@ public static class ParamsCommand
         Explain(ui, "Job batching", $"off starts jobs at once instead of in batches. On DirectX 11 it was faster in all {PriorRules.Evidence.BatchingDx11Full} " +
                                     $"full comparisons in the tunes users sent in ({PriorRules.Evidence.BatchingDx11Range}), so off is the start there " +
                                     "and the check tries on; elsewhere it tries off.");
-        Explain(ui, "DX11 flip model", "hands each frame to Windows without a copy; changes nothing when the game already uses it.");
-        Explain(ui, "Graphics-jobs sync", "when graphics jobs wait for the game's scripts: Unity's default, or after LateUpdate. It made no clear " +
-                                          $"difference in {PriorRules.Evidence.SyncNoDifference} of {PriorRules.Evidence.SyncComparisons} comparisons, " +
-                                          "so it gets a quick round only.");
+        Explain(ui, "Graphics-jobs sync", "when graphics jobs wait for the game's scripts: Unity's default (the start), or after LateUpdate. It made " +
+                                          $"no clear difference in {PriorRules.Evidence.SyncNoDifference} of {PriorRules.Evidence.SyncComparisons} comparisons, " +
+                                          "and the two that differed went to Unity's default, so late-update gets a quick round only.");
+        Explain(ui, "Final check", "your settings before the tune are measured when your boot.config had settings of its own (an earlier tune, a " +
+                                   "guide) or the game used another graphics API: they are only replaced by something clearly faster than them.");
         ui.Wrapped("    ", "'Quick round first': one round; only what looks faster or smoother gets a full comparison.", Dim);
-        ui.Wrapped("    ", $"Left out: background workers (2) and the worker spin wait (0.5 ms): no other value was faster in any of the " +
-                           $"{PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured them ({PriorRules.Evidence.BgSpinPcs} PCs). " +
-                           "'--extras all' measures them too.", Dim);
+        ui.Wrapped("    ", $"Left out: background workers (2) and the worker spin wait (0.5 ms), no other value faster in any of the " +
+                           $"{PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured them ({PriorRules.Evidence.BgSpinPcs} PCs); the DX11 " +
+                           $"flip model, never faster in the {PriorRules.Evidence.FlipTunes} DirectX 11 tunes that checked it. '--extras all' measures " +
+                           "them too.", Dim);
         ui.Wrapped("    ", $"Always: {ManagedKeys.GfxEnableGfxJobs}=1 (0 only with threading mode 2); " +
                            string.Join("; ", ManagedKeys.InertRemoved.Select(x => $"{x.Key} removed ({x.Reason})")) +
                            ". Every other line of boot.config, build-guid included, stays as it is.", Dim);
@@ -80,16 +82,17 @@ public static class ParamsCommand
         // ---- 3. checked after the tune ------------------------------------------------------------------
         ui.Heading("Checked after the tune (information: boot.config cannot set these)");
         ui.Bullet("CPU affinity, on CPUs with two kinds of cores (P- and E-cores, two CCDs, AMD's full-size and compact cores): every CPU vs the " +
-                  "game kept on its best cores, the first core left free. Other CPUs: the CPU affinity test (menu 4), or --affinity-check.");
-        ui.Bullet($"High priority, in the full tune (the quick tune with --priority-check): Windows' default vs {GamePriority.Words}. It matters " +
-                  "most when other programs are busy while you play, which the benchmark leaves out.");
+                  "game kept on all its best cores (the P-cores, the whole V-Cache CCD). Other CPUs: the CPU affinity test (menu 4), or --affinity-check.");
+        ui.Bullet($"High priority, in every tune (one quick round; a full comparison only when it looks faster): Windows' default vs " +
+                  $"{GamePriority.Words}. It was faster on 2 of the 5 PCs that could measure it (+3% and +4%, both AMD APUs), and matters most " +
+                  "when other programs are busy while you play, which the benchmark leaves out.");
         ui.Wrapped("    ", "Faster CPUs or high priority: Game priority (menu 7) sets them each time the game starts.", Dim);
 
         // ---- 4. the other tests ---------------------------------------------------------------------------
         ui.Heading("The other tests");
         ui.Bullet("Graphics API test (menu 3): Vulkan, DX12 and DX11, each with the settings that suit it on your PC.");
         ui.Bullet("CPU affinity & priority test (menu 4): every CPU vs the game kept on the best cores, on every core but the first, on one " +
-                  "thread per core (with SMT/Hyper-Threading), and on only 4 or only 3 cores with job workers sized to them. Those job " +
+                  "thread of each core (with SMT/Hyper-Threading), and on only 4 or only 3 cores with job workers sized to them. Those job " +
                   "workers also run on every CPU, so what the cores themselves add shows. A quick round first, 3 rounds for what looks " +
                   "faster, and a second comparison before a set counts; then normal vs high priority.");
 
@@ -122,13 +125,13 @@ public static class ParamsCommand
         ui.Heading("Examples");
         var examples = new[]
         {
-            ("slauto-tune tune --quick --api dx11", "quick tune on DirectX 11"),
-            ("slauto-tune tune --full", "all three graphics APIs, a wider search"),
-            ("slauto-tune tune --full --extras all", "also background workers and the spin wait"),
-            ("slauto-tune affinity", "the CPU affinity and priority test"),
-            ("slauto-tune affinity 4-6", "every CPU vs CPUs 4-6 only"),
-            ("slauto-tune bench current \"current,nobatch\"", "A/B of one setting on top of your file"),
-            ("slauto-tune priority on --keep-boot-config", "Game priority with Keep boot.config"),
+            ("scpsl-auto-tune tune --quick --api dx11", "quick tune on DirectX 11"),
+            ("scpsl-auto-tune tune --full", "all three graphics APIs, a wider search"),
+            ("scpsl-auto-tune tune --full --extras all", "also the DX11 flip model, background workers and the spin wait"),
+            ("scpsl-auto-tune affinity", "the CPU affinity and priority test"),
+            ("scpsl-auto-tune affinity 4-6", "every CPU vs CPUs 4-6 only"),
+            ("scpsl-auto-tune bench current \"current,nobatch\"", "A/B of one setting on top of your file"),
+            ("scpsl-auto-tune priority on --keep-boot-config", "Game priority with Keep boot.config"),
         };
         int cw = examples.Max(e => e.Item1.Length) + 3;
         bool oneLine = examples.All(e => 4 + cw + e.Item2.Length <= ui.Width);
@@ -161,7 +164,7 @@ public static class ParamsCommand
         else
         {
             ui.Line();
-            ui.Info($"  'slauto-tune params --all' adds the fine-tuning checks in full (keys, defaults, why) and all {BootKeys.All.Count} " +
+            ui.Info($"  'scpsl-auto-tune params --all' adds the fine-tuning checks in full (keys, defaults, why) and all {BootKeys.All.Count} " +
                     "keys the game reads.");
         }
         app.JsonResult = new

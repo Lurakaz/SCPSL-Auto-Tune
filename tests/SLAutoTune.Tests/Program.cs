@@ -73,7 +73,7 @@ if (args.Length >= 2 && args[0] == "--write-session")
 }
 if (args.Length >= 2 && args[0] == "--report")
 {
-    // The text report of a session.json (what 'slauto-tune report' writes as report.txt).
+    // The text report of a session.json (what 'scpsl-auto-tune report' writes as report.txt).
     var st = SLAutoTune.Core.Util.Json.Deserialize<SLAutoTune.Core.Search.TuneState>(File.ReadAllText(args[1]))!;
     Console.WriteLine(SLAutoTune.Core.Report.ReportBuilder.Text(st));
     return 0;
@@ -94,7 +94,7 @@ if (args.Length >= 1 && args[0] == "--experiment")
     Experiments.Run(args);
     return 0;
 }
-Console.WriteLine("SL Auto-Tune core tests");
+Console.WriteLine("SCPSL Auto-Tune core tests");
 FileFormatTests.All();
 ProfileTests.All();
 StatsTests.All();
@@ -105,6 +105,8 @@ MiscTests.All();
 SimulationTests.All();
 LadderTests.All();
 RobustnessTests.All();
+FailureTests.All();
+KeepTests.All();
 ExtrasTests.All();
 AffinityTests.All();
 PriorityTests.All();

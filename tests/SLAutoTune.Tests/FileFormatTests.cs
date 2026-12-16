@@ -256,9 +256,12 @@ public static class FileFormatTests
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Scene, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", 1), "1.0.0"), "scene 1 measured SCP-106's room");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Scene, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", 0), "1.0.0"), "scene 0 measured SCP-079's room");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Version, SLAutoTune.Core.Search.ResumeRules.Check(S("2.0.0", BenchScene.Version), "1.0.0"), "another major version");
-            T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Version, SLAutoTune.Core.Search.ResumeRules.Check(S("1.4.0", BenchScene.Version), "1.5.0"), "1.5 searches differently");
+            T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Version, SLAutoTune.Core.Search.ResumeRules.Check(S("1.4.0", BenchScene.Version), "1.6.0"), "a 1.4 tune is not continued by 1.6");
             T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.5.0", BenchScene.Version), "1.5.2"), "a 1.5 patch continues a 1.5 tune");
-            T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.5.1", BenchScene.Version), "1.6.0"), "later versions keep 1.5's search");
+            T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Version, SLAutoTune.Core.Search.ResumeRules.Check(S("1.5.1", BenchScene.Version), "1.6.0"),
+                "1.6 searches differently (no late-update sync start on DirectX 11, the final check against your settings)");
+            T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.6.0", BenchScene.Version), "1.6.3"), "a 1.6 patch continues a 1.6 tune");
+            T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.6.0", BenchScene.Version), "1.7.0"), "later versions keep 1.6's search");
             T.Eq(Ok, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", BenchScene.Version), "1.0.0", P("20761234", "566.36")), "same game build and driver");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Environment, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", BenchScene.Version), "1.0.0", P("20799999", "566.36")), "game updated");
             T.Eq(SLAutoTune.Core.Search.ResumeRules.Block.Environment, SLAutoTune.Core.Search.ResumeRules.Check(S("1.0.0", BenchScene.Version), "1.0.0", P("20761234", "572.16")), "driver updated");

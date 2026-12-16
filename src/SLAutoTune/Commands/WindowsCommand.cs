@@ -14,7 +14,9 @@ namespace SLAutoTune.Commands;
 /// </summary>
 public static class WindowsCommand
 {
-    private const string TaskName = "SLAutoTune-Resume";
+    private const string TaskName = "SCPSLAutoTune-Resume";
+    /// <summary>The same task's name before 1.6 (SL Auto-Tune): deleted with it.</summary>
+    private const string LegacyTaskName = "SLAutoTune-Resume";
     private static string JournalPath => Path.Combine(AppPaths.WindowsModule, "undo.json");
     private static string QueuePath => Path.Combine(AppPaths.WindowsModule, "reboot-queue.json");
 
@@ -112,8 +114,8 @@ public static class WindowsCommand
         ui.Wrapped("    ", "Measured useless or harmful on the reference PC: " +
                            string.Join("; ", FixCatalog.NotOffered.Select(x => $"{x.Item1} ({x.Item2})")) + ".", ConsoleUi.Dim);
         ui.Heading("Next");
-        ui.Bullet("Apply: slauto-tune windows apply [id ...]  (asks before each fix)");
-        ui.Bullet("Undo: slauto-tune windows undo <id|all>");
+        ui.Bullet("Apply: scpsl-auto-tune windows apply [id ...]  (asks before each fix)");
+        ui.Bullet("Undo: scpsl-auto-tune windows undo <id|all>");
         ui.Bullet("BIOS settings are never written by this tool.");
         app.JsonResult = json;
         return 0;
@@ -127,7 +129,7 @@ public static class WindowsCommand
         var selected = ids.Count == 0 ? fixes.Where(f => !f.SecurityTradeoff).ToList() : fixes.Where(f => ids.Contains(f.Id)).ToList();
         foreach (var id in ids.Where(id => fixes.All(f => f.Id != id))) ui.Warn($"unknown fix id '{id}'");
         bool rebootNeeded = false;
-        ui.Title("Windows optimizations", "every change asks first; undo: slauto-tune windows undo");
+        ui.Title("Windows optimizations", "every change asks first; undo: scpsl-auto-tune windows undo");
         foreach (var f in selected)
         {
             var st = f.Detect(p);
@@ -139,7 +141,7 @@ public static class WindowsCommand
             if (f.SecurityTradeoff)
             {
                 // Explicit consent: must be named on the command line, and confirmed here (--yes does not count) or --i-understand.
-                if (!ids.Contains(f.Id)) { ui.Info($"skipped: name it explicitly to apply it (slauto-tune windows apply {f.Id})"); continue; }
+                if (!ids.Contains(f.Id)) { ui.Info($"skipped: name it explicitly to apply it (scpsl-auto-tune windows apply {f.Id})"); continue; }
                 consent = app.Args.Has("i-understand") ||
                           ui.AskYesNo($"Turn {f.Title} despite the security trade-off described above?", defaultYes: false, ignoreAssumeYes: true);
             }
@@ -174,7 +176,7 @@ public static class WindowsCommand
         if (rebootNeeded)
         {
             CreateResumeTask(ui);
-            ui.Warn("Reboot to finish. After logon SL Auto-Tune verifies the queued fixes once.");
+            ui.Warn("Reboot to finish. After logon SCPSL Auto-Tune verifies the queued fixes once.");
         }
         return 0;
     }
@@ -209,7 +211,7 @@ public static class WindowsCommand
     {
         var ui = app.Ui;
         var queue = LoadQueue();
-        ui.Title("SL Auto-Tune - verifying fixes after reboot");
+        ui.Title("SCPSL Auto-Tune - verifying fixes after reboot");
         foreach (var id in queue)
         {
             var f = fixes.FirstOrDefault(x => x.Id == id);
@@ -227,10 +229,14 @@ public static class WindowsCommand
         var exe = Environment.ProcessPath;
         if (exe == null) return;
         var args = $"/Create /TN \"{TaskName}\" /TR \"\\\"{exe}\\\" windows resume\" /SC ONLOGON /RL HIGHEST /F";
-        if (!RunSchtasks(args)) ui.Warn("Could not create the one-shot logon task; run 'slauto-tune windows resume' after the reboot.");
+        if (!RunSchtasks(args)) ui.Warn("Could not create the one-shot logon task; run 'scpsl-auto-tune windows resume' after the reboot.");
     }
 
-    private static void DeleteResumeTask() => RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
+    private static void DeleteResumeTask()
+    {
+        RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
+        RunSchtasks($"/Delete /TN \"{LegacyTaskName}\" /F");
+    }
 
     private static bool RunSchtasks(string args)
     {

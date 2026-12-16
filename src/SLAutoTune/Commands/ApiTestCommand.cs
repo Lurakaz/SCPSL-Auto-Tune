@@ -22,6 +22,7 @@ public static class ApiTestCommand
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
         if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfOtherAccount(app)) return 1;
 
         var profile = Detector.Detect(game, app.Tool);
         var files = new GameFiles(game);
@@ -29,7 +30,7 @@ public static class ApiTestCommand
         var current = files.CurrentApi();
         int rounds = Math.Max(2, a.GetInt("rounds", 2));
 
-        ui.Title($"graphics API test {ui.G.Dot} Vulkan vs DX11 vs DX12", "SL Auto-Tune " + App.Version);
+        ui.Title($"graphics API test {ui.G.Dot} Vulkan vs DX11 vs DX12", "SCPSL Auto-Tune " + App.Version);
         ui.Info("  " + profile.OneLine());
         foreach (var w in profile.Warnings) ui.Warn(w);
 

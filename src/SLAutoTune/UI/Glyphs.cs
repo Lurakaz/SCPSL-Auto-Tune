@@ -50,9 +50,9 @@ public sealed record Glyphs
         Filled = "●", Hollow = "○", BarFull = "█", BarEmpty = "░", Ellipsis = "…", To = "→", Block = "▌", PlusMinus = "±",
         Logo = new[]
         {
-            "█▀▀ █     █▀█ █ █ ▀█▀ █▀█    ▀█▀ █ █ █▄ █ █▀▀",
-            "▀▀█ █     █▀█ █ █  █  █ █ ▀▀  █  █ █ █ ▀█ █▀▀",
-            "▀▀▀ ▀▀▀   ▀ ▀ ▀▀▀  ▀  ▀▀▀     ▀  ▀▀▀ ▀  ▀ ▀▀▀",
+            "█▀▀ █▀▀ █▀█ █▀▀ █     █▀█ █ █ ▀█▀ █▀█    ▀█▀ █ █ █▄ █ █▀▀",
+            "▀▀█ █   █▀▀ ▀▀█ █     █▀█ █ █  █  █ █ ▀▀  █  █ █ █ ▀█ █▀▀",
+            "▀▀▀ ▀▀▀ ▀   ▀▀▀ ▀▀▀   ▀ ▀ ▀▀▀  ▀  ▀▀▀     ▀  ▀▀▀ ▀  ▀ ▀▀▀",
         },
     };
 
@@ -62,6 +62,6 @@ public sealed record Glyphs
         DH = "=", DV = "|", DTL = "+", DTR = "+", DBL = "+", DBR = "+",
         Arrow = ">", Bullet = "*", Dot = "-", Up = "+", Down = "-", Same = "=", Ok = "ok", Fail = "x",
         Filled = "*", Hollow = "o", BarFull = "#", BarEmpty = ".", Ellipsis = "...", To = "->", Block = "|", PlusMinus = "+/-",
-        Logo = new[] { "S L   A U T O - T U N E" },
+        Logo = new[] { "S C P S L   A U T O - T U N E" },
     };
 }

@@ -163,7 +163,7 @@ public static class ConfigSpec
             return One(key, value);
         }
         throw new FormatException($"unknown token '{t}' in config spec '{spec}'. Examples: \"vulkan,w4,m6\", \"dx11,w2,m3,late,flip\", \"current,nobatch\"; " +
-                                  "any boot.config key=value or -key works too ('slauto-tune params --all' lists them).");
+                                  "any boot.config key=value or -key works too ('scpsl-auto-tune params --all' lists them).");
     }
 
     private static IEnumerable<KeySetting> One(string key, string? value) => new[] { new KeySetting(key, value) };

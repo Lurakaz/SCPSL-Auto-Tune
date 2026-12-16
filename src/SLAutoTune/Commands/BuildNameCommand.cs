@@ -10,7 +10,7 @@ namespace SLAutoTune.Commands;
 /// <summary>
 /// Puts a name in Unity rich-text colours where SCP:SL shows its build GUID: boot.config's build-guid line, which the
 /// game shows as the "Build:" line of its debug info panel and in the console's buildinfo output. Only that line
-/// changes. The value the name replaced is remembered, so restore (here or 'slauto-tune restore') puts it back.
+/// changes. The value the name replaced is remembered, so restore (here or 'scpsl-auto-tune restore') puts it back.
 /// </summary>
 public static class BuildNameCommand
 {
@@ -21,7 +21,7 @@ public static class BuildNameCommand
         var ui = app.Ui;
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
-        ui.Title("build name", "SL Auto-Tune " + App.Version);
+        ui.Title("build name", "SCPSL Auto-Tune " + App.Version);
         var files = new GameFiles(game);
         var boot = files.ReadBoot();
         string current = UnityBootReader.Get(boot, Key) ?? "";
@@ -34,7 +34,7 @@ public static class BuildNameCommand
         ui.Line();
         ShowValue(ui, "Now", current, ours ? "your build name"
             : UnityRichText.LooksLikeGuid(current) ? "the game's own build GUID"
-            : current.Length == 0 ? "no build-guid line" : "a custom value (not set by SL Auto-Tune)");
+            : current.Length == 0 ? "no build-guid line" : "a custom value (not set by SCPSL Auto-Tune)");
         if (ours && rec!.OriginalGuid.Length > 0)
             ui.Line(S("    " + "Replaces".PadRight(13), Dim), S(rec.OriginalGuid, Text), S("  (the game's own GUID, put back by restore)", Dim));
 
@@ -52,8 +52,8 @@ public static class BuildNameCommand
         if (Console.IsInputRedirected || ui.AssumeYes)
         {
             ui.Line();
-            ui.Info("Set one with: slauto-tune buildname --name \"<text>\" [--color red|#ff8800] [--color2 <colour>] [--style solid|gradient|rainbow|plain] [--bold] [--italic]");
-            ui.Info("Put the game's own value back with: slauto-tune buildname --reset   (or slauto-tune restore)");
+            ui.Info("Set one with: scpsl-auto-tune buildname --name \"<text>\" [--color red|#ff8800] [--color2 <colour>] [--style solid|gradient|rainbow|plain] [--bold] [--italic]");
+            ui.Info("Put the game's own value back with: scpsl-auto-tune buildname --reset   (or scpsl-auto-tune restore)");
             return 0;
         }
 
@@ -228,7 +228,7 @@ public static class BuildNameCommand
         ui.Note("It shows the next time SCP:SL starts. Nothing else in boot.config changed; the tune results don't depend on it.");
         ui.Note("SCP:SL's own code only displays this value. Unity also puts it in crash reports. The anti-cheat can't be inspected: if anything odd happens online, restore the GUID.");
         ui.Note($"Backup of the previous file: {backup}");
-        ui.Note("Undo: Build name (menu 12), Restore the build GUID; or 'slauto-tune restore'; or Steam's Verify integrity of game files.");
+        ui.Note("Undo: Build name (menu 12), Restore the build GUID; or 'scpsl-auto-tune restore'; or Steam's Verify integrity of game files.");
         app.JsonResult = new { buildGuid = value, replaced = original, backup };
         return 0;
     }
@@ -253,7 +253,7 @@ public static class BuildNameCommand
         else original = OriginalFromBackup(game);
         if (original == null)
         {
-            ui.Warn("The build-guid was not set by SL Auto-Tune, and its original value is not known for this game version. " +
+            ui.Warn("The build-guid was not set by SCPSL Auto-Tune, and its original value is not known for this game version. " +
                     "Steam puts it back: Library, SCP: Secret Laboratory, Properties, Installed Files, Verify integrity of game files.");
             return 1;
         }

@@ -32,12 +32,12 @@ public static class UiDemo
         if (what == "hooks")
         {
             // The real check (it may close programs, as it asks): programs that hook into games, and DLLs in a folder.
-            ui.Title($"programs that hook into the game {ui.G.Dot} check", "SL Auto-Tune " + App.Version);
+            ui.Title($"programs that hook into the game {ui.G.Dot} check", "SCPSL Auto-Tune " + App.Version);
             var closed = Commands.HookCheck.BeforeSession(app, app.Args.Get("game-dir") ?? Environment.CurrentDirectory);
             ui.Info(closed.Count > 0 ? "Closed: " + string.Join(", ", closed) : "Nothing closed.");
             return 0;
         }
-        ui.Title($"{(full ? "full" : "quick")} tune {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+        ui.Title($"{(full ? "full" : "quick")} tune {ui.G.Dot} demo with made-up numbers", "SCPSL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
         var state = new TuneState { SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, ToolVersion = App.Version };
         // --current vulkan|dx12: the API the game uses now (a quick tune with --api auto then measures it against DirectX 11).
@@ -72,7 +72,7 @@ public static class UiDemo
     private static async Task<int> RecordDemoAsync(App app, int delayMs, CancellationToken ct)
     {
         var ui = app.Ui;
-        ui.Title($"match recording {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+        ui.Title($"match recording {ui.G.Dot} demo with made-up numbers", "SCPSL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is launched or recorded; the numbers are simulated.");
         const string Map = "SceneLoaded 2. Facility", Restart = "Server is performing a full round restart. Reconnection time: 5.";
         var session = new MatchSession(MatchStart.Restart, MatchStop.Manual);
@@ -119,7 +119,7 @@ public static class UiDemo
         {
             var configs = Tuner.ApiOrder(GraphicsApi.DX11).Select(x => PriorRules.For(x, profile).Config).ToList();
             state.Prior = configs[0];
-            ui.Title($"graphics API test {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+            ui.Title($"graphics API test {ui.G.Dot} demo with made-up numbers", "SCPSL Auto-Tune " + App.Version);
             ui.Phase("Graphics API test", string.Join(" vs ", configs.Select(c => c.Api.DisplayName())));
             rec = await tuner.CompareAsync("apitest", "graphics API", configs[0], configs.Skip(1).ToList(), ct);
             state.Finished = true;
@@ -130,7 +130,7 @@ public static class UiDemo
             var a = PriorRules.For(GraphicsApi.Vulkan, profile).Config;
             var b = a with { Workers = 5 };
             state.Prior = a;
-            ui.Title($"A/B test {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+            ui.Title($"A/B test {ui.G.Dot} demo with made-up numbers", "SCPSL Auto-Tune " + App.Version);
             ui.Phase("A/B test", $"{a.ShortName} vs {b.ShortName}");
             rec = await tuner.CompareAsync("bench", "manual A/B", a, new[] { b }, ct);
             state.Finished = true;
@@ -153,7 +153,7 @@ public static class UiDemo
         };
         var sets = CpuAffinity.TestOptions(profile.Cpu, out _);
         var config = PriorRules.For(GraphicsApi.DX11, profile).Config;
-        ui.Title($"CPU affinity test {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+        ui.Title($"CPU affinity test {ui.G.Dot} demo with made-up numbers", "SCPSL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is launched and no file is changed; the numbers are simulated.");
         Commands.AffinityCommand.ShowPlan(ui, profile, sets, SLAutoTune.Core.Report.ConfigText.Describe(config), 3, warmup: false, named: false);
         var state = new TuneState { Kind = "affinity", SessionId = "ui-demo", SessionDir = Path.GetTempPath(), Profile = profile, CreatedUtc = DateTime.UtcNow, Rounds = 3, ToolVersion = App.Version, Prior = config };
@@ -171,7 +171,7 @@ public static class UiDemo
     private static int PriorityDemo(App app)
     {
         var ui = app.Ui;
-        ui.Title($"Game priority {ui.G.Dot} demo with made-up numbers", "SL Auto-Tune " + App.Version);
+        ui.Title($"Game priority {ui.G.Dot} demo with made-up numbers", "SCPSL Auto-Tune " + App.Version);
         ui.Warn("Demo: nothing is installed or changed; the state is made up.");
         string exe = @"C:\Program Files (x86)\Steam\steamapps\common\SCP Secret Laboratory\SCPSL.exe";
         var settings = new GamePrioritySettings
@@ -256,11 +256,9 @@ public static class UiDemo
                 if (c.ThreadingMode == 3) low /= 1.06;
                 if (c.ThreadingMode == 2) { avg *= 1.013; low *= 0.977; }
             }
-            if (c.Api == GraphicsApi.DX11 && c.JobsSync == ManagedKeys.LateUpdateSync) { avg *= 1.019; low *= 1.03; }
-            // As in the tunes users sent in: job batching off a little faster on DirectX 11, the flip model a little faster
-            // on a PC whose game does not use it yet.
+            // As in the tunes users sent in: job batching off a little faster on DirectX 11; late-update sync and the flip
+            // model no different.
             if (c.JobBatching == 0 && c.Api == GraphicsApi.DX11) { avg *= 1.008; low *= 1.005; }
-            if (c.Api == GraphicsApi.DX11 && c.ExtraSettings.Any(x => x.Key == ExtraKeys.D3D11FlipMode && x.Value == "1")) { avg *= 1.015; low *= 1.01; }
             // The CPU affinity test: CPUs 4-15 faster, CPUs 2-15 smoother, one thread per core slower.
             if (c.AffinityMask == 0xFFF0) avg *= 1.035;
             if (c.AffinityMask == 0xFFFC) low *= 1.05;

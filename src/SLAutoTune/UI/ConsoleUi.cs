@@ -344,8 +344,8 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             for (int k = 0; k < row.Length; k++)
             {
                 var c = Theme.BrandAt(w <= 1 ? 0 : (double)k / (w - 1));
-                // 16 colours: "SL" white, "AUTO-TUNE" in the accent colour.
-                var fallback = Ascii ? Accent : k < 9 ? Strong : last ? AccentDim : Accent;
+                // 16 colours: "SCPSL" (its letters end in column 19, "AUTO" starts in 22) white, "AUTO-TUNE" in the accent colour.
+                var fallback = Ascii ? Accent : k < 22 ? Strong : last ? AccentDim : Accent;
                 spans.Add(new Span(row[k].ToString(), fallback, last ? Theme.Shade(c, 0.62) : c, null, Ascii));
             }
             // Credits in plain text beside the big letters: the label, then one name per row
@@ -617,9 +617,66 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     /// <summary>Room for the run description: the line is 50 characters plus this.</summary>
     private int WhatWidth => Math.Clamp(Width - 50, 24, 44);
 
+    // ---- the window: title and taskbar progress ------------------------------------------------------------
+
+    /// <summary>What the window title names while a task runs ("Quick tune"); null for none. Setting it starts the progress over.</summary>
+    public string? TaskTitle
+    {
+        get => _taskTitle;
+        set { _taskTitle = value; _shownFrac = 0; }
+    }
+    private string? _taskTitle;
+
+    /// <summary>
+    /// The furthest the task's progress has shown: when a promising quick round adds a full comparison the estimate of
+    /// the runs left grows, and the bar then waits for the runs to catch up instead of going back (the time left still
+    /// says the new estimate).
+    /// </summary>
+    private double _shownFrac;
+
+    /// <summary>
+    /// Windows Terminal shows a task's progress in its tab and on the taskbar button (the "ESC ] 9 ; 4" sequence); the
+    /// classic console has no such thing, so it gets only the title.
+    /// </summary>
+    private bool TaskbarProgress => Live && !JsonMode && VtWorks && Environment.GetEnvironmentVariable("WT_SESSION") != null;
+
+    /// <summary>The window title (and the taskbar progress) follow the runs: "SCPSL Auto-Tune · Quick tune · 33% · ~32 min left".</summary>
+    private void WindowProgress(double frac, TimeSpan? eta)
+    {
+        if (!Live || JsonMode) return;
+        int pct = (int)Math.Round(Math.Clamp(frac, 0, 1) * 100);
+        string left = Eta(eta);
+        SetTitle($"{App.Name} {G.Dot} {TaskTitle ?? "running"} {G.Dot} {pct}%" + (left.Length > 0 ? $" {G.Dot} {left}" : ""));
+        if (TaskbarProgress) Out.Write(string.Create(Ci, $"\u001b]9;4;1;{pct}\u0007"));
+    }
+
+    /// <summary>The window title back to the program's name and version, and the taskbar progress gone.</summary>
+    public void WindowIdle()
+    {
+        if (!Live || JsonMode) return;
+        lock (_lock)
+        {
+            _shownFrac = 0;
+            SetTitle($"{App.Name} {App.Version}");
+            if (TaskbarProgress) Out.Write("\u001b]9;4;0;0\u0007");
+        }
+    }
+
+    private static void SetTitle(string title)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try { Console.Title = title; }
+        catch (Exception ex) when (ex is IOException or PlatformNotSupportedException or ArgumentException) { }
+    }
+
     public void RunStarted(RunProgress p)
     {
-        double frac = p.OverallTotal > 0 ? (double)p.OverallDone / p.OverallTotal : 0;
+        double frac;
+        lock (_lock)
+        {
+            frac = Math.Max(_shownFrac, p.OverallTotal > 0 ? (double)p.OverallDone / p.OverallTotal : 0);
+            _shownFrac = frac;
+        }
         string pct = string.Create(Ci, $"{frac * 100,3:0}%");
         string tail = $"  {Bar(frac, 10)} {pct}  {Eta(p.Eta)}";
         string tailShort = $"  {pct.Trim()}  {Eta(p.Eta)}";
@@ -627,6 +684,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         lock (_lock)
         {
             EndInline();
+            WindowProgress(frac, p.Eta);
             var (mark, rest) = RunParts(G.Arrow, p);
             string prefix = mark + rest;
             if (!Live)
@@ -932,6 +990,75 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             if (line is "y" or "yes" or "j" or "ja" or "e" or "evet") return true;
             if (line is "n" or "no" or "nein" or "h" or "hayir" or "hayır") return false;
         }
+    }
+
+    /// <summary>
+    /// A yes/no question in the middle of a session, answered with one key (y or n; Enter takes the default). Nobody may
+    /// be at the PC, so after <paramref name="wait"/> the default is taken and the session goes on. With --yes the
+    /// answer is yes; without console input it is the default.
+    /// </summary>
+    public bool AskYesNoTimed(string question, bool defaultYes, TimeSpan wait)
+    {
+        string hint = defaultYes ? "[Y/n]" : "[y/N]";
+        if (AssumeYes)
+        {
+            QuestionLines(question, S(hint, Dim), S(" yes (--yes)", Prompt));
+            return true;
+        }
+        if (Console.IsInputRedirected)
+        {
+            QuestionLines(question, S(hint, Dim), S($" {(defaultYes ? "yes" : "no")} (no console input)", Prompt));
+            return defaultYes;
+        }
+        string after = $"{hint} ({(defaultYes ? "yes" : "no")} in {(int)Math.Round(wait.TotalSeconds)} s) ";
+        lock (_lock)
+        {
+            EndInline();
+            Out.WriteLine();
+            var lines = ReportBuilder.Wrap(question, Math.Max(20, Width - 4));
+            for (int i = 0; i < lines.Count; i++)
+            {
+                WriteSpans(new[] { S(i == 0 ? "  ? " : "    ", Prompt), S(lines[i], Strong) });
+                Out.WriteLine();
+            }
+            WriteSpans(new[] { S("    ", Prompt), S(after, Dim) });
+            _promptOpen = true;
+        }
+        bool? answer = null;
+        try
+        {
+            var until = DateTime.UtcNow + wait;
+            while (answer == null && DateTime.UtcNow < until)
+            {
+                Cancellation.ThrowIfCancellationRequested();
+                if (Console.KeyAvailable)
+                {
+                    var key = Console.ReadKey(intercept: true);
+                    char c = char.ToLowerInvariant(key.KeyChar);
+                    if (key.Key == ConsoleKey.Enter) answer = defaultYes;
+                    else if (c is 'y' or 'j' or 'e') answer = true;
+                    else if (c is 'n' or 'h') answer = false;
+                }
+                else
+                {
+                    Thread.Sleep(50);
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // No console to read keys from after all.
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _promptOpen = false;
+                WriteSpans(new[] { S(answer == null ? $"{(defaultYes ? "yes" : "no")} (no answer)" : answer.Value ? "yes" : "no", Prompt) });
+                Out.WriteLine();
+            }
+        }
+        return answer ?? defaultYes;
     }
 
     /// <summary>A question answered without input (--yes, no console): wrapped, with the hint and answer at the end.</summary>

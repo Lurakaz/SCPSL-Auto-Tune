@@ -87,22 +87,16 @@ public static class PriorRules
                     : "gfx-threading-mode 3 (legacy graphics jobs): DirectX 11 runs no other graphics-jobs mode (it turns 6 into 3).");
         }
 
-        string? sync = null;
+        // gfx-jobs-sync after-script-late-update was the DirectX 11 start (+1.9% on the reference PC) until 1.5. In the tunes
+        // users sent in it was never clearly faster in 15 comparisons, and the two that differed went to Unity's default
+        // (DirectX 11 on a Ryzen 7 7800X3D: +3.6%; DirectX 12 on a Ryzen 7 7700: late-update 1.9% slower), so the start
+        // writes no key and the fine-tuning step checks late-update sync in one quick round.
         bool syncSupported = supportedKeys == null || supportedKeys.Contains(ManagedKeys.GfxJobsSync);
-        if (api == GraphicsApi.DX11 && syncSupported)
-        {
-            sync = ManagedKeys.LateUpdateSync;
-            reasons.Add("gfx-jobs-sync after-script-late-update on DirectX 11: +1.9% on the reference PC; on other PCs it made no clear " +
-                        "difference, so the fine-tuning step checks Unity's default in one quick round.");
-        }
-        else if (api == GraphicsApi.DX11)
-        {
-            reasons.Add("gfx-jobs-sync: this game's UnityPlayer.dll doesn't read it, so it stays at Unity's default.");
-        }
-        else
-        {
-            reasons.Add($"gfx-jobs-sync: Unity's default on {api.DisplayName()}; the fine-tuning step checks late-update sync in one quick round.");
-        }
+        reasons.Add(syncSupported
+            ? $"gfx-jobs-sync: Unity's default. In the tunes users sent in, late-update sync (+1.9% on the reference PC) was never clearly " +
+              $"faster in {Evidence.SyncComparisons} comparisons, and the {Evidence.SyncComparisons - Evidence.SyncNoDifference} that differed " +
+              "went to Unity's default; the fine-tuning step checks late-update sync in one quick round."
+            : "gfx-jobs-sync: this game's UnityPlayer.dll doesn't read it, so it stays at Unity's default.");
 
         reasons.Add("background-job-worker-count 2 and job-system-wait-spin-time-ns 500000 (0.5 ms, Unity's default): no other value " +
                     $"was faster in any of the {Evidence.BgSpinTunes} tunes users sent in that measured them ({Evidence.BgSpinPcs} PCs), so the " +
@@ -127,7 +121,7 @@ public static class PriorRules
             ThreadingMode = mode,
             Workers = workers,
             BackgroundWorkers = 2,
-            JobsSync = sync,
+            JobsSync = null,
             GfxJobs = 1,
             SpinTimeNs = 500000,
             JobBatching = batching,
@@ -143,32 +137,41 @@ public static class PriorRules
     public static int BatchingFor(GraphicsApi api) => api == GraphicsApi.DX11 ? 0 : 1;
 
     /// <summary>
-    /// What the tunes users sent in showed, quoted where a rule rests on it: 16 tunes (1.1 to 1.4, 14 finished) on 10
-    /// PCs, Ryzen 5600X to 9800X3D and a 13th-gen Core i9, NVIDIA RTX 2070 SUPER to 5070 Ti and an Intel Arc B580.
+    /// What the tunes users sent in showed, quoted where a rule rests on it: 18 tunes (1.1 to 1.4, 15 finished) on 12
+    /// PCs, Ryzen 5600X to 9800X3D and Intel Core i7-8086K, i7-14700K and i9-13900KS, NVIDIA RTX 2070 SUPER to 5070 Ti
+    /// and an Intel Arc B580.
     /// </summary>
     public static class Evidence
     {
         /// <summary>
-        /// Tunes that compared the graphics APIs (9 PCs), and those in which DirectX 11 was the fastest or tied: Vulkan
+        /// Tunes that compared the graphics APIs (10 PCs), and those in which DirectX 11 was the fastest or tied: Vulkan
         /// won on the reference PC, DirectX 12 in two tunes on one Ryzen 7 7700.
         /// </summary>
-        public const int ApiTunes = 12, ApiDx11FastestOrTied = 9;
+        public const int ApiTunes = 13, ApiDx11FastestOrTied = 10;
         /// <summary>
         /// Tunes on NVIDIA GPUs that compared Vulkan with another API, and those in which Vulkan's 1% lows were worse
         /// (by <see cref="VulkanNvidiaLowsRange"/>; on the reference PC they were better).
         /// </summary>
-        public const int VulkanNvidiaTunes = 11, VulkanNvidiaWorseLows = 10;
-        public const string VulkanNvidiaLowsRange = "3.5-15%";
-        /// <summary>Tunes (and PCs) that measured background workers and the worker spin wait: no other value was faster in any of their 78 comparisons.</summary>
-        public const int BgSpinTunes = 13, BgSpinPcs = 8;
+        public const int VulkanNvidiaTunes = 12, VulkanNvidiaWorseLows = 11;
+        public const string VulkanNvidiaLowsRange = "1.2-15%";
+        /// <summary>Tunes (and PCs) that measured background workers and the worker spin wait: no other value was faster in any of their 82 comparisons.</summary>
+        public const int BgSpinTunes = 14, BgSpinPcs = 9;
         /// <summary>
         /// DirectX 11 tunes that checked job batching off, and those that compared it fully after a promising quick round:
-        /// faster in all of them (never by enough for a win). In the others the quick round showed no gain.
+        /// faster on average in all of them (never by enough for a win). In the others the quick round showed no gain.
         /// </summary>
-        public const int BatchingDx11Tunes = 11, BatchingDx11Full = 6;
+        public const int BatchingDx11Tunes = 12, BatchingDx11Full = 7;
         public const string BatchingDx11Range = "+0.5% to +1.6%";
-        /// <summary>Graphics-jobs sync comparisons, and those that made no clear difference (the one exception did not repeat on its PC).</summary>
-        public const int SyncComparisons = 14, SyncNoDifference = 13;
+        /// <summary>
+        /// Graphics-jobs sync comparisons, and those that made no clear difference. The two that did went to Unity's
+        /// default (late-update sync was never the faster one), and neither repeated on its PC.
+        /// </summary>
+        public const int SyncComparisons = 15, SyncNoDifference = 13;
+        /// <summary>
+        /// DirectX 11 tunes (and PCs) that checked forcing the flip model, and the full comparisons after a promising quick
+        /// round: all within run-to-run noise, so it was never faster.
+        /// </summary>
+        public const int FlipTunes = 12, FlipPcs = 9, FlipFull = 4;
     }
 
     /// <summary>Warnings worth printing with the profile (RAM speed, multi-CCD, HVCI...).</summary>
@@ -194,7 +197,7 @@ public static class PriorRules
                       : "Keeping the game on one CCD (CPU affinity) must be done at launch: boot.config cannot do it."));
         }
         if (p.Os.HvciRunning == true)
-            w.Add("Memory Integrity (HVCI) is on: measured -4.5% FPS / -9% 1% low on the reference PC. It is a security trade-off; see 'slauto-tune windows scan'.");
+            w.Add("Memory Integrity (HVCI) is on: measured -4.5% FPS / -9% 1% low on the reference PC. It is a security trade-off; see 'scpsl-auto-tune windows scan'.");
         return w;
     }
 }

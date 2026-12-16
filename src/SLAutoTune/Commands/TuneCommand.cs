@@ -16,7 +16,8 @@ public sealed class FileSessionStore : ISessionStore
 {
     private readonly string _path;
     public FileSessionStore(string sessionDir) => _path = SessionFiles.StatePath(sessionDir);
-    public void Save(TuneState state) => Json.WriteFileAtomic(_path, Json.Serialize(state));
+    /// <summary>Writes session.json without personal details (paths that name the Windows user: see <see cref="PersonalData"/>).</summary>
+    public void Save(TuneState state) => Json.WriteFileAtomic(_path, PersonalData.Clean(Json.Serialize(state)));
 }
 
 public static class TuneCommand
@@ -99,6 +100,7 @@ public static class TuneCommand
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
         if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfOtherAccount(app)) return 1;
 
         var mode = a.Has("full") ? TuneMode.Full : TuneMode.Quick;
         ApiChoice apiChoice;
@@ -116,10 +118,10 @@ public static class TuneCommand
             return 1;
         }
         var affinityCheck = a.Has("no-affinity-check") ? AffinityCheck.Off : a.Has("affinity-check") ? AffinityCheck.On : AffinityCheck.Auto;
-        // High priority never changes the result, and without other programs busy it rarely measures a difference: the
-        // full tune checks it, the quick tune only with --priority-check (the CPU affinity and priority test measures it too).
-        bool priorityCheck = a.Has("priority-check") || (mode == TuneMode.Full && !a.Has("no-priority-check"));
-        // --extras: none, default (job batching, the DX11 flip model, graphics-jobs sync), all (also background workers and
+        // High priority never changes the boot.config result. Every tune checks it (1.6; --priority-check is still accepted):
+        // it was faster on 2 of the 5 PCs that could measure it (+3% and +4%), and costs one quick round when it is not.
+        bool priorityCheck = !a.Has("no-priority-check");
+        // --extras: none, default (job batching, graphics-jobs sync), all (also the DX11 flip model, background workers and
         // the spin wait), or a list of check ids.
         ExtrasSelection extras;
         try { extras = ExtrasSelection.Parse(a.Get("extras") ?? "default"); }
@@ -164,6 +166,8 @@ public static class TuneCommand
                         resumed = true;
                         state = prevState;
                         sessionDir = prev;
+                        // session.json keeps the folder without the Windows user's name: the real one comes from where it is.
+                        state.SessionDir = prev;
                         mode = prevState.Mode;
                         apiChoice = prevState.ApiChoice;
                         rounds = prevState.Rounds;
@@ -177,7 +181,7 @@ public static class TuneCommand
 
         if (a.Has("resume") && !resumed)
         {
-            ui.Error("There is no unfinished tune that can be resumed. Start a new one with menu 1 or 2, or 'slauto-tune tune'.");
+            ui.Error("There is no unfinished tune that can be resumed. Start a new one with menu 1 or 2, or 'scpsl-auto-tune tune'.");
             return 1;
         }
 
@@ -185,7 +189,7 @@ public static class TuneCommand
         var currentApi = files.CurrentApi();
         var measured = app.Tool.LastApiMeasurement;
 
-        ui.Title($"{mode.ToString().ToLowerInvariant()} tune", "SL Auto-Tune " + App.Version);
+        ui.Title($"{mode.ToString().ToLowerInvariant()} tune", "SCPSL Auto-Tune " + App.Version);
         ui.Info("  " + profile.OneLine());
         foreach (var w in profile.Warnings) ui.Warn(w);
 
@@ -229,7 +233,7 @@ public static class TuneCommand
         bool vulkanInvolved = apiChoice == ApiChoice.Vulkan ||
                               (apiChoice == ApiChoice.Auto && (mode == TuneMode.Full || (currentApi ?? GraphicsApi.DX11) == GraphicsApi.Vulkan));
         ShowPlan(ui, mode, apiChoice, chosenHow, currentApi, measured, warm && vulkanInvolved, vulkanInvolved && !a.Has("skip-shader-warmup"), profile, keys,
-            affinityCheck, priorityCheck);
+            affinityCheck, priorityCheck, extras);
         ui.ConfirmStart($"{(resumed ? "resume" : "start")} the {mode.ToString().ToLowerInvariant()} tune");
         app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
@@ -272,6 +276,9 @@ public static class TuneCommand
             Decision = new DecisionOptions { ConfirmMarginalWins = !a.Has("strict-spec-rule") },
             Extras = extras,
             BaseExtraValues = baseValues,
+            // What the game has now: the result replaces it only when it measures clearly faster.
+            CurrentValues = ManagedKeys.All.Concat(ExtraParameters.OwnedKeys).Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(k => k, k => bootNow.Get(k), StringComparer.OrdinalIgnoreCase),
             AffinityCheck = affinityCheck,
             PriorityCheck = priorityCheck,
         };
@@ -314,9 +321,15 @@ public static class TuneCommand
 
             void ApplyResult(TuneResult r)
             {
+                if (r.KeptCurrent && r.Final.Api == (currentApi ?? GraphicsApi.DX11) && !removeHarmful)
+                {
+                    // Nothing was clearly faster than what the game had: there is nothing to write.
+                    ui.Ok("Your settings stay: the tuned config was not clearly faster than them, so nothing was changed.");
+                    return;
+                }
                 if (a.Has("no-apply"))
                 {
-                    ui.Info($"  --no-apply: nothing applied. Apply later with: slauto-tune apply --from \"{sessionDir}\"");
+                    ui.Info($"  --no-apply: nothing applied. Apply later with: scpsl-auto-tune apply --from \"{sessionDir}\"");
                     return;
                 }
                 if (r.Final.Api == GraphicsApi.DX12 && currentApi != GraphicsApi.DX12)
@@ -324,7 +337,7 @@ public static class TuneCommand
                     ui.Warn(ConfigText.Dx12Caveat);
                     if (!ui.AskYesNo("Apply the DirectX 12 result anyway?", defaultYes: true))
                     {
-                        ui.Info($"  Not applied. Apply later with: slauto-tune apply --from \"{sessionDir}\"");
+                        ui.Info($"  Not applied. Apply later with: scpsl-auto-tune apply --from \"{sessionDir}\"");
                         return;
                     }
                 }
@@ -343,7 +356,7 @@ public static class TuneCommand
                 // Ctrl+C at a question after the tune (apply DX12? game settings?): the result is kept.
                 try { File.Delete(AppPaths.ActiveSessionFile); } catch { }
                 if (!state.Applied)
-                    ui.Info($"Not applied. Apply later with: slauto-tune apply --from \"{sessionDir}\"");
+                    ui.Info($"Not applied. Apply later with: scpsl-auto-tune apply --from \"{sessionDir}\"");
             }
             else if (state.Runs.Any(r => r.Counted))
             {
@@ -401,6 +414,8 @@ public static class TuneCommand
             finalReason = state.FinalReason,
             vsStockPct = state.FinalVsStockPct,
             vsPriorPct = state.FinalVsPriorPct,
+            vsCurrentPct = state.FinalVsCurrentPct,
+            keptCurrent = state.KeptCurrent,
             steps = TuneSummary.Steps(state),
             applied = state.Applied,
             changes = state.AppliedChanges,
@@ -412,7 +427,7 @@ public static class TuneCommand
         return rc;
     }
 
-    public const string ResumeHint = "Continue later with menu R (resume) or 'slauto-tune tune --resume': finished comparisons are kept.";
+    public const string ResumeHint = "Continue later with menu R (resume) or 'scpsl-auto-tune tune --resume': finished comparisons are kept.";
 
     private const string InterruptedNote = "Interrupted with Ctrl+C; the finished comparisons were kept for a resume.";
     private const string ResumedNote = "Resumed after a stop: finished comparisons were reused, the interrupted one ran again.";
@@ -455,14 +470,16 @@ public static class TuneCommand
 
     // From simulated tunes on six CPUs at 2.25 minutes a launch, as long as the launches took in the sessions users sent
     // in (10th-90th percentile; 'SLAutoTune.Tests --experiment durations'). The same simulation of 1.4 gave a median of
-    // 69-84 launches for a full tune; users' full tunes took 63-86. A quick tune's checks are added in ShowPlan.
+    // 69-84 launches for a full tune; users' full tunes took 46-86 (1.6: a median of 38-59). A quick tune's checks are
+    // added in ShowPlan.
     public const string TimeFull = "about 1.5-2.5 hours";
-    public const string TimeQuick = "about 40-80 minutes";
+    public const string TimeQuick = "about 40-90 minutes";
     public const string TimeQuickVersusDx11 = "about 55-95 minutes";
 
     /// <summary>What the tune is about to do, how long it takes, and what happens to the game files.</summary>
     private static void ShowPlan(ConsoleUi ui, TuneMode mode, ApiChoice api, string chosenHow, GraphicsApi? current, ApiMeasurement? measured,
-        bool cacheWarm, bool shaderWarmup, SystemProfile profile, IReadOnlySet<string> keys, AffinityCheck affinityCheck, bool priorityCheck)
+        bool cacheWarm, bool shaderWarmup, SystemProfile profile, IReadOnlySet<string> keys, AffinityCheck affinityCheck, bool priorityCheck,
+        ExtrasSelection extras)
     {
         bool full = mode == TuneMode.Full;
         var now = current ?? GraphicsApi.DX11;
@@ -491,12 +508,18 @@ public static class TuneCommand
         if (compare) steps.Add("threading mode (3, 6, and 2 with graphics jobs off; Vulkan and DirectX 12 only)");
         else if (versusDx11) steps.Add($"threading mode (if {now.DisplayName()} stays)");
         else if (final.IsModern()) steps.Add(full ? "threading mode (3, 6, and 2 with graphics jobs off)" : "threading mode (3 vs 6)");
-        var fine = new List<string> { "job batching" };
-        if (compare || versusDx11) fine.Add("DX11 flip model (on DirectX 11)");
-        else if (final == GraphicsApi.DX11) fine.Add("DX11 flip model");
-        if (keys.Contains(ManagedKeys.GfxJobsSync)) fine.Add("graphics-jobs sync");
-        steps.Add("fine-tuning: " + string.Join(", ", fine) + " (one quick round each; a full comparison only when one looks faster)");
-        steps.Add("final check against Northwood's stock config");
+        var fine = new List<string>();
+        foreach (var p in ExtraParameters.All.Where(extras.Includes))
+        {
+            if (p.Keys.Any(k => !ManagedKeys.All.Contains(k)) && !keys.Contains(p.Keys[0])) continue;   // not read by this game build
+            if (p.Id == "sync" && !keys.Contains(ManagedKeys.GfxJobsSync)) continue;
+            if (p.Apis != null && !(compare || versusDx11) && !p.AppliesTo(final)) continue;
+            fine.Add(p.Title + (p.Apis != null && (compare || versusDx11) ? $" (on {string.Join("/", p.Apis.Select(x => x.DisplayName()))})" : ""));
+        }
+        if (fine.Count > 0)
+            steps.Add("fine-tuning: " + string.Join(", ", fine) + " (one quick round each; a full comparison only when one looks faster)");
+        steps.Add("final check against Northwood's stock config, and against your settings before the tune when your boot.config has " +
+                  "settings of its own (they stay unless the result is clearly faster)");
         var affinity = affinityCheck == AffinityCheck.Off ? null
             : CpuAffinity.Plan(profile.Cpu, closer: affinityCheck == AffinityCheck.On, out _);
         if (affinity != null)
@@ -517,7 +540,7 @@ public static class TuneCommand
             rows.Add(new[] { S("Shaders   ", Dim), S(cacheWarm ? "the Vulkan shader cache is already warm for this driver and game build: no warm-up" : "one Vulkan shader warm-up first (about 8 minutes)", Text) });
         rows.Add(new[] { S("Your game ", Dim), S("boot.config is restored after every run; the winner is applied at the end", Text) });
         rows.Add(new[] { S("If a run  ", Dim), S("fails or the game crashes, it is retried; a setting the game keeps failing with is dropped and the tune goes on", Text) });
-        rows.Add(new[] { S("Stop      ", Dim), S("Ctrl+C restores your files; resume later from the menu (R) or with 'slauto-tune tune --resume'", Text) });
+        rows.Add(new[] { S("Stop      ", Dim), S("Ctrl+C restores your files; resume later from the menu (R) or with 'scpsl-auto-tune tune --resume'", Text) });
         ui.Card("Plan", Tone.Info, rows);
     }
 }
@@ -529,12 +552,13 @@ public static class BenchCommand
         var ui = app.Ui;
         if (app.Args.Positionals.Count < 2)
         {
-            ui.Error("Usage: slauto-tune bench <configA> <configB> [--rounds N]   e.g. bench \"vulkan,w4,m6\" \"vulkan,w5,m6\"");
+            ui.Error("Usage: scpsl-auto-tune bench <configA> <configB> [--rounds N]   e.g. bench \"vulkan,w4,m6\" \"vulkan,w5,m6\"");
             return 1;
         }
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
         if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfOtherAccount(app)) return 1;
         var profile = Detector.Detect(game, app.Tool);
         var files = new GameFiles(game);
         var keys = UnityKeyScanner.Scan(game, app.Tool);
@@ -554,14 +578,14 @@ public static class BenchCommand
         {
             if (BootKeys.NotABootConfigKey(x, profile.Game?.UnityVersion) is string inert)
             {
-                ui.Error($"'{x}' would change nothing: {inert.TrimEnd('.')}. 'slauto-tune params --all' lists the keys boot.config reads.");
+                ui.Error($"'{x}' would change nothing: {inert.TrimEnd('.')}. 'scpsl-auto-tune params --all' lists the keys boot.config reads.");
                 return 1;
             }
             if (!keys.Contains(x))
             {
                 if (!UnityKeyScanner.Contains(game, x))
                 {
-                    ui.Error($"'{x}' is not read by this game build (not in UnityPlayer.dll): it would change nothing. 'slauto-tune params --all' lists the keys it reads.");
+                    ui.Error($"'{x}' is not read by this game build (not in UnityPlayer.dll): it would change nothing. 'scpsl-auto-tune params --all' lists the keys it reads.");
                     return 1;
                 }
                 keys.Add(x);
@@ -576,7 +600,7 @@ public static class BenchCommand
         bool vulkan = cfgA.Api == GraphicsApi.Vulkan || cfgB.Api == GraphicsApi.Vulkan;
         int apis = cfgA.Api == cfgB.Api ? 1 : 2;
         int minutes = 2 * (1 + 2 * rounds) + 2 * apis + (vulkan && !warm && !skipWarmup ? 8 : 0) + 1;
-        ui.Title("A/B test", "SL Auto-Tune " + App.Version);
+        ui.Title("A/B test", "SCPSL Auto-Tune " + App.Version);
         ui.Card("Plan", Tone.Info, new[]
         {
             new[] { S("A (baseline) ", Dim), S(cfgA.ShortName, Strong), S("  " + ConfigText.Describe(cfgA), Dim) },

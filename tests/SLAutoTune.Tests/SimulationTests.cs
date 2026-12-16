@@ -30,6 +30,11 @@ public sealed class SimExecutor : IRunExecutor
     public Func<TuneConfig, bool>? RejectWhen { get; init; }
     /// <summary>Configs whose measured runs come out pinned at a frame-rate cap.</summary>
     public Func<TuneConfig, bool>? CapWhen { get; init; }
+    /// <summary>
+    /// A failed outcome for launch n (1-based) of a config and purpose (a crash through a capture hook, a freeze...), or
+    /// null to run it as usual. Its times are filled in.
+    /// </summary>
+    public Func<int, TuneConfig, RunPurpose, RunOutcome?>? OutcomeOnLaunch { get; init; }
     /// <summary>Every launch, in order.</summary>
     public List<(TuneConfig Config, RunPurpose Purpose)> Launched { get; } = new();
     /// <summary>Measured runs carry a per-second course (the real scene's shape at the run's average, 2% noise per second).</summary>
@@ -75,6 +80,12 @@ public sealed class SimExecutor : IRunExecutor
         _minutes += len;
         var mid = start.AddMinutes(len * 0.6);
         if (request.Purpose == RunPurpose.Measure) MeasuredRuns++;
+        if (OutcomeOnLaunch?.Invoke(Launches, config, request.Purpose) is { } custom)
+        {
+            custom.StartUtc = start;
+            custom.EndUtc = start.AddMinutes(0.5);
+            return Task.FromResult(custom);
+        }
         if (FailEveryNth > 0 && Launches % FailEveryNth == 0)
             return Task.FromResult(new RunOutcome { Ok = false, StartupFailure = true, FailReason = "benchmark did not start (simulated no-join)", StartUtc = start, EndUtc = start.AddMinutes(len) });
         if (StartupFailOnLaunch?.Invoke(Launches) == true)
@@ -409,17 +420,31 @@ public static class SimulationTests
             T.True(minutes[n / 2] <= 80, "median duration <= 80 min at 2 min per run");
         });
 
-        T.Run("forced DX11 tune lands on DX11 w2 m3 late-update (job batching off, the DX11 start: no effect in this truth)", () =>
+        T.Run("forced DX11 tune lands on DX11 w2 m3 (job batching off, the DX11 start: no effect in this truth); late-update sync found where it is faster", () =>
         {
-            int ok = 0, n = 200;
+            // Users' PCs: late-update sync made no difference (1.6 starts without it). The reference PC measured +1.9% with it:
+            // that truth here, where the sync check (one quick round, then a full comparison when promising) must find it.
+            int ok = 0, late = 0, n = 200;
             for (int i = 0; i < n; i++)
             {
                 var exec = new SimExecutor(ReferenceTruth, Gauss1, 99 + i);
                 var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
                 var res = tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
-                if (res.Final.ShortName == "dx11 w2 m3 late nobatch") ok++;
+                if (res.Final.ShortName is "dx11 w2 m3 late nobatch" or "dx11 w2 m3 nobatch") ok++;
+                if (res.Final.ShortName == "dx11 w2 m3 late nobatch") late++;
             }
-            T.True(ok >= n * 0.9, $"known DX11 best in {ok}/{n}");
+            Console.WriteLine($"        late-update sync (+1.9% in this truth) found in {late}/{n}");
+            T.True(ok >= n * 0.95, $"the DX11 start's workers, mode and batching in {ok}/{n}");
+            T.True(late >= n * 0.5, $"late-update sync found in {late}/{n}");
+            // Without the effect (users' PCs), the check rarely adopts it.
+            int adopted = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var exec = new SimExecutor(c => ReferenceTruth(c with { JobsSync = ManagedKeys.LateUpdateSync }), Gauss1, 1099 + i);
+                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
+                if (tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult().Final.JobsSync != null) adopted++;
+            }
+            T.True(adopted <= n * 0.05, $"late-update sync without an effect adopted in {adopted}/{n}");
         });
 
         T.Run("full tune compares Vulkan, DX12 and DX11 (the game's API as baseline), tests mode 2 without graphics jobs and the sync check, lands within 1% of the known best", () =>
@@ -572,6 +597,8 @@ public static class SimulationTests
             T.Throws<OperationCanceledException>(() => t1.RunAsync(CancellationToken.None).GetAwaiter().GetResult(), "crash");
             int doneComparisons = state.Comparisons.Count;
             T.True(doneComparisons >= 1, "at least one comparison finished before the crash");
+            int runsBefore = state.Runs.Count;
+            var doneIds = state.Comparisons.Select(c => c.Id).ToHashSet();
             var json = SLAutoTune.Core.Util.Json.Serialize(state);
             var restored = SLAutoTune.Core.Util.Json.Deserialize<TuneState>(json)!;
             var resumed = new SimExecutor(ReferenceTruth, Gauss1, 22);
@@ -579,9 +606,9 @@ public static class SimulationTests
             var res = t2.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
             T.True(res.Final != null, "finished");
             T.True(restored.Comparisons.Take(doneComparisons).All(c => c.Candidates.Count > 0 || c.Summary.Length > 0), "old comparisons kept");
-            var fresh = new SimExecutor(ReferenceTruth, Gauss1, 23);
-            new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), fresh, new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
-            T.True(resumed.MeasuredRuns < fresh.MeasuredRuns, $"resumed session ran fewer runs ({resumed.MeasuredRuns} < {fresh.MeasuredRuns})");
+            var again = restored.Runs.Skip(runsBefore).Where(r => doneIds.Contains(r.ComparisonId)).ToList();
+            T.Eq(0, again.Count, "no comparison that finished before the crash is measured again");
+            T.True(restored.Comparisons.Count(c => doneIds.Contains(c.Id)) == doneComparisons, "each kept once");
         });
 
         T.Run("session state survives JSON round trip", () =>
@@ -596,7 +623,11 @@ public static class SimulationTests
             var txt = SLAutoTune.Core.Report.ReportBuilder.Text(back);
             T.True(txt.Contains("RESULT") && txt.Contains("WHAT WAS TESTED") && txt.Contains("Job workers"), "report sections");
             T.True(txt.Contains("vs Northwood's stock boot.config") || txt.Contains("rule-based config is kept"), "headline");
-            T.True(txt.Contains("slauto-tune restore"), "undo command in report");
+            T.True(txt.Contains("scpsl-auto-tune restore"), "undo command in report");
+            T.True(txt.Contains("STARTING POINT", StringComparison.Ordinal) && back.PriorReasons.Count > 1 &&
+                   back.PriorReasons.All(r => string.Join(" ", txt.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Contains(r[..Math.Min(40, r.Length)], StringComparison.Ordinal)),
+                "the starting point's reasons are in the report");
+            T.True(SLAutoTune.Core.Report.ReportBuilder.Html(back).Contains("<h2>Starting point</h2>", StringComparison.Ordinal), "and in the html report");
             var html = SLAutoTune.Core.Report.ReportBuilder.Html(back);
             T.True(html.StartsWith("<!DOCTYPE html>"), "html");
         });

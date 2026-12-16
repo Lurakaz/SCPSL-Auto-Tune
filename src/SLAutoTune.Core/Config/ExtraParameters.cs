@@ -10,7 +10,7 @@ public enum ExtraTier
 {
     /// <summary>Part of every tune.</summary>
     Default,
-    /// <summary>Only when selected explicitly (no check uses this tier at the moment).</summary>
+    /// <summary>Only with --extras all, or when named (checks that never measured a gain in the tunes users sent in).</summary>
     All,
 }
 
@@ -112,6 +112,8 @@ public sealed class ExtraParam
     public required string Tested { get; init; }
     public required string What { get; init; }
     public required string Why { get; init; }
+    /// <summary>For a check only --extras all runs: why a tune leaves it out, in one line (the report's "not tested").</summary>
+    public string? LeftOut { get; init; }
     public ExtraTier Tier { get; init; } = ExtraTier.Default;
     /// <summary>APIs the parameter means anything on; null = all.</summary>
     public GraphicsApi[]? Apis { get; init; }
@@ -259,28 +261,32 @@ public static class ExtraParameters
         },
         new()
         {
-            Id = "flip", Title = "DX11 flip model", Category = "presentation", Apis = new[] { GraphicsApi.DX11 },
+            Id = "flip", Title = "DX11 flip model", Category = "presentation", Apis = new[] { GraphicsApi.DX11 }, Tier = ExtraTier.All,
             Keys = ExtraKeys.D3D11Present, Default = "player setting", Tested = "flip model forced (force-d3d11-flip-mode=1)",
             OffToken = "present-default", State = ExtraKeys.PresentState,
             What = "Forces the DXGI flip presentation model for the DX11 swap chain (force-d3d11-flip-mode=1). If your file " +
                    "already forces a presentation model, the check instead tests leaving it to the game.",
             Why = "With the older BitBlt model every frame is copied into the desktop compositor; the flip model hands it " +
                   "over without the copy and allows fullscreen optimisations. If the game already uses the flip model " +
-                  "(Unity's default player setting), forcing it changes nothing and the check shows no gain. DX11 only: " +
-                  "Vulkan and DX12 ignore these keys.",
+                  "(Unity's default player setting), forcing it changes nothing. In the " +
+                  $"{PriorRules.Evidence.FlipTunes} DirectX 11 tunes users sent in that checked it ({PriorRules.Evidence.FlipPcs} PCs) it was " +
+                  $"never faster (the {PriorRules.Evidence.FlipFull} full comparisons after a promising quick round were all within " +
+                  "run-to-run noise), so a tune checks it only with --extras all. DX11 only: Vulkan and DX12 ignore these keys.",
+            LeftOut = $"never faster in the {PriorRules.Evidence.FlipTunes} DirectX 11 tunes users sent in that checked it; --extras all measures it",
             Plan = (_, _) => new ExtraPlan(new[] { FlipOption() }),
         },
         new()
         {
             Id = "sync", Title = "graphics-jobs sync", Category = "job system", OffOption = false,
             Keys = new[] { ManagedKeys.GfxJobsSync }, Default = "Unity's default",
-            Tested = "the other value: Unity's default when the start has late-update sync (DirectX 11), else late-update sync",
+            Tested = "late-update sync (Unity's default when the start has late-update sync)",
             What = "gfx-jobs-sync=after-script-late-update makes the graphics jobs wait until the game's scripts have run " +
                    "LateUpdate; without the key Unity picks the point itself.",
             Why = "It changes how early the graphics jobs can start. In " +
                   $"{PriorRules.Evidence.SyncNoDifference} of the {PriorRules.Evidence.SyncComparisons} comparisons in the tunes users sent in it " +
-                  "made no clear difference (the one exception did not repeat on the same PC), so it gets one quick round instead " +
-                  "of a full comparison.",
+                  $"made no clear difference, and the {PriorRules.Evidence.SyncComparisons - PriorRules.Evidence.SyncNoDifference} that did went to " +
+                  "Unity's default (neither repeated on its PC), so the start leaves it to Unity and this checks late-update sync in one " +
+                  "quick round instead of a full comparison.",
             Plan = (_, _) => new ExtraPlan(new[]
             {
                 Opt("late", ManagedKeys.GfxJobsSync, ManagedKeys.LateUpdateSync),
@@ -295,6 +301,7 @@ public static class ExtraParameters
             What = "background-job-worker-count: threads for background work such as loading.",
             Why = $"No value was faster than 2 in any of the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured it " +
                   $"({PriorRules.Evidence.BgSpinPcs} PCs), so a tune measures it only with --extras all.",
+            LeftOut = $"no value beat 2 in the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured it; --extras all measures it",
             Plan = (_, _) => new ExtraPlan(new[] { Opt("bg1", ManagedKeys.BackgroundJobWorkerCount, "1"), Opt("bg4", ManagedKeys.BackgroundJobWorkerCount, "4") }),
         },
         new()
@@ -304,6 +311,7 @@ public static class ExtraParameters
             What = "job-system-wait-spin-time-ns: how long an idle job worker keeps looking for work before it sleeps.",
             Why = $"No value was faster than 0.5 ms in any of the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured " +
                   $"it ({PriorRules.Evidence.BgSpinPcs} PCs), so a tune measures it only with --extras all.",
+            LeftOut = $"no value beat 0.5 ms in the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured it; --extras all measures it",
             Plan = (_, _) => new ExtraPlan(new[]
             {
                 Opt("spin125000", ManagedKeys.JobSystemWaitSpinTimeNs, "125000"),

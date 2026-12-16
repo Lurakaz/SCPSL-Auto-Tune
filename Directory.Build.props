@@ -7,12 +7,12 @@
     <NuGetAudit>false</NuGetAudit>
     <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <Version>1.5.0</Version>
+    <Version>1.6.0</Version>
     <DebugType>embedded</DebugType>
     <!-- Source paths in the embedded PDBs are mapped, so a build from any folder gives identical binaries. -->
     <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
-    <Company>SL Auto-Tune</Company>
-    <Product>SL Auto-Tune</Product>
-    <Copyright>SL Auto-Tune contributors</Copyright>
+    <Company>SCPSL Auto-Tune</Company>
+    <Product>SCPSL Auto-Tune</Product>
+    <Copyright>SCPSL Auto-Tune contributors</Copyright>
   </PropertyGroup>
 </Project>
