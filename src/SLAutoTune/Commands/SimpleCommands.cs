@@ -38,9 +38,9 @@ public static class SessionFiles
 
     public static void WriteReports(TuneState s, string dir, bool html)
     {
-        File.WriteAllText(Path.Combine(dir, "report.txt"), ReportBuilder.Text(s));
-        Json.WriteFileAtomic(Path.Combine(dir, "report.json"), Json.Serialize(s));
-        if (html) File.WriteAllText(Path.Combine(dir, "report.html"), ReportBuilder.Html(s));
+        File.WriteAllText(Path.Combine(dir, "report.txt"), PersonalData.Clean(ReportBuilder.Text(s)));
+        Json.WriteFileAtomic(Path.Combine(dir, "report.json"), PersonalData.Clean(Json.Serialize(s)));
+        if (html) File.WriteAllText(Path.Combine(dir, "report.html"), PersonalData.Clean(ReportBuilder.Html(s)));
     }
 }
 
@@ -64,8 +64,9 @@ public static class ApplyCommand
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
         if (BenchSession.RefuseIfClientRunning(app, game)) return 1;
+        if (BenchSession.RefuseIfOtherAccount(app)) return 1;
         var keys = UnityKeyScanner.Scan(game, app.Tool);
-        app.Ui.Title("apply a tune result", "SL Auto-Tune " + App.Version);
+        app.Ui.Title("apply a tune result", "SCPSL Auto-Tune " + App.Version);
         app.Ui.Wrapped("  ", $"{ConfigText.Describe(s.Final)} (from {dir})", ConsoleUi.Text);
         if (s.Final.Api == Core.Config.GraphicsApi.DX12) app.Ui.Warn(ConfigText.Dx12Caveat);
         var res = ApplyService.Apply(game, s.Final, app.Ui, keys, removeHarmful: app.Args.Has("remove-harmful"), app.Tool);
@@ -107,7 +108,7 @@ public static class RestoreCommand
         var files = new GameFiles(game);
         string orig = AppPaths.OriginalBackup;
         var meta = GameFiles.ReadMeta(orig);
-        ui.Title("restore original files", "SL Auto-Tune " + App.Version);
+        ui.Title("restore original files", "SCPSL Auto-Tune " + App.Version);
         bool haveFiles = meta != null && File.Exists(Path.Combine(orig, "boot.config"));
         // Game priority (its background task, and Image File Execution Options values it removed) is undone too.
         var priority = new List<string>();
@@ -132,7 +133,7 @@ public static class RestoreCommand
                 ui.Ok("Nothing to restore: the files already match the original.");
                 return 0;
             }
-            ui.Wrapped("  ", "This puts back what SL Auto-Tune changed, as it was before the tool first changed it:", ConsoleUi.Text);
+            ui.Wrapped("  ", "This puts back what SCPSL Auto-Tune changed, as it was before the tool first changed it:", ConsoleUi.Text);
             foreach (var ch in planned.Select(Planned).Concat(priority))
                 ui.Line(ConsoleUi.S($"    {ui.G.Bullet} ", ConsoleUi.Dim), ConsoleUi.S(ch, ConsoleUi.Text));
             if (!ui.AskYesNo("Restore now?", defaultYes: false, allowBack: true))
@@ -287,7 +288,7 @@ public static class SettingsCommand
     public static int Run(App app)
     {
         var ui = app.Ui;
-        ui.Title("game settings with measured gains", "SL Auto-Tune " + App.Version);
+        ui.Title("game settings with measured gains", "SCPSL Auto-Tune " + App.Version);
         var game = GameInstall.Locate(app.Args.Get("game-dir"));
         var gs = game == null ? null : ApplyService.ReadGameSettings(game);
         bool known = gs is { RegistryFound: true };
@@ -306,7 +307,7 @@ public static class SettingsCommand
         ui.Line(ConsoleUi.S("    " + "Shadows, AO, bloom, AA".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("off", ConsoleUi.Text),
             ConsoleUi.S("   small gains (also lights and decals)", ConsoleUi.Dim));
         ui.Line();
-        ui.Wrapped("    ", "Gains measured on the reference PC; yours may differ. 'slauto-tune restore' undoes what the tool set.", ConsoleUi.Dim);
+        ui.Wrapped("    ", "Gains measured on the reference PC; yours may differ. 'scpsl-auto-tune restore' undoes what the tool set.", ConsoleUi.Dim);
 
         if (!known)
         {
@@ -327,14 +328,14 @@ public static class SettingsCommand
         }
         if (!app.Args.Has("game-settings"))
         {
-            ui.Info($"  Run 'slauto-tune settings --game-settings' to set {string.Join(" and ", pending)} (it asks first).");
+            ui.Info($"  Run 'scpsl-auto-tune settings --game-settings' to set {string.Join(" and ", pending)} (it asks first).");
             return 0;
         }
         if (BenchSession.RefuseIfClientRunning(app, game!)) return 1;
         if (!ui.AskYesNo($"Set {string.Join(" and ", pending)}? This changes what you see in game.", defaultYes: false)) return 2;
         var changes = ApplyService.ApplyGameSettings(game!, ui);
         if (changes.Count == 0) ui.Info("Already set.");
-        ui.Info("Undo: slauto-tune restore");
+        ui.Info("Undo: scpsl-auto-tune restore");
         app.JsonResult = new { changes };
         return 0;
     }

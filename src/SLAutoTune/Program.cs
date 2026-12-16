@@ -54,12 +54,12 @@ internal static class Entry
         if (args.Errors.Count > 0)
         {
             foreach (var e in args.Errors) Console.Error.WriteLine("error: " + e);
-            Console.Error.WriteLine("Run 'slauto-tune help' for usage.");
+            Console.Error.WriteLine("Run 'scpsl-auto-tune help' for usage.");
             return 1;
         }
         if (args.Has("version") || args.Command == "version")
         {
-            Console.WriteLine($"SL Auto-Tune {App.Version}");
+            Console.WriteLine($"SCPSL Auto-Tune {App.Version}");
             if (args.Has("verbose"))
             {
                 var plugin = SLAutoTune.Server.ServerManager.EmbeddedPlugin();
@@ -79,7 +79,7 @@ internal static class Entry
         string cmd = args.Command ?? "menu";
         if (!AdminFree.Contains(cmd) && !Elevation.IsElevated())
         {
-            Console.WriteLine("SL Auto-Tune needs administrator rights (ETW frame capture, writing boot.config under Program Files).");
+            Console.WriteLine("SCPSL Auto-Tune needs administrator rights (ETW frame capture, writing boot.config under Program Files).");
             Console.WriteLine("Relaunching elevated - confirm the Windows prompt...");
             _relaunched = true;
             var code = Elevation.RelaunchElevated(args.Raw);
@@ -93,12 +93,12 @@ internal static class Entry
 
         AppPaths.EnsureBase();
         var app = new App(args);
-        using var mutex = new Mutex(false, @"Global\SLAutoTune-Instance");
+        using var mutex = new Mutex(false, AppPaths.InstanceMutex);
         bool owned = false;
         try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
         if (!owned && cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo" or "crashes"))
         {
-            app.Ui.Error("Another SL Auto-Tune instance is running.");
+            app.Ui.Error("Another SCPSL Auto-Tune instance is running.");
             return 1;
         }
         try
@@ -137,19 +137,31 @@ internal static class Entry
         }
     }
 
-    /// <summary>This process is the one SL Auto-Tune instance (no session runs in another).</summary>
+    /// <summary>This process is the one SCPSL Auto-Tune instance (no session runs in another).</summary>
     private static bool OwnsInstance;
 
     public static async Task<int> DispatchAsync(App app, string cmd)
     {
+        app.Ui.TaskTitle = cmd switch
+        {
+            "tune" => app.Args.Has("full") ? "Full tune" : app.Args.Has("resume") ? "Tune" : "Quick tune",
+            "apitest" => "Graphics API test",
+            "affinity" => "CPU affinity & priority test",
+            "warmup" => "Shader warm-up",
+            "bench" => "A/B test",
+            _ => null,
+        };
         try
         {
             return await DispatchCoreAsync(app, cmd);
         }
         finally
         {
-            // Personal details (IP addresses, SteamIDs, names) out of the results folder, once a command is done.
-            if (OwnsInstance) ResultsPrivacy.Sweep();
+            app.Ui.TaskTitle = null;
+            app.Ui.WindowIdle();
+            // Nothing personal is written since 1.6; folders of older versions (here, and in their own folders next to this
+            // one) are checked once (IP addresses, SteamIDs, names hidden, their ".private" file deleted) after a command.
+            if (OwnsInstance) ResultsPrivacy.Sweep(ReportsCommand.ResultRoots(app));
         }
     }
 
@@ -182,27 +194,30 @@ internal static class Entry
 
     private static int Unknown(App app, string cmd)
     {
-        app.Ui.Error($"Unknown command '{cmd}'. Run 'slauto-tune help'.");
+        app.Ui.Error($"Unknown command '{cmd}'. Run 'scpsl-auto-tune help'.");
         return 1;
     }
 
-    /// <summary>The interactive menu: (key, command, extra args, title, note, group).</summary>
-    private static readonly (string Key, string Cmd, string[] Extra, string Title, string Note, string Group)[] MenuItems =
+    /// <summary>The interactive menu: (key, command, extra args, title, time it takes, note, group).</summary>
+    private static readonly (string Key, string Cmd, string[] Extra, string Title, string Time, string Note, string Group)[] MenuItems =
     {
-        ("1", "tune", new[] { "--quick" }, "Quick tune", "~40-95 min  tunes the API you choose", "TUNE"),
-        ("2", "tune", new[] { "--full" }, "Full tune", "~1.5-2.5 h  Vulkan vs DX12 vs DX11, wider search, high priority", "TUNE"),
-        ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~15-40 min  which API is fastest on your PC", "TEST"),
-        ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h  sets of CPUs (down to 3 cores), then high priority", "TEST"),
-        ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min  after GPU driver or game updates", "TEST"),
-        ("6", "record", Array.Empty<string>(), "Match recording", "FPS of a real match on a server you join", "TEST"),
-        ("7", "priority", Array.Empty<string>(), "Game priority", "high priority, CPUs, boot.config kept after updates", "PLAY"),
-        ("8", "detect", Array.Empty<string>(), "Detect my PC", "hardware, game files and the starting config", "INFO"),
-        ("9", "reports", Array.Empty<string>(), "Reports", "every tune, test and match recording so far", "INFO"),
-        ("10", "params", Array.Empty<string>(), "What gets tested", "every tuned setting and why", "INFO"),
-        ("11", "restore", Array.Empty<string>(), "Restore original files", "undo everything the tool changed", "UNDO"),
-        ("12", "buildname", Array.Empty<string>(), "Build name", "your name in colour where the game shows its build GUID", "EXTRAS"),
-        ("13", "crashes", Array.Empty<string>(), "Game crashes", "what Windows recorded each time SCP:SL crashed", "HELP"),
+        ("1", "tune", new[] { "--quick" }, "Quick tune", "~45-105 min", "tunes the graphics API you choose", "TUNE"),
+        ("2", "tune", new[] { "--full" }, "Full tune", "~1.5-2.5 h", "Vulkan vs DX12 vs DX11, finer steps", "TUNE"),
+        ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~15-40 min", "which API is fastest on your PC", "TEST"),
+        ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h", "sets of CPU cores, then high priority", "TEST"),
+        ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min", "after GPU driver or game updates", "TEST"),
+        ("6", "record", Array.Empty<string>(), "Match recording", "", "FPS of a real match on a server you join", "TEST"),
+        ("7", "priority", Array.Empty<string>(), "Game priority", "", "high priority, CPUs, boot.config kept after updates", "PLAY"),
+        ("8", "detect", Array.Empty<string>(), "Detect my PC", "", "hardware, game files and the starting config", "INFO"),
+        ("9", "reports", Array.Empty<string>(), "Reports", "", "every tune, test and match recording so far", "INFO"),
+        ("10", "params", Array.Empty<string>(), "What gets tested", "", "every tuned setting and why", "INFO"),
+        ("11", "restore", Array.Empty<string>(), "Restore original files", "", "undo everything the tool changed", "MORE"),
+        ("12", "buildname", Array.Empty<string>(), "Build name", "", "your name in colour on the game's debug info panel", "MORE"),
+        ("13", "crashes", Array.Empty<string>(), "Game crashes", "", "what Windows recorded each time SCP:SL crashed", "MORE"),
     };
+
+    /// <summary>The width of the menu's time column ("~45-105 min" and a gap).</summary>
+    private const int MenuTimeWidth = 13;
 
     /// <summary>
     /// The unfinished tune the menu offers to resume, or null. The game build is checked here; the GPU driver only when
@@ -272,7 +287,7 @@ internal static class Entry
                 bool changed = File.Exists(orig) && !File.ReadAllBytes(orig).AsSpan().SequenceEqual(boot);
                 string bootText = cfg.IsStock ? "Northwood's stock settings" : BootSummary(doc);
                 string apiText = (api ?? GraphicsApi.DX11).DisplayName() + (api == null ? " (default)" : "");
-                string mark = changed ? "  (changed by SL Auto-Tune)" : "";
+                string mark = changed ? "  (changed by the tool)" : "";
                 bootText = Fit(bootText, ui.Width - 10 - apiText.Length - 17 - mark.Length);
                 ui.Line(S("   GAME   ", Dim), S(apiText, Strong), S($"  {ui.G.Dot}  boot.config: ", Dim), S(bootText, Text), S(mark, Dim));
                 // A build name (build-guid that isn't a GUID), drawn the way the game draws it.
@@ -290,7 +305,7 @@ internal static class Entry
                         used += t.Length;
                     }
                     bool ours = app.Tool.BuildName?.Value == guid;
-                    name.Add(S(ours ? "  (build name)" : "  (custom build-guid, not set by SL Auto-Tune)", Dim));
+                    name.Add(S(ours ? "  (build name)" : "  (custom build-guid, not set by the tool)", Dim));
                     ui.Line(name.ToArray());
                 }
             }
@@ -345,7 +360,8 @@ internal static class Entry
             Interlocked.Exchange(ref _ctrlC, 0);
             if (!first) ui.ClearScreen();
             first = false;
-            ui.Banner($"boot.config tuner for SCP: Secret Laboratory {ui.G.Dot} v{App.Version}", "credits", App.Credits);
+            ui.Banner($"finds the fastest settings for SCP: Secret Laboratory on your PC {ui.G.Dot} v{App.Version}", "credits", App.Credits);
+            ui.WindowIdle();
             ui.Rule();
             MenuStatus(app);
             var unfinished = UnfinishedTune(app);
@@ -361,16 +377,16 @@ internal static class Entry
                     ui.Line(S("   "), C(ui.G.Block, tint, AccentDim), C(" " + m.Group, Theme.Shade(tint, 0.85), AccentDim, bold: true));
                     group = m.Group;
                 }
-                MenuRow(ui, m.Key, m.Title, S(m.Note, Dim), tint);
+                MenuRow(ui, m.Key, m.Title, m.Time, S(m.Note, Dim), tint);
                 if (m.Key == "2" && unfinished != null)
                 {
                     int runs = unfinished.Runs.Count(r => r.Counted);
-                    MenuRow(ui, "R", "Resume unfinished tune",
+                    MenuRow(ui, "R", "Resume unfinished tune", "",
                         S($"{unfinished.Mode.ToString().ToLowerInvariant()} tune from {Day(unfinished.CreatedUtc)}, {runs} runs done", Neutral), Theme.Of(Neutral));
                 }
             }
             ui.Line();
-            MenuRow(ui, "0", "Exit", S(""), Theme.Shade(Theme.Of(Dim), 0.9));
+            MenuRow(ui, "0", "Exit", "", S(""), Theme.Shade(Theme.Of(Dim), 0.9));
             ui.Line();
             _atMenuPrompt = true;
             string? choice = ui.AskLine($"   {ui.G.Arrow} Choice: ")?.Trim();
@@ -440,8 +456,10 @@ internal static class Entry
     }
 
     /// <summary>One menu line: the key as a coloured chip, the title, the note.</summary>
-    private static void MenuRow(ConsoleUi ui, string key, string title, Span note, Rgb tint)
-        => ui.Line(S("     "), Chip($" {key,2} ", tint), S("  " + title.PadRight(24), Strong), note);
+    /// <summary>A menu row: the key as a chip, the title, how long it takes (a column of its own), and the note.</summary>
+    private static void MenuRow(ConsoleUi ui, string key, string title, string time, Span note, Rgb tint)
+        => ui.Line(S("     "), Chip($" {key,2} ", tint), S("  " + title.PadRight(25), Strong), S(time.PadRight(MenuTimeWidth), Text),
+            note with { Text = Fit(note.Text, ui.Width - (5 + 4 + 2 + 25 + MenuTimeWidth)) });
 
     /// <summary>True while the menu waits for a key: nothing runs, so Ctrl+C closes the tool.</summary>
     private static volatile bool _atMenuPrompt;
@@ -485,9 +503,9 @@ internal static class Entry
     }
 
     public const string Usage = """
-SL Auto-Tune - finds and applies the fastest boot.config for SCP: Secret Laboratory.
+SCPSL Auto-Tune - finds and applies the fastest boot.config for SCP: Secret Laboratory.
 
-Usage: slauto-tune [command] [options]        (no command: interactive menu)
+Usage: scpsl-auto-tune [command] [options]        (no command: interactive menu)
 
 Commands
   detect                       Print the system profile and the rule-based starting config.
@@ -496,25 +514,26 @@ Commands
                                last API test, else the API the game uses, measured against DX11 first when it
                                is DX12 or Vulkan). Full: measures Vulkan, DX12 and DX11 first and steps finer.
                                Both tune job workers and threading mode (Vulkan, DX12), then check job
-                               batching, the DX11 flip model and graphics-jobs sync, a quick round each
-                               (--extras all: also background workers and the spin wait; --extras none).
-                               Then, for information only, the result on every CPU vs the game kept on its
-                               best cores (the P-cores, the V-Cache CCD, AMD's full-size cores; CPUs with two
-                               kinds of cores, other CPUs with --affinity-check, never with --no-affinity-
-                               check), and (full tune, or --priority-check) at normal vs high priority. At the
-                               end it offers Game priority and Keep boot.config (--game-priority and
+                               batching and graphics-jobs sync, a quick round each (--extras all: also the
+                               DX11 flip model, background workers and the spin wait; --extras none). The
+                               result replaces settings of your own only when it is clearly faster.
+                               Then, for information only, the result on every CPU vs the game kept on all
+                               its best cores (the P-cores, the whole V-Cache CCD, AMD's full-size cores; CPUs
+                               with two kinds of cores, other CPUs with --affinity-check, never with --no-
+                               affinity-check), and at normal vs high priority (not with --no-priority-check).
+                               At the end it offers Game priority and Keep boot.config (--game-priority and
                                --keep-boot-config answer yes, --no-game-priority skips both).
                                A stopped tune continues with --resume (menu R); --fresh starts over.
        [--api auto|vulkan|dx11|dx12] [--extras none|default|all] [--resume|--fresh] [--no-apply]
        [--game-settings|--no-game-settings] [--strict-spec-rule] [--skip-shader-warmup]
        [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check]
-       [--priority-check|--no-priority-check] [--game-priority] [--keep-boot-config|--no-keep-boot-config]
+       [--no-priority-check] [--game-priority] [--keep-boot-config|--no-keep-boot-config]
   apitest                      Vulkan shader warm-up (if needed), then Vulkan, DX12 and DX11 compared, each
        [--rounds N] [--no-apply]  with the settings that suit it; offers to switch to the winner.
   affinity [cpus ...]          CPU affinity and priority test (menu 4): your settings on every CPU vs the game
-       [--rounds N]            kept on several sets of CPUs, each leaving the first core free (one CCD, the
-       [--no-priority]         P-cores or AMD's full-size cores, every core but the first, one thread per
-       [--priority-only]       core, only 4 and only 3 cores with job workers sized to them, beside those
+       [--rounds N]            kept on several sets of CPUs (the whole V-Cache CCD or the P-cores or AMD's
+       [--no-priority]         full-size cores, every core but the first, one thread of each core, only 4
+       [--priority-only]       and only 3 cores with job workers sized to them, beside those
                                workers on every CPU), a quick round first, then 3 rounds; a set that wins is
                                measured again. Then normal vs high priority (CPU, GPU and I/O priority High,
                                priority boost on). Or name the sets: "affinity 2-15 4-15" (CPU numbers as Task
@@ -562,7 +581,8 @@ Options
   --rounds <n>         Rounds per comparison (2).         --verbose    More detail.
   --no-color           Plain text (also NO_COLOR=1).      --ascii      ASCII drawing characters only.
   --basic-color        Only the 16 console colours (no 24-bit colour).
+  --other-account      Go on when the tool runs as another Windows user than the one signed in (it asks).
 
-Exit codes: 0 success, 1 error, 2 aborted.  Undo everything: slauto-tune restore  (or Steam > Verify integrity).
+Exit codes: 0 success, 1 error, 2 aborted.  Undo everything: scpsl-auto-tune restore  (or Steam > Verify integrity).
 """;
 }

@@ -20,6 +20,7 @@ public sealed class Args
         "all", "no-color", "ascii", "full-text", "basic-color", "bold", "italic", "reset",
         "affinity-check", "no-affinity-check", "priority-check", "no-priority-check", "priority-only", "no-priority", "game-priority",
         "no-game-priority", "every-cpu", "cpus-only", "insist", "keep-boot-config", "no-keep-boot-config", "keep-boot-config-only",
+        "other-account",
     };
 
     public string? Command { get; private set; }
@@ -112,6 +113,10 @@ public sealed class App
     public ConsoleUi Ui { get; }
     /// <summary>Programs that hook into the game, closed for the session that starts (named again when it ends).</summary>
     public List<string> ClosedForSession { get; set; } = new();
+    /// <summary>Programs that hook into the game, running when the session started and kept (the user said no).</summary>
+    public List<string> KeptForSession { get; set; } = new();
+    /// <summary>The session already asked to close hook programs after a failed run (asked once).</summary>
+    public bool HooksAskedAfterFailure { get; set; }
     public ToolState Tool { get; } = ToolState.Load();
     public CancellationTokenSource Cts { get; private set; } = new();
 
@@ -131,6 +136,8 @@ public sealed class App
     public object? JsonResult { get; set; }
 
     public static string Version => typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+    /// <summary>The program's name, as the window title and the reports show it.</summary>
+    public const string Name = "SCPSL Auto-Tune";
 
     /// <summary>Shown beside the logo in the menu.</summary>
     public static readonly string[] Credits = { "Lunar", "sudarik007" };

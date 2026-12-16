@@ -98,7 +98,7 @@ public sealed class GamePrioritySettings
     /// <summary>Why these settings cannot be used, or null.</summary>
     public string? Problem()
     {
-        if (Version != 1) return $"settings version {Version.ToString(CultureInfo.InvariantCulture)} is not known to this version of SL Auto-Tune";
+        if (Version != 1) return $"settings version {Version.ToString(CultureInfo.InvariantCulture)} is not known to this version of SCPSL Auto-Tune";
         if (!IsFullWindowsPath(GameExe) || !FileName(GameExe).Equals("SCPSL.exe", StringComparison.OrdinalIgnoreCase))
             return "the game's path is missing or is not SCPSL.exe";
         if (Cpus != null && CpuMask == 0) return $"'{Cpus}' is not a set of CPUs";

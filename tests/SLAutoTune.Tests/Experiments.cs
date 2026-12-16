@@ -310,7 +310,7 @@ public static class Experiments
                             {
                                 RetryCooldownSeconds = 0, ShaderCacheWarm = true, Api = api, Mode = mode, CurrentApi = current, AssumeYes = true,
                                 // The defaults: the high priority check in the full tune only (--priority-check adds it to a quick tune).
-                                AffinityCheck = checks ? AffinityCheck.Auto : AffinityCheck.Off, PriorityCheck = checks && mode == TuneMode.Full,
+                                AffinityCheck = checks ? AffinityCheck.Auto : AffinityCheck.Off, PriorityCheck = checks,
                             },
                             state, exec, new SilentUi(), new NullStore())
                         .RunAsync(CancellationToken.None).GetAwaiter().GetResult();

@@ -176,6 +176,52 @@ internal static unsafe class Native
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extraInfo);
 
+    /// <summary>
+    /// True when Windows considers the window hung: its thread has not handled messages for 5 seconds ("Not
+    /// Responding"). A loading screen can do that for a moment; a game frozen in a deadlock does it for good.
+    /// </summary>
+    [DllImport("user32.dll")]
+    public static extern bool IsHungAppWindow(IntPtr hwnd);
+
+    // ---- the signed-in user -------------------------------------------------------------------------
+
+    private const int WTSUserName = 5, WTSDomainName = 7;
+
+    [DllImport("wtsapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformationW(IntPtr server, uint sessionId, int infoClass, out IntPtr buffer, out uint bytes);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr memory);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
+
+    /// <summary>
+    /// The user signed in to the Windows session this process runs in ("DOMAIN\name"), or null when unknown: it differs
+    /// from the process's own user when Windows asked for another account's password to run the tool as an administrator.
+    /// </summary>
+    public static string? SessionUser()
+    {
+        try
+        {
+            if (!ProcessIdToSessionId((uint)Environment.ProcessId, out uint session)) return null;
+            string? Read(int info)
+            {
+                if (!WTSQuerySessionInformationW(IntPtr.Zero, session, info, out IntPtr buf, out _) || buf == IntPtr.Zero) return null;
+                try { return Marshal.PtrToStringUni(buf); }
+                finally { WTSFreeMemory(buf); }
+            }
+            string? user = Read(WTSUserName);
+            if (string.IsNullOrWhiteSpace(user)) return null;
+            string? domain = Read(WTSDomainName);
+            return string.IsNullOrWhiteSpace(domain) ? user : domain + "\\" + user;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
     public static string ClassName(IntPtr hwnd)
     {
         char* buf = stackalloc char[256];

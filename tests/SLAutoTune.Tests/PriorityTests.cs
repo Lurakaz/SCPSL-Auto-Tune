@@ -331,7 +331,7 @@ public static class PriorityTests
 
         T.Run("the scheduled task: SYSTEM, at startup and sign-in, no time limit, the agent argument", () =>
         {
-            string xml = GamePriorityTask.Xml(@"C:\Program Files\SL Auto-Tune\slauto-tune.exe", @"C:\Program Files\SL Auto-Tune");
+            string xml = GamePriorityTask.Xml(@"C:\Program Files\SCPSL Auto-Tune\scpsl-auto-tune.exe", @"C:\Program Files\SCPSL Auto-Tune");
             var doc = new XmlDocument();
             doc.LoadXml(xml);
             var ns = new XmlNamespaceManager(doc.NameTable);
@@ -344,10 +344,10 @@ public static class PriorityTests
             T.Eq("IgnoreNew", V("/t:Task/t:Settings/t:MultipleInstancesPolicy"), "one at a time");
             T.Eq("false", V("/t:Task/t:Settings/t:DisallowStartIfOnBatteries"), "on battery too");
             T.Eq("5", V("/t:Task/t:Settings/t:Priority"), "normal priority");
-            T.Eq("\"C:\\Program Files\\SL Auto-Tune\\slauto-tune.exe\"", V("/t:Task/t:Actions/t:Exec/t:Command"), "quoted exe");
+            T.Eq("\"C:\\Program Files\\SCPSL Auto-Tune\\scpsl-auto-tune.exe\"", V("/t:Task/t:Actions/t:Exec/t:Command"), "quoted exe");
             T.Eq("priority-agent", V("/t:Task/t:Actions/t:Exec/t:Arguments"), "the agent");
             T.True(xml.StartsWith("<?xml version=\"1.0\" encoding=\"utf-16\"?>", StringComparison.OrdinalIgnoreCase), "declares UTF-16 (written so)");
-            string odd = GamePriorityTask.Xml(@"C:\A&B <x>\slauto-tune.exe", @"C:\A&B <x>");
+            string odd = GamePriorityTask.Xml(@"C:\A&B <x>\scpsl-auto-tune.exe", @"C:\A&B <x>");
             var doc2 = new XmlDocument();
             doc2.LoadXml(odd);
             T.True(doc2.InnerXml.Contains("A&amp;B &lt;x&gt;", StringComparison.Ordinal), "a path with & and < is escaped");
@@ -488,19 +488,18 @@ public static class PriorityTests
         T.Run("the test keeps the game on AMD's full-size cores, with 3 cores enough", () =>
         {
             var strix = CpuAffinity.TestOptions(StrixPointClasses(), out _);
-            T.True(strix.Any(o => o.Kind == CpuAffinity.KindPCores && o.Title == "the full-size cores but the first" && o.Mask == 0xFC),
-                "HX 370: the Zen 5 cores but the first (CPUs 2-7)");
-            T.True(strix.Count(o => o.Mask == 0xFC) == 1, "once (its larger-L3 complex is the same CPUs)");
-            T.True(strix.All(o => (o.Mask & 0x3) == 0), "never the first core");
+            T.True(strix.Any(o => o.Kind == CpuAffinity.KindPCores && o.Title == "the full-size cores" && o.Mask == 0xFF),
+                "HX 370: its 4 Zen 5 cores (CPUs 0-7)");
+            T.True(strix.Count(o => o.Mask == 0xFF) == 1, "once (its larger-L3 complex is the same CPUs)");
             var byCache = CpuAffinity.TestOptions(AffinityTests.StrixPoint(), out _);
-            T.True(byCache.Any(o => o.Mask == 0xFC && o.Kind == CpuAffinity.KindCcd && o.Title == "the cores with the larger L3 cache but the first" &&
+            T.True(byCache.Any(o => o.Mask == 0xFF && o.Kind == CpuAffinity.KindCcd && o.Title == "the cores with the larger L3 cache" &&
                                     o.Why.Contains("Zen 5c", StringComparison.Ordinal)), "without efficiency classes: by the larger L3");
-            T.True(CpuAffinity.Plan(StrixPointClasses(), false, out _)!.Kind == CpuAffinity.KindReserve, "a tune keeps 4 cores at least: every core but the first");
+            T.True(CpuAffinity.Plan(StrixPointClasses(), false, out _) is { Kind: CpuAffinity.KindPCores, Mask: 0xFFUL }, "a tune keeps the game on its 4 full-size cores");
             var p2 = CpuAffinity.TestOptions(Phoenix2(), out _);
-            T.True(p2.All(o => o.Kind != CpuAffinity.KindPCores), "8500G: 2 full-size cores, 1 left without the first: not tested on its own");
+            T.True(p2.All(o => o.Kind != CpuAffinity.KindPCores), "8500G: 2 full-size cores, fewer than 3: not tested on their own");
             var amdHybrid = ProfileTests.Cpu("AMD Ryzen hybrid", CpuVendor.Amd, Cores(6, 2, 1).Concat(Cores(4, 2, 0)).ToArray(), new[] { (0, 10, 16) });
             var full = CpuAffinity.TestOptions(amdHybrid, out _).Single(o => o.Kind == CpuAffinity.KindPCores);
-            T.True(full.Title == "the full-size cores but the first" && full.Why.Contains("Intel's E-cores", StringComparison.Ordinal) && full.Mask == 0xFFC, "AMD full-size cores (not P-cores)");
+            T.True(full.Title == "the full-size cores" && full.Why.Contains("Intel's E-cores", StringComparison.Ordinal) && full.Mask == 0xFFF, "AMD full-size cores (not P-cores)");
             T.Eq("full-size cores", TuneSummary.ShortTitle(new AffinityResult { Kind = CpuAffinity.KindPCores, Title = full.Title }), "short title");
         });
     }

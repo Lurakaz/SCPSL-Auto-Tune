@@ -50,6 +50,19 @@ public sealed class ServerManager : IAsyncDisposable
     public string ServerDir { get; }
     public int Port { get; }
     public string LogDir { get; set; }
+
+    /// <summary>
+    /// Keeps personal details out of localadmin.log: the server prints your public IP address, the SteamID and name of
+    /// the player who joins (you) and the sign-in serial. The session shares it with the game's logs, so names learned
+    /// in one are hidden in the other.
+    /// </summary>
+    public PersonalData Privacy { get; set; } = new(Environment.UserName, Environment.MachineName);
+
+    /// <summary>
+    /// When the server last saw a client connect (its "incoming connection" and "preauthenticated" lines): a game that
+    /// never got this far did not reach the server at all.
+    /// </summary>
+    public DateTime? LastIncomingUtc { get; private set; }
     public string LocalAdminExe => Path.Combine(ServerDir, "LocalAdmin.exe");
     public bool IsInstalled => File.Exists(LocalAdminExe) && File.Exists(Path.Combine(ServerDir, GameInstall.ExeName));
     public bool IsRunning => _process is { HasExited: false };
@@ -261,11 +274,17 @@ public sealed class ServerManager : IAsyncDisposable
     private void LogLine(string? line)
     {
         if (line == null) return;
+        if (IsIncoming(line)) LastIncomingUtc = DateTime.UtcNow;
         lock (_logLock)
         {
-            try { _log?.WriteLine(line); } catch { }
+            try { _log?.WriteLine(Privacy.ServerLine(line)); } catch { }
         }
     }
+
+    /// <summary>A server log line about a client connecting ("Requested challenge for incoming connection from endpoint ...").</summary>
+    public static bool IsIncoming(string line)
+        => line.Contains("incoming connection from endpoint", StringComparison.OrdinalIgnoreCase) ||
+           line.Contains("preauthenticated from endpoint", StringComparison.OrdinalIgnoreCase);
 
     public async Task StopAsync()
     {

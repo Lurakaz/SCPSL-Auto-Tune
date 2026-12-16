@@ -44,7 +44,7 @@ public static class DetectCommand
 
     public static void Print(ConsoleUi ui, SystemProfile p, GameInstall? game)
     {
-        ui.Title("system profile", "SL Auto-Tune " + App.Version);
+        ui.Title("system profile", "SCPSL Auto-Tune " + App.Version);
         ui.Heading("Processor and memory");
         var c = p.Cpu;
         ui.KeyValue("CPU", $"{c.Name} ({c.Vendor})");

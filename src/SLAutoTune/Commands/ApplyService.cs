@@ -62,12 +62,12 @@ public static class ApplyService
             foreach (var c in changes) ui.Bullet(c.Replace(" -> ", " " + ui.G.To + " ", StringComparison.Ordinal));
         }
         if (pipelinesChanged && cfg.Api == GraphicsApi.Vulkan)
-            ui.Warn("This changes which Vulkan pipelines the game builds: run 'slauto-tune warmup' once (~8 min) before playing, " +
+            ui.Warn("This changes which Vulkan pipelines the game builds: run 'scpsl-auto-tune warmup' once (~8 min) before playing, " +
                     "or the first matches will have shader-compile stutters.");
         ui.Info($"Backup of the previous files: {backup}");
         ui.Info(Priority.GamePriorityService.Read(checkTask: false).Settings is { KeepsBootConfig: true }
-            ? "Undo: slauto-tune restore (menu 11). Steam's Verify integrity alone does not undo it while Keep boot.config is on."
-            : "Undo: slauto-tune restore   (or Steam -> Verify integrity of game files)");
+            ? "Undo: scpsl-auto-tune restore (menu 11). Steam's Verify integrity alone does not undo it while Keep boot.config is on."
+            : "Undo: scpsl-auto-tune restore   (or Steam -> Verify integrity of game files)");
         return new ApplyResult(changes, backup);
     }
 

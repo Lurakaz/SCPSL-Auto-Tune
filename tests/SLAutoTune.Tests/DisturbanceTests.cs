@@ -340,24 +340,30 @@ public static class DisturbanceTests
         {
             // The Dec 8 tune (8 cores): game 2.3, server 0.6, other programs 0.2 cores; ~4.9 cores idle. The reference
             // PC has 6 cores: 2.3 + 0.6 + 0.2 leaves 2.9 idle; a game using 4.6 leaves 0.6 and the server competes.
-            foreach (var (game, competes) in new[] { (2.3, false), (4.6, true) })
+            // The i7-8086K (6 cores, 1.4): server 1.4, game 2.3, others 0.3 leave 2.0 idle: it may have competed at busy moments.
+            foreach (var (game, srv, competes, effect, idle) in new[]
+                     {
+                         (2.3, 0.6, false, "so it did not take CPU time from the game", "2.9"),
+                         (4.6, 0.6, true, "so the server took CPU time from the game", "0.6"),
+                         (2.3, 1.4, true, "so at busy moments the server may have taken CPU time from the game", "2.1"),
+                     })
             {
                 var (state, _, _) = Compare(new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 39)
                 {
-                    Traces = true, ServerCores = 0.6, GameCores = game, BackgroundOnLaunch = _ => 0.2,
+                    Traces = true, ServerCores = srv, GameCores = game, BackgroundOnLaunch = _ => 0.2,
                 });
-                T.True(state.Runs.Where(r => r.Counted).All(r => r.ServerCores == 0.6), "every counted run recorded it");
+                T.True(state.Runs.Where(r => r.Counted).All(r => r.ServerCores == srv), "every counted run recorded it");
                 var line = SLAutoTune.Core.Report.TuneSummary.Server(state);
-                T.True(line != null && Math.Abs(line.Value.Cores - 0.6) < 1e-9, "median of the runs");
+                T.True(line != null && Math.Abs(line.Value.Cores - srv) < 1e-9, "median of the runs");
                 T.Eq(competes, line!.Value.Competes, $"game {game} cores of 6: {(competes ? "competes" : "does not compete")}");
-                T.True(line.Value.Text.Contains(competes ? "took CPU time from the game" : "did not take CPU time from the game", StringComparison.Ordinal), line.Value.Text);
-                T.True(line.Value.Text.Contains(competes ? "about 0.6 of the 6 cores stayed idle" : "about 2.9 of the 6 cores stayed idle", StringComparison.Ordinal), line.Value.Text);
+                T.True(line.Value.Text.Contains(effect, StringComparison.Ordinal), line.Value.Text);
+                T.True(line.Value.Text.Contains($"about {idle} of the 6 cores stayed idle", StringComparison.Ordinal), line.Value.Text);
                 string text = SLAutoTune.Core.Report.ReportBuilder.Text(state);
-                T.True(text.Contains("Server   The local benchmark server used about 0.6 CPU cores per run", StringComparison.Ordinal), "summary line");
+                T.True(text.Contains($"Server   The local benchmark server used about {srv.ToString("0.0", CultureInfo.InvariantCulture)} CPU cores per run", StringComparison.Ordinal), "summary line");
                 T.True(text.Contains(" server  status", StringComparison.Ordinal), "run table column");
                 T.True(SLAutoTune.Core.Report.ReportBuilder.Html(state).Contains(">server</th>", StringComparison.Ordinal), "html column");
                 var back = SLAutoTune.Core.Util.Json.Deserialize<TuneState>(SLAutoTune.Core.Util.Json.Serialize(state))!;
-                T.True(back.Runs.Where(r => r.Counted).All(r => r.ServerCores == 0.6), "round trip");
+                T.True(back.Runs.Where(r => r.Counted).All(r => r.ServerCores == srv), "round trip");
             }
             var none = Compare(new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 40)).Item1;
             T.True(SLAutoTune.Core.Report.TuneSummary.Server(none) == null, "not recorded: no line");

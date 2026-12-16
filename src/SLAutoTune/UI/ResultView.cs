@@ -43,7 +43,13 @@ public static class ResultView
         {
             rows.Add(new[] { S("") });
             rows.Add(new[] { S("Config   ", Dim), S(ConfigText.Describe(s.Final), Strong) });
-            rows.Add(new[] { S("Applied  ", Dim), s.Applied ? S("yes: active the next time you start SCP:SL", Good) : S("no (see Next below)", Neutral) });
+            if (ReportBuilder.KeptSettings(s) is string keptText)
+                rows.Add(new[] { S("         ", Dim), S($"({keptText})", Text) });
+            if (s.FinalVsCurrentPct is double vc && !s.KeptCurrent && s.FinalVsStockPct is double vs)
+                rows.Add(new[] { S("vs stock ", Dim), S($"{(vs >= 0 ? "+" : "")}{vs.ToString("0.0", Ci)}% average FPS vs Northwood's stock boot.config", Text) });
+            rows.Add(new[] { S("Applied  ", Dim), s.KeptCurrent
+                ? S("nothing to change: your boot.config stays as it is", Neutral)
+                : s.Applied ? S("yes: active the next time you start SCP:SL", Good) : S("no (see Next below)", Neutral) });
             if (s.Affinity is { Outcome: AffinityOutcome.Faster } aff)
                 rows.Add(new[] { S("CPUs     ", Dim), S($"the game kept on {aff.Title} (CPUs {aff.Cpus}): {aff.Note}; Game priority or a Steam launch option does it (see Next)", Good) });
             if (s.Priority is { Outcome: AffinityOutcome.Faster } prio)
@@ -90,17 +96,18 @@ public static class ResultView
 
         ui.Heading("Next");
         var next = new List<(string Text, string? Option)>();
-        if (s.Applied) next.Add(("Start SCP:SL and play: the new settings are active.", null));
-        else if (s.Final != null) next.Add(($"Apply this result: slauto-tune apply --from \"{sessionDir}\"", null));
+        if (s.KeptCurrent) next.Add(("Play as before: your settings measured as fast as anything the tune tried.", null));
+        else if (s.Applied) next.Add(("Start SCP:SL and play: the new settings are active.", null));
+        else if (s.Final != null) next.Add(($"Apply this result: scpsl-auto-tune apply --from \"{sessionDir}\"", null));
         if (s.Affinity is { Outcome: AffinityOutcome.Faster } faster)
             next.Add(($"Optional: keep the game on {faster.Title} (CPUs {faster.Cpus}), which measured faster. boot.config cannot do that: Game priority " +
                       "(menu 7) does it each time the game starts; or, without it, use a Steam launch option.", faster.LaunchOption));
         if (s.Priority is { Outcome: AffinityOutcome.Faster })
             next.Add(("Optional: run the game at high priority, which measured faster: Game priority (menu 7) sets it each time the game starts.", null));
         if (s.Final is { } f && f.Api.IsModern())
-            next.Add(($"{f.Api.DisplayName()} compiles shaders the first time it needs them: after GPU driver or game updates, run the shader warm-up (menu 5, 'slauto-tune warmup') so the first matches don't stutter.", null));
+            next.Add(($"{f.Api.DisplayName()} compiles shaders the first time it needs them: after GPU driver or game updates, run the shader warm-up (menu 5, 'scpsl-auto-tune warmup') so the first matches don't stutter.", null));
         if (!s.Finished && s.Runs.Any(r => r.Counted) && IsActiveSession(sessionDir))
-            next.Insert(0, ("Continue this tune later: menu R, or 'slauto-tune tune --resume'. Finished comparisons are kept; the interrupted one runs again.", null));
+            next.Insert(0, ("Continue this tune later: menu R, or 'scpsl-auto-tune tune --resume'. Finished comparisons are kept; the interrupted one runs again.", null));
         next.Add(($"Undo everything: {ReportBuilder.UndoCommand} (menu 11), or Steam > Verify integrity of game files.", null));
         next.Add(($"Full report: {Path.Combine(sessionDir, "report.html")}", null));
         foreach (var (text, option) in next)

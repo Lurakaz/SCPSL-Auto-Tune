@@ -26,28 +26,12 @@ public static class ReportsCommand
 
     /// <summary>
     /// Session folders in the results folder, in the results folders of earlier sessions (another version's folder)
-    /// and in SL Auto-Tune folders next to this one. Sessions that stopped before their first run are only counted.
+    /// and in SCPSL Auto-Tune folders next to this one. Sessions that stopped before their first run are only counted.
     /// </summary>
     public static (List<Entry> Entries, int WithoutRuns) Collect(App app)
     {
-        var roots = new List<string> { AppPaths.ResultsRoot };
-        var known = new List<string>(app.Tool.SessionHistory) { app.Tool.LastSessionDir };
-        try { if (File.Exists(AppPaths.ActiveSessionFile)) known.Add(File.ReadAllText(AppPaths.ActiveSessionFile).Trim()); } catch { }
-        foreach (var d in known.Where(d => d.Length > 0))
-            if (Path.GetDirectoryName(d) is { Length: > 0 } parent) roots.Add(parent);
-        // Earlier versions unpacked next to this one keep their results in their own folder.
-        try
-        {
-            string exeDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\', '/');
-            // Release folders: "slauto-tune-<version>-win-x64" (or "SLAutoTune-..." for older test builds).
-            static bool ToolFolder(string name) => name.StartsWith("SLAutoTune", StringComparison.OrdinalIgnoreCase) ||
-                                                   name.StartsWith("slauto-tune", StringComparison.OrdinalIgnoreCase);
-            if (Path.GetDirectoryName(exeDir) is { Length: > 0 } around && ToolFolder(Path.GetFileName(exeDir)))
-                foreach (var sibling in Directory.GetDirectories(around).Where(d => ToolFolder(Path.GetFileName(d))))
-                    roots.Add(Path.Combine(sibling, "results"));
-        }
-        catch { }
-
+        var known = KnownSessions(app);
+        var roots = ResultRoots(app, known);
         var dirs = new List<string>(known);
         var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var root in roots)
@@ -120,7 +104,7 @@ public static class ReportsCommand
         return new Entry(dir, group, s.CreatedUtc, title, headline, tone, status, statusTone, s.ToolVersion, false);
     }
 
-    /// <summary>A real-match recording ('slauto-tune record'): summary.json and report.txt.</summary>
+    /// <summary>A real-match recording ('scpsl-auto-tune record'): summary.json and report.txt.</summary>
     private static Entry? Recording(string dir)
     {
         string summary = Path.Combine(dir, "summary.json");
@@ -142,6 +126,41 @@ public static class ReportsCommand
         return new Entry(dir, RecordingsGroup, created, "match recording" + (api.Length > 0 ? ", " + api : ""), text, Tone.Info, "", Tone.Neutral, "", true);
     }
 
+    /// <summary>The sessions the tool remembers (the last ones, the one running).</summary>
+    private static List<string> KnownSessions(App app)
+    {
+        var known = new List<string>(app.Tool.SessionHistory) { app.Tool.LastSessionDir };
+        try { if (File.Exists(AppPaths.ActiveSessionFile)) known.Add(File.ReadAllText(AppPaths.ActiveSessionFile).Trim()); } catch { }
+        return known.Where(d => d.Length > 0).ToList();
+    }
+
+    /// <summary>
+    /// The folders sessions are in: the results folder, the folders of the sessions the tool remembers, and the results
+    /// folders of other versions unpacked next to this one.
+    /// </summary>
+    public static List<string> ResultRoots(App app, List<string>? known = null)
+    {
+        var roots = new List<string> { AppPaths.ResultsRoot };
+        foreach (var d in known ?? KnownSessions(app))
+            if (Path.GetDirectoryName(d) is { Length: > 0 } parent) roots.Add(parent);
+        try
+        {
+            string exeDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\', '/');
+            if (Path.GetDirectoryName(exeDir) is { Length: > 0 } around && IsToolFolder(Path.GetFileName(exeDir)))
+                foreach (var sibling in Directory.GetDirectories(around).Where(d => IsToolFolder(Path.GetFileName(d))))
+                    roots.Add(Path.Combine(sibling, "results"));
+        }
+        catch { }
+        return roots;
+    }
+
+    /// <summary>
+    /// A folder a release was unpacked into: "scpsl-auto-tune-1.6.0-win-x64", before 1.6 "slauto-tune-1.5.0-win-x64",
+    /// or renamed by its owner ("SCPSL Auto-Tune", "SLAutoTune-test").
+    /// </summary>
+    public static bool IsToolFolder(string name)
+        => name.Contains("auto-tune", StringComparison.OrdinalIgnoreCase) || name.Contains("autotune", StringComparison.OrdinalIgnoreCase);
+
     public static bool IsActiveSession(string dir)
     {
         try
@@ -160,7 +179,7 @@ public static class ReportsCommand
         bool interactive = !Console.IsInputRedirected && !Console.IsOutputRedirected && !app.Args.Has("json");
         if (!interactive)
         {
-            ui.Title("reports", "SL Auto-Tune " + App.Version);
+            ui.Title("reports", "SCPSL Auto-Tune " + App.Version);
             if (entries.Count == 0) ui.Info("  No reports yet.");
             else ShowPage(ui, entries, 0, entries.Count, withoutRuns);
             return 0;
@@ -173,7 +192,7 @@ public static class ReportsCommand
             int pages = Math.Max(1, (entries.Count + perPage - 1) / perPage);
             page = Math.Clamp(page, 0, pages - 1);
             ui.ClearScreen();
-            ui.Title("reports", "SL Auto-Tune " + App.Version);
+            ui.Title("reports", "SCPSL Auto-Tune " + App.Version);
             if (entries.Count == 0)
             {
                 ui.Line();

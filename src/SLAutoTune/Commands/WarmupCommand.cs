@@ -41,6 +41,7 @@ public static class WarmupCommand
         }
 
         if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfOtherAccount(app)) return 1;
         var files = new GameFiles(game);
         var api = files.CurrentApi() ?? GraphicsApi.DX11;
         if (!api.IsModern())
@@ -58,7 +59,7 @@ public static class WarmupCommand
 
         // The user's boot.config as it is, only the API forced for the warm-up launch.
         var cfg = TuneConfig.Current(api);
-        ui.Title($"shader warm-up {ui.G.Dot} {api.DisplayName()}", "SL Auto-Tune " + App.Version);
+        ui.Title($"shader warm-up {ui.G.Dot} {api.DisplayName()}", "SCPSL Auto-Tune " + App.Version);
         ui.Card("Plan", Core.Report.Tone.Info, new[]
         {
             new[] { ConsoleUi.S("What      ", ConsoleUi.Dim), ConsoleUi.S("one pass over every room, role, item and effect, so the driver caches every shader the game needs", ConsoleUi.Text) },

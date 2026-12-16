@@ -54,7 +54,7 @@ public static class RecordCommand
         double capMinutes = minutesArg > 0 ? Math.Min(minutesArg, SafetyCapMinutes) : SafetyCapMinutes;
         string playerLog = AppPaths.PlayerLogDefault;
 
-        ui.Title("match recording", "SL Auto-Tune " + App.Version);
+        ui.Title("match recording", "SCPSL Auto-Tune " + App.Version);
         var running = FindClient(app, game);
         bool onServer = running != null && CurrentState(playerLog, running.StartTime) == MatchState.InGame;
         if (a.Get("start") == null)
@@ -247,7 +247,7 @@ public static class RecordCommand
         File.WriteAllText(Path.Combine(dir, "frames.csv"), session.FramesCsv(presents, focusTimeline));
         File.WriteAllText(Path.Combine(dir, "events.csv"), "seconds,event\n" + string.Concat(session.Marks.Select(mk =>
             string.Create(CultureInfo.InvariantCulture, $"{mk.Sec - t0:0.000},{mk.Event}\n"))));
-        Json.WriteFileAtomic(Path.Combine(dir, "summary.json"), Json.Serialize(summary));
+        Json.WriteFileAtomic(Path.Combine(dir, "summary.json"), PersonalData.Clean(Json.Serialize(summary)));
         File.WriteAllText(Path.Combine(dir, "report.txt"), RecordAnalysis.Describe(summary, api) + (config.Length > 0 ? $"  boot.config: {config}\n" : "") +
                                                            (cpus.Length > 0 ? $"  CPUs: {cpus}\n" : "") +
                                                            (gamePriority.Length > 0 ? $"  Priority: {gamePriority}\n" : ""));

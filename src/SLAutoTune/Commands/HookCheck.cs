@@ -22,7 +22,7 @@ public static class HookCheck
         new("RivaTuner Statistics Server", new[] { "RTSS", "RTSSHooksLoader64", "RTSSHooksLoader" },
             "its on-screen display hooks into the game, and its frame limiter would cap the FPS the runs measure"),
         new("OBS Studio", new[] { "obs64", "obs32" }, "its game capture hooks into the game"),
-        new("CapFrameX", new[] { "CapFrameX" }, "its frame capture competes with SL Auto-Tune's own"),
+        new("CapFrameX", new[] { "CapFrameX" }, "its frame capture competes with SCPSL Auto-Tune's own"),
         new("HudSight", new[] { "HudSight" }, "its crosshair overlay hooks into the game"),
         new("Overwolf", new[] { "Overwolf", "OverwolfBrowser", "OverwolfHelper", "OverwolfHelper64" }, "its overlay hooks into games"),
         new("Medal", new[] { "Medal", "MedalEncoder" }, "its clip recording hooks into the game"),
@@ -74,6 +74,9 @@ public static class HookCheck
         var ui = app.Ui;
         var closed = new List<string>();
         var running = Running();
+        app.HooksAskedAfterFailure = false;
+        // Running and not closed (the user said no, or it would not close): asked again after a failed run only with "no" as the default.
+        app.KeptForSession = running.Select(p => p.Name).ToList();
         var warnOnly = WarnOnly.Where(w => w.Processes.Any(IsRunning)).ToList();
         var dlls = ProxyDllsIn(gameDir);
         if (running.Count == 0 && warnOnly.Count == 0 && dlls.Count == 0) return closed;
@@ -115,7 +118,56 @@ public static class HookCheck
                 ? " (MSI Afterburner starts it: close Afterburner too, or turn its on-screen display off)." : "."));
         }
         if (closed.Count > 0) ui.Ok($"Closed for this session: {Join(closed)}.");
+        app.KeptForSession.RemoveAll(closed.Contains);
         return closed;
+    }
+
+    /// <summary>How long the question after a failed run waits for an answer (the PC may have been left alone for the tune).</summary>
+    public static readonly TimeSpan AfterFailureWait = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// After a run crashed, froze or did not start with overlay or capture hooks in the game (<paramref name="hookTexts"/>,
+    /// "OBS Studio (game capture)"): the programs behind them that are running and can be closed. A program closed for the
+    /// session that came back is closed again; the others are named and closed when the user agrees, asked once a session
+    /// (with "no" as the default for a program they chose to keep, and no answer after two minutes taking the default).
+    /// True when one was closed, so the next try runs without it.
+    /// </summary>
+    public static bool AfterFailure(App app, IReadOnlyList<string> hookTexts)
+    {
+        var ui = app.Ui;
+        var names = hookTexts.Select(h => h.IndexOf(" (", StringComparison.Ordinal) is int i and > 0 ? h[..i] : h).ToHashSet(StringComparer.Ordinal);
+        var programs = Known.Where(p => names.Contains(p.Name) && p.Processes.Any(IsRunning)).ToList();
+        if (programs.Count == 0) return false;
+        var again = programs.Where(p => app.ClosedForSession.Contains(p.Name)).ToList();
+        var ask = programs.Except(again).ToList();
+        var toClose = new List<HookProgram>(again);
+        if (again.Count > 0)
+            ui.Warn($"{Join(again.Select(p => p.Name))} started again during the session, and {(again.Count == 1 ? "its" : "their")} hook was in the game: " +
+                    "closing it again, as agreed for this session.");
+        if (ask.Count > 0 && !app.HooksAskedAfterFailure && !app.Args.Has("json"))
+        {
+            app.HooksAskedAfterFailure = true;
+            bool kept = ask.Any(p => app.KeptForSession.Contains(p.Name));
+            if (app.Ui.AskYesNoTimed($"{Join(ask.Select(p => p.Name))} {(ask.Count == 1 ? "has" : "have")} {(ask.Count == 1 ? "its" : "their")} hook in the game, " +
+                                     "and the game just failed with it. Close them for this session and try again?", defaultYes: !kept, AfterFailureWait))
+                toClose.AddRange(ask);
+        }
+        bool any = false;
+        foreach (var p in toClose)
+        {
+            if (Close(p))
+            {
+                any = true;
+                if (!app.ClosedForSession.Contains(p.Name)) app.ClosedForSession.Add(p.Name);
+                app.KeptForSession.Remove(p.Name);
+            }
+            else
+            {
+                ui.Warn($"{p.Name} could not be closed: close it yourself if you can.");
+            }
+        }
+        if (any) ui.Ok($"Closed: {Join(toClose.Where(p => app.ClosedForSession.Contains(p.Name)).Select(p => p.Name))}. The next try runs without them.");
+        return any;
     }
 
     /// <summary>Asks each process of <paramref name="p"/> to close (its window), then ends what is left.</summary>

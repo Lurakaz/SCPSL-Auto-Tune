@@ -101,7 +101,7 @@ public static class TuneSummary
             return new ClockInfo(allCores
                 ? string.Create(Ci, $"the CPU clock (the average over all cores, which also follows the load) varied by about {spread:0.0}% between runs ") +
                   $"of the same settings ({range}), and the frame rate moved with it: the CPU may boost less when it is hot or at its power limit " +
-                  "(SL Auto-Tune 1.4 and later measure the clock of the working cores, which tells the two apart)"
+                  "(SCPSL Auto-Tune 1.4 and later measure the clock of the working cores, which tells the two apart)"
                 : string.Create(Ci, $"the CPU clock varied by about {spread:0.0}% between runs of the same settings ({range}), and the ") +
                   "frame rate followed it: the CPU boosts less when it is hot or at its power limit, which is much of this PC's run-to-run " +
                   "noise; better cooling (or a fixed clock) makes runs steadier", Tone.Neutral, spread, corr);
@@ -223,12 +223,15 @@ public static class TuneSummary
         int cores = Math.Max(1, s.Profile.Cpu.PhysicalCores);
         double idle = cores - game - server - other;
         bool competes = idle < Math.Max(1.0, 2 * server);
+        // These are averages over the measurement: with less than a core idle the server competed with the game; with more
+        // (but less than twice the server's share) it may have at busy moments, which an average cannot tell (an i7-8086K
+        // with 2.1 of 6 cores idle was told "took CPU time from the game" in 1.4).
+        string effect = !competes ? ", so it did not take CPU time from the game"
+            : idle < 1.0 ? ", so the server took CPU time from the game"
+            : ", so at busy moments the server may have taken CPU time from the game";
         string text = string.Create(Ci, $"the local benchmark server used about {server:0.0} CPU cores per run; with the game's {game:0.0} " +
-                                        $"and other programs' {other:0.0}, about {Math.Max(0, idle):0.0} of the {cores} cores stayed idle") +
-                      (competes
-                          ? ", so the server took CPU time from the game. In real matches the server is elsewhere, so settings with more " +
-                            "worker threads may do slightly better there than measured"
-                          : ", so it did not take CPU time from the game");
+                                        $"and other programs' {other:0.0}, about {Math.Max(0, idle):0.0} of the {cores} cores stayed idle") + effect +
+                      (competes ? ". In real matches the server is elsewhere, so settings with more worker threads may do slightly better there than measured" : "");
         return (text, server, competes);
     }
 
@@ -321,6 +324,18 @@ public static class TuneSummary
         }
         else if (s.Final != null)
         {
+            // Your boot.config had settings of its own: the gain over those is what changes now (1.6 and later).
+            if (s.KeptCurrent)
+                return ("your settings stay: the tuned config was not clearly faster than them" +
+                        (s.FinalVsCurrentPct is double kc ? $" ({Pct(kc)} average FPS vs them)" : ""), Tone.Neutral);
+            if (s.StockReplacesYours)
+                return ("Northwood's stock config measured fastest: it replaces your settings before the tune", Tone.Neutral);
+            if (s.FinalVsCurrentPct is double vc)
+            {
+                string lows = s.FinalVsCurrentLow1Pct is double l ? $" and {Pct(l)} 1% lows" : "";
+                string stock = s.FinalVsStockPct is double vs0 ? $" ({Pct(vs0)} vs Northwood's stock boot.config)" : "";
+                return ($"{Pct(vc)} average FPS{lows} vs your settings before the tune{stock}", vc >= 1.5 ? Tone.Good : Tone.Neutral);
+            }
             if (s.FinalVsStockPct is double vs)
             {
                 string lows = s.FinalVsStockLow1Pct is double l ? $" and {Pct(l)} 1% lows" : "";
@@ -331,7 +346,7 @@ public static class TuneSummary
         }
         if (s.Aborted) return ($"stopped: {s.AbortReason}", Tone.Bad);
         // Only tunes can be resumed; a test stopped with Ctrl+C is run again from the start.
-        return kind == "tune" ? ("not finished - resume with: slauto-tune tune --resume", Tone.Info) : ("stopped before it finished", Tone.Info);
+        return kind == "tune" ? ("not finished - resume with: scpsl-auto-tune tune --resume", Tone.Info) : ("stopped before it finished", Tone.Info);
     }
 
     // ---- what was tested (tunes) ---------------------------------------------------------------------
@@ -377,14 +392,17 @@ public static class TuneSummary
             var parts = new List<string>();
             foreach (var c in confirm.Candidates)
             {
-                string who = c.Config.IsStock ? "vs stock" : "vs rule-based";
+                string who = c.Config.IsStock ? "vs stock" : c.Config.IsCurrent ? "vs your settings" : "vs rule-based";
                 parts.Add(c.FailReason != null ? $"{who}: failed" : $"{who} {Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows");
             }
-            var stock = confirm.Candidates.FirstOrDefault(c => c.Config.IsStock);
-            bool beats = stock?.Decision.Verdict == Verdict.Win;
-            rows.Add(new StepRow("Final check", string.Join(", ", confirm.Candidates.Select(c => c.Config.IsStock ? "Northwood stock" : "rule-based config")),
-                beats ? "tuned config wins" : s.Final?.IsStock == true ? "stock kept" : "rule-based config kept",
-                beats ? Tone.Good : Tone.Neutral, string.Join("; ", parts)));
+            bool tunedStays = s.Final != null && confirm.Baseline.Hash == s.Final.Hash;
+            string result = s.KeptCurrent ? "your settings kept"
+                : tunedStays ? "tuned config wins"
+                : s.StockReplacesYours ? "stock fastest"
+                : s.Final?.IsStock == true ? "stock kept" : "rule-based config kept";
+            rows.Add(new StepRow("Final check", string.Join(", ", confirm.Candidates.Select(c => c.Config.IsStock ? "Northwood stock"
+                    : c.Config.IsCurrent ? "your settings before the tune" : "rule-based config")),
+                result, tunedStays && !s.KeptCurrent ? Tone.Good : Tone.Neutral, string.Join("; ", parts)));
         }
         if (s.Affinity is { } affinity) rows.Add(AffinityRow(s, affinity));
         if (s.Priority is { } priority) rows.Add(PriorityRow(s, priority));
@@ -641,7 +659,7 @@ public static class TuneSummary
             return ("no set of CPUs was clearly faster than every CPU; " +
                     string.Join(" and ", measured.Where(r => r.Smoother).Select(r => r.Result.Title)) + " looked smoother, but within this PC's run-to-run noise", Tone.Neutral);
         return (measured.All(r => r.Result.Outcome == AffinityOutcome.Slower)
-            ? "the game is slower on every set of CPUs that leaves the first core free: leave it on every CPU"
+            ? "the game is slower on every set of CPUs measured: leave it on every CPU"
             : "no set of CPUs was clearly faster than every CPU: the game can stay on every CPU", Tone.Neutral);
     }
 

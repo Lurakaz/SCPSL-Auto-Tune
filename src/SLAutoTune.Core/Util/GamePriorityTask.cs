@@ -10,7 +10,9 @@ namespace SLAutoTune.Core.Util;
 /// </summary>
 public static class GamePriorityTask
 {
-    public const string Name = "SLAutoTune-GamePriority";
+    public const string Name = "SCPSLAutoTune-GamePriority";
+    /// <summary>The task's name in versions before 1.6 (SL Auto-Tune).</summary>
+    public const string LegacyName = "SLAutoTune-GamePriority";
     public const string Argument = "priority-agent";
 
     public static string Xml(string exePath, string workingDirectory)
@@ -25,10 +27,10 @@ public static class GamePriorityTask
             w.WriteAttributeString("version", "1.2");
 
             w.WriteStartElement("RegistrationInfo", ns);
-            w.WriteElementString("Author", ns, "SL Auto-Tune");
+            w.WriteElementString("Author", ns, "SCPSL Auto-Tune");
             w.WriteElementString("Description", ns,
-                "SL Auto-Tune's Game priority: sets SCP: Secret Laboratory's priority (and CPUs, if chosen) each time the game starts. " +
-                "Turn it off in SL Auto-Tune (Game priority, or Restore original files).");
+                "SCPSL Auto-Tune's Game priority: sets SCP: Secret Laboratory's priority (and CPUs, if chosen) each time the game starts. " +
+                "Turn it off in SCPSL Auto-Tune (Game priority, or Restore original files).");
             w.WriteEndElement();
 
             w.WriteStartElement("Triggers", ns);

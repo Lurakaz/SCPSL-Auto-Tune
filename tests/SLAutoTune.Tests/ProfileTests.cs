@@ -141,13 +141,14 @@ public static class ProfileTests
         });
 
         T.Section("priors (spec section 3)");
-        T.Run("reference PC: Vulkan w4 m6 no sync; DX11 w2 m3 late-update, job batching off; DX12 mode 3", () =>
+        T.Run("reference PC: Vulkan w4 m6; DX11 w2 m3, job batching off; DX12 mode 3; no sync key on any API", () =>
         {
             var p = Ryzen7600X();
             var vk = PriorRules.For(GraphicsApi.Vulkan, p).Config;
             T.Eq("vulkan w4 m6", vk.ShortName, "vulkan prior");
             var dx = PriorRules.For(GraphicsApi.DX11, p).Config;
-            T.Eq("dx11 w2 m3 late nobatch", dx.ShortName, "dx11 prior");
+            T.Eq("dx11 w2 m3 nobatch", dx.ShortName, "dx11 prior: late-update sync was never faster on users' PCs (1.6)");
+            T.True(new[] { GraphicsApi.Vulkan, GraphicsApi.DX11, GraphicsApi.DX12 }.All(a => PriorRules.For(a, p).Config.JobsSync == null), "Unity's default sync");
             T.Eq("dx12 w4 m3", PriorRules.For(GraphicsApi.DX12, p).Config.ShortName, "dx12 prior: mode 3 also with DDR5-6000");
             T.Eq(2, vk.BackgroundWorkers, "bg");
             T.Eq(500000L, vk.SpinTimeNs, "spin");

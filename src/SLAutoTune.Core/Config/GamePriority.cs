@@ -92,7 +92,7 @@ public static class GamePriority
     }
 
     /// <summary>
-    /// A command line SL Auto-Tune starts the game with for a benchmark run: it joins the local benchmark server
+    /// A command line SCPSL Auto-Tune starts the game with for a benchmark run: it joins the local benchmark server
     /// ("+connect 127.0.0.1:port") and writes its log into the run's folder ("-logFile"). Game priority's task leaves
     /// such a game alone even when it cannot tell who started it.
     /// </summary>

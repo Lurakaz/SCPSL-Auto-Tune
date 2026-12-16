@@ -2,6 +2,7 @@ using System.Diagnostics;
 using SLAutoTune.Bench;
 using SLAutoTune.Core.Config;
 using SLAutoTune.Core.Model;
+using SLAutoTune.Core.Util;
 using SLAutoTune.Detection;
 using SLAutoTune.Game;
 using SLAutoTune.Platform;
@@ -46,6 +47,30 @@ public sealed class BenchSession
         if (problem == null) return false;
         app.Ui.Error(problem);
         return true;
+    }
+
+    /// <summary>
+    /// True (after saying why) when the tool runs as another Windows user than the one signed in, and the user does not
+    /// go on: Windows asked for an administrator's password because the signed-in account is not one (seen in a user's
+    /// tune: the tool and the game ran as the PC's other account). The game the tool starts then runs as that other user
+    /// too, with that account's game settings (resolution, quality, FPS limit), and the graphics API it sets goes to that
+    /// account, not to the one you play on: the results would not be yours. --other-account goes on without asking.
+    /// </summary>
+    public static bool RefuseIfOtherAccount(App app)
+    {
+        if (app.Args.Has("other-account")) return false;
+        string? signedIn = Native.SessionUser();
+        if (signedIn == null) return false;
+        string Name(string u) => u[(u.LastIndexOf('\\') + 1)..];
+        string me = Environment.UserName;
+        if (string.Equals(Name(signedIn), me, StringComparison.OrdinalIgnoreCase)) return false;
+        var ui = app.Ui;
+        ui.Warn($"SCPSL Auto-Tune runs as the Windows user '{me}', but '{Name(signedIn)}' is signed in (Windows asked for another account's password " +
+                $"to run it as an administrator). The game it starts would run as '{me}' too, with that account's game settings (resolution, quality, " +
+                $"FPS limit), and the graphics API it picks would be set for '{me}' only: the results would not be how you play.");
+        ui.Wrapped("  ", $"To tune the game you play: sign in to Windows with an administrator account you play on, or give '{Name(signedIn)}' " +
+                         "administrator rights for the tune (Settings > Accounts > Other users), then start SCPSL Auto-Tune again.", ConsoleUi.Dim);
+        return !ui.AskYesNo($"Go on anyway (only if you play SCP:SL as '{me}' too)?", defaultYes: false, ignoreAssumeYes: true);
     }
 
     public static bool RefuseIfClientRunning(App app, GameInstall game)
@@ -102,6 +127,24 @@ public sealed class BenchSession
         }
     }
 
+    /// <summary>
+    /// Deletes game logs a run left in <see cref="AppPaths.ClientLogs"/> (the tool was closed mid-run): each run's copy
+    /// without personal details is in its results folder.
+    /// </summary>
+    public static void ClearClientLogs()
+    {
+        try
+        {
+            if (!Directory.Exists(AppPaths.ClientLogs)) return;
+            foreach (var f in Directory.EnumerateFiles(AppPaths.ClientLogs, "*.log"))
+            {
+                try { File.Delete(f); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     public static string NewSessionDir(string kind)
     {
         string dir = Path.Combine(AppPaths.ResultsRoot, $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}{(kind.Length > 0 ? "-" + kind : "")}");
@@ -121,6 +164,13 @@ public sealed class BenchSession
         string serverDir = ServerManager.ResolveDir(App.Args.Get("server-dir"), App.Tool);
         int port = App.Args.GetInt("port", ServerManager.DefaultPort);
         var server = new ServerManager(serverDir, port, ui, SessionDir);
+        // One filter for the server's log and the game's: a name the one prints is hidden in the other too, and the
+        // in-game nickname (registry.txt) from the start.
+        var privacy = new PersonalData(Environment.UserName, Environment.MachineName);
+        try { privacy.LearnName(PersonalData.RegistryNicknameOf(files.ReadRegistry())); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        server.Privacy = privacy;
+        ClearClientLogs();
 
         if (!await server.EnsureInstalledAsync(ct)) return 1;
         App.Tool.ServerDir = serverDir;
@@ -161,6 +211,7 @@ public sealed class BenchSession
                 Guard = guard,
                 SupportedKeys = supported,
                 Profile = Profile,
+                Privacy = privacy,
                 Scenario = scenario ?? new ScenarioSettings
                 {
                     MeasureSec = App.Args.GetInt("measure", 60),
@@ -171,6 +222,7 @@ public sealed class BenchSession
                 JoinTimeout = TimeSpan.FromSeconds(App.Args.GetInt("join-timeout", 60)),
             };
             Context = ctx;
+            ctx.CloseHooks = hooks => HookCheck.AfterFailure(App, hooks);
             App.EmergencyCleanup = ctx.EmergencyCleanup;
             server.DeployPlugin(plugin);
             await server.EnsureConfiguredAsync(ct);
@@ -193,7 +245,7 @@ public sealed class BenchSession
             }
             else
             {
-                ui.Error("Files could not be restored now; the restore marker is kept and will be retried on next start ('slauto-tune restore').");
+                ui.Error("Files could not be restored now; the restore marker is kept and will be retried on next start ('scpsl-auto-tune restore').");
             }
             App.EmergencyCleanup = null;
             if (App.ClosedForSession.Count > 0)

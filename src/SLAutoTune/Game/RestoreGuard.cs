@@ -10,7 +10,21 @@ namespace SLAutoTune.Game;
 /// </summary>
 public sealed class PendingRestore
 {
+    /// <summary>
+    /// The session's snapshot folder in the results folder: copies of boot.config and registry.txt without your build
+    /// name and nickname (in markers of versions before 1.6, the files the restore writes back).
+    /// </summary>
     public string SnapshotDir { get; set; } = "";
+    /// <summary>
+    /// boot.config as it was, for the restore: kept outside the results folder (its build-guid line can hold your build
+    /// name). Empty in markers of versions before 1.6, whose snapshot folder holds it.
+    /// </summary>
+    public string BootSnapshotPath { get; set; } = "";
+    /// <summary>
+    /// registry.txt as it was, for the restore: kept outside the results folder (it holds your in-game nickname). Empty in
+    /// markers of versions before 1.6, whose snapshot folder holds it.
+    /// </summary>
+    public string RegistrySnapshotPath { get; set; } = "";
     public string BootPath { get; set; } = "";
     public string RegistryPath { get; set; } = "";
     public bool RegistryExisted { get; set; }
@@ -54,7 +68,11 @@ public static class RestoreGuard
         }
     }
 
-    /// <summary>Snapshots both files into <paramref name="sessionDir"/> and writes the marker.</summary>
+    /// <summary>
+    /// Snapshots both files and writes the marker: the files as they are outside the results folder
+    /// (<see cref="AppPaths.Snapshots"/>), for the restore, and copies without your build name and in-game nickname in
+    /// <paramref name="sessionDir"/>'s snapshot folder.
+    /// </summary>
     public static PendingRestore Begin(GameFiles files, string sessionDir, string reason, string serverDir)
     {
         lock (Lock)
@@ -64,12 +82,25 @@ public static class RestoreGuard
             Directory.CreateDirectory(snap);
             var boot = files.ReadBoot();
             var reg = files.ReadRegistry();
-            File.WriteAllBytes(Path.Combine(snap, "boot.config"), boot);
-            if (reg != null) File.WriteAllBytes(Path.Combine(snap, "registry.txt"), reg);
+            string dir = Path.Combine(AppPaths.Snapshots, Path.GetFileName(sessionDir.TrimEnd('\\', '/')));
+            if (Directory.Exists(dir)) dir += "-" + DateTime.UtcNow.ToString("HHmmssfff", System.Globalization.CultureInfo.InvariantCulture);
+            Directory.CreateDirectory(dir);
+            string bootPrivate = Path.Combine(dir, "boot.config");
+            File.WriteAllBytes(bootPrivate, boot);
+            File.WriteAllBytes(Path.Combine(snap, "boot.config"), PersonalData.BootConfig(boot));
+            string regPrivate = "";
+            if (reg != null)
+            {
+                regPrivate = Path.Combine(dir, "registry.txt");
+                File.WriteAllBytes(regPrivate, reg);
+                File.WriteAllBytes(Path.Combine(snap, "registry.txt"), PersonalData.Registry(reg));
+            }
             using var self = Process.GetCurrentProcess();
             var m = new PendingRestore
             {
                 SnapshotDir = snap,
+                BootSnapshotPath = bootPrivate,
+                RegistrySnapshotPath = regPrivate,
                 BootPath = files.Game.BootConfigPath,
                 RegistryPath = files.RegistryPath,
                 RegistryExisted = reg != null,
@@ -125,12 +156,28 @@ public static class RestoreGuard
         ServerProcessCleanup(AppPaths.ServerRoot);
     }
 
-    public static byte[] SnapshotBoot(PendingRestore m) => File.ReadAllBytes(Path.Combine(m.SnapshotDir, "boot.config"));
+    public static byte[] SnapshotBoot(PendingRestore m)
+        => File.ReadAllBytes(m.BootSnapshotPath.Length > 0 ? m.BootSnapshotPath : Path.Combine(m.SnapshotDir, "boot.config"));
 
     public static byte[]? SnapshotRegistry(PendingRestore m)
     {
-        var p = Path.Combine(m.SnapshotDir, "registry.txt");
+        var p = m.RegistrySnapshotPath.Length > 0 ? m.RegistrySnapshotPath : Path.Combine(m.SnapshotDir, "registry.txt");
         return File.Exists(p) ? File.ReadAllBytes(p) : null;
+    }
+
+    /// <summary>A private snapshot of a finished session (only inside <see cref="AppPaths.Snapshots"/>), and its folder once empty.</summary>
+    private static void DeletePrivateSnapshot(string path)
+    {
+        try
+        {
+            string root = Path.GetFullPath(AppPaths.Snapshots).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+            string full = Path.GetFullPath(path);
+            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return;
+            if (File.Exists(full)) File.Delete(full);
+            string? dir = Path.GetDirectoryName(full);
+            if (dir != null && Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>
@@ -150,13 +197,13 @@ public static class RestoreGuard
             var running = GameProcesses.Clients(game, new[] { m.ServerDir, AppPaths.ServerRoot });
             if (running.Count > 0)
             {
-                ui?.Error("SCP:SL is running. Close the game, then run 'slauto-tune restore' (registry.txt is rewritten by the game on exit).");
+                ui?.Error("SCP:SL is running. Close the game, then run 'scpsl-auto-tune restore' (registry.txt is rewritten by the game on exit).");
                 return false;
             }
             var files = new GameFiles(game, m.RegistryPath);
             var boot = SnapshotBoot(m);
             if (GameFiles.Sha256(boot) != m.BootSha256)
-                throw new InvalidDataException("Snapshot of boot.config is damaged; use 'slauto-tune restore' or verify game files in Steam.");
+                throw new InvalidDataException("Snapshot of boot.config is damaged; use 'scpsl-auto-tune restore' or verify game files in Steam.");
             if (File.Exists(m.BootPath)) files.WriteBoot(boot);
             var reg = SnapshotRegistry(m);
             if (m.RegistryExisted && reg != null)
@@ -177,7 +224,13 @@ public static class RestoreGuard
     {
         lock (Lock)
         {
+            var m = _active ?? ReadMarker();
             try { File.Delete(AppPaths.PendingRestoreMarker); } catch { }
+            if (m != null && !File.Exists(AppPaths.PendingRestoreMarker))
+            {
+                if (m.BootSnapshotPath.Length > 0) DeletePrivateSnapshot(m.BootSnapshotPath);
+                if (m.RegistrySnapshotPath.Length > 0) DeletePrivateSnapshot(m.RegistrySnapshotPath);
+            }
             _active = null;
         }
     }
@@ -189,7 +242,7 @@ public static class RestoreGuard
         if (m == null) return;
         if (GameProcesses.IsAlive(m.OwnerPid, m.OwnerStartUtc) && m.OwnerPid != Environment.ProcessId)
         {
-            ui.Warn($"Another SL Auto-Tune instance (pid {m.OwnerPid}) is running a session; its restore marker is left alone.");
+            ui.Warn($"Another SCPSL Auto-Tune instance (pid {m.OwnerPid}) is running a session; its restore marker is left alone.");
             return;
         }
         ui.Warn($"A previous session ({m.Reason}, {m.CreatedUtc.ToLocalTime():g}) did not finish. Restoring boot.config and registry.txt to their pre-session state...");
@@ -208,7 +261,7 @@ public static class RestoreGuard
         }
         catch (Exception ex)
         {
-            ui.Error($"Restore failed: {ex.Message}. The marker is kept; run 'slauto-tune restore' or verify game files in Steam.");
+            ui.Error($"Restore failed: {ex.Message}. The marker is kept; run 'scpsl-auto-tune restore' or verify game files in Steam.");
         }
     }
 

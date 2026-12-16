@@ -62,6 +62,12 @@ public sealed record TuneOptions
     public ExtrasSelection Extras { get; init; } = ExtrasSelection.Default;
     /// <summary>Key values of the file the session starts from, tool leftovers reverted (see ExtraLedger.BaseValues).</summary>
     public IReadOnlyDictionary<string, string?>? BaseExtraValues { get; init; }
+    /// <summary>
+    /// The managed and fine-tuning keys of the user's boot.config as it is, nothing reverted (null = not known): what
+    /// the game had before the tune. The final check measures the result against it when it differs from the configs it
+    /// measures anyway, and the result replaces it only when it is clearly faster.
+    /// </summary>
+    public IReadOnlyDictionary<string, string?>? CurrentValues { get; init; }
     /// <summary>One-round screen: a candidate goes on to a full comparison if its average is at least this much better...</summary>
     public double ScreenAvgPct { get; init; } = 0.5;
     /// <summary>...or its 1% low is at least this much better with the average not worse than -1%.</summary>
@@ -201,6 +207,31 @@ public sealed class RunOutcome
     /// what that program set ("CPU priority High, I/O priority High"). Null for runs that set Windows' defaults or high priority.
     /// </summary>
     public string? PriorityLeft { get; set; }
+    /// <summary>
+    /// Overlay, capture and clip-recording programs whose DLLs were loaded into the game during the run ("OBS Studio
+    /// (game capture)"): read from the game itself, and from the module list of a crash report. Null when none.
+    /// </summary>
+    public List<string>? Hooks { get; set; }
+    /// <summary>The ones of <see cref="Hooks"/> the crash ran through (frames of its stack trace). Null when none.</summary>
+    public List<string>? CrashHooks { get; set; }
+    /// <summary>The game stopped responding (its window hung, its log stopped) before the benchmark started.</summary>
+    public bool Frozen { get; set; }
+    /// <summary>
+    /// Of <see cref="CrashHooks"/>, on Vulkan, those that are implicit Vulkan layers (<see cref="SLAutoTune.Core.Util.VulkanLayer"/>): in the
+    /// game whether their program runs or not, so closing it does not help. Null when none.
+    /// </summary>
+    public List<string>? CrashLayers { get; set; }
+    /// <summary>The variables that turn <see cref="CrashLayers"/> off ("DISABLE_VULKAN_OBS_CAPTURE=1"); null when none is known.</summary>
+    public List<string>? LayersOff { get; set; }
+    /// <summary>
+    /// The programs behind <see cref="Hooks"/> were closed after this run (the user agreed): the next try runs without
+    /// them, so the tuner tries once more without holding the failure against the settings.
+    /// </summary>
+    public bool HooksClosed { get; set; }
+
+    /// <summary>Every hook the crash went through is an implicit Vulkan layer.</summary>
+    [JsonIgnore]
+    public bool CrashOnlyInLayers => CrashHooks is { Count: > 0 } c && CrashLayers is { Count: > 0 } l && c.All(l.Contains);
 }
 
 public sealed class RunRecord
@@ -270,6 +301,12 @@ public sealed class RunRecord
     public string? FocusLostTo { get; set; }
     /// <summary>See <see cref="RunOutcome.PriorityLeft"/> (null in older sessions).</summary>
     public string? PriorityLeft { get; set; }
+    /// <summary>See <see cref="RunOutcome.Hooks"/> (null in older sessions).</summary>
+    public List<string>? Hooks { get; set; }
+    /// <summary>See <see cref="RunOutcome.CrashHooks"/> (null in older sessions).</summary>
+    public List<string>? CrashHooks { get; set; }
+    /// <summary>See <see cref="RunOutcome.Frozen"/> (false in older sessions).</summary>
+    public bool Frozen { get; set; }
 }
 
 public sealed class CandidateResult
@@ -356,6 +393,22 @@ public sealed class TuneState
     public double? FinalVsStockPct { get; set; }
     public double? FinalVsStockLow1Pct { get; set; }
     public double? FinalVsPriorPct { get; set; }
+    /// <summary>
+    /// The tuned config vs the game as it was before the tune (your boot.config and graphics API), when the final check
+    /// measured that (it differed from stock): average and 1% lows. Null otherwise.
+    /// </summary>
+    public double? FinalVsCurrentPct { get; set; }
+    public double? FinalVsCurrentLow1Pct { get; set; }
+    /// <summary>
+    /// The game keeps the settings it had before the tune (<see cref="Final"/> is your boot.config as it is): the tuned
+    /// config was not clearly faster than them.
+    /// </summary>
+    public bool KeptCurrent { get; set; }
+    /// <summary>
+    /// Northwood's stock config replaces settings of your own: it was clearly faster than the tuned config, which was
+    /// clearly faster than them (or was them).
+    /// </summary>
+    public bool StockReplacesYours { get; set; }
     public bool Applied { get; set; }
     public List<string> AppliedChanges { get; set; } = new();
     public List<string> Notes { get; set; } = new();
@@ -431,7 +484,7 @@ public sealed class AffinityResult
     /// or "priority" for the high priority check; empty when skipped.
     /// </summary>
     public string Kind { get; set; } = "";
-    /// <summary>"the 3D V-Cache CCD but its first core", "the P-cores but the first", "every core but the first".</summary>
+    /// <summary>"the 3D V-Cache CCD", "the P-cores", "every core but the first".</summary>
     public string Title { get; set; } = "";
     public string Why { get; set; } = "";
     /// <summary>The CPU numbers ("2-11") and the mask in hexadecimal ("FFC").</summary>
@@ -517,7 +570,7 @@ public sealed class ExtraCandidateResult
     public bool EnvironmentFailure { get; set; }
 }
 
-public sealed record TuneResult(TuneConfig Final, string Reason, double? VsStockPct, double? VsPriorPct);
+public sealed record TuneResult(TuneConfig Final, string Reason, double? VsStockPct, double? VsPriorPct, bool KeptCurrent = false);
 
 public sealed class TuneAbortedException : Exception
 {

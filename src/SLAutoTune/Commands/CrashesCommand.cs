@@ -17,7 +17,7 @@ public static class CrashesCommand
     {
         var ui = app.Ui;
         int days = Math.Clamp(app.Args.GetInt("days", 14), 1, 365);
-        ui.Title("SCP:SL crashes Windows recorded", "SL Auto-Tune " + App.Version);
+        ui.Title("SCP:SL crashes Windows recorded", "SCPSL Auto-Tune " + App.Version);
 
         List<AppCrashEvent> crashes;
         try

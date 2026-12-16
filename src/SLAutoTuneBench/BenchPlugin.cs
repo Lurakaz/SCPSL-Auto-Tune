@@ -12,15 +12,15 @@ using UnityEngine;
 namespace SLAutoTuneBench
 {
     /// <summary>
-    /// SL Auto-Tune benchmark plugin. Completely passive unless the SLAT_DIR environment variable is set (the tool
+    /// SCPSL Auto-Tune benchmark plugin. Completely passive unless the SLAT_DIR environment variable is set (the tool
     /// sets it only for its own benchmark server on its own port).
     /// </summary>
     public sealed class BenchPlugin : Plugin
     {
         public override string Name => "SLAutoTuneBench";
-        public override string Description => "SL Auto-Tune in-game benchmark scenario (passive unless SLAT_DIR is set).";
-        public override string Author => "SL Auto-Tune";
-        public override Version Version => new Version(1, 4, 0);
+        public override string Description => "SCPSL Auto-Tune in-game benchmark scenario (passive unless SLAT_DIR is set).";
+        public override string Author => "SCPSL Auto-Tune";
+        public override Version Version => new Version(1, 6, 0);
         public override Version RequiredApiVersion => new Version(1, 0, 0);
 
         private GameObject _host;
@@ -41,7 +41,7 @@ namespace SLAutoTuneBench
                 UnityEngine.Object.DontDestroyOnLoad(_host);
                 _host.AddComponent<BenchDriver>();
             });
-            Status.Write("plugin-ok", "v1.4.0 scenario=" + Settings.Scenario + " bots=" + Settings.Bots);
+            Status.Write("plugin-ok", "v1.6.0 scenario=" + Settings.Scenario + " bots=" + Settings.Bots);
             Logger.Info("[SLAutoTuneBench] active, status -> " + Settings.Dir);
         }
 
@@ -104,7 +104,8 @@ namespace SLAutoTuneBench
             {
                 var p = ev.Player;
                 if (!GameOps.IsRealPlayer(p)) return;
-                Status.Write("joined", p.Nickname ?? "");
+                // No name: the tool keeps personal details out of its files (it only needs to know someone joined).
+                Status.Write("joined");
                 BenchDriver.Instance?.OnPlayerJoined(p);
             });
         }

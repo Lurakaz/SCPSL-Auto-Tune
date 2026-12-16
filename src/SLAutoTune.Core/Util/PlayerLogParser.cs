@@ -105,31 +105,119 @@ public static partial class PlayerLogParser
 
     public const string RoundRestartMarker = "Server is performing a full round restart";
 
-    /// <summary>DLLs of overlay and capture programs that hook into the game, as Player.log's crash module list names them.</summary>
-    private static readonly (string Dll, string Program)[] KnownHooks =
+    /// <summary>
+    /// A DLL that an overlay, capture or clip-recording program puts into the game: the program (as the tool's list of
+    /// programs to close names it) and what its DLL does there.
+    /// </summary>
+    public sealed record Hook(string Dll, string Program, string What)
     {
-        ("graphics-hook64.dll", "OBS Studio (game capture)"),
-        ("cfx_osd_vklayer.dll", "CapFrameX overlay"),
-        ("hudsightvk64.dll", "HudSight"),
-        ("hudsight64.dll", "HudSight"),
-        ("rtsshooks64.dll", "RivaTuner Statistics Server"),
-        ("discordhook64.dll", "Discord overlay"),
-        ("reshade64.dll", "ReShade"),
+        /// <summary>"OBS Studio (game capture)".</summary>
+        public string Text => $"{Program} ({What})";
+    }
+
+    /// <summary>The hook DLLs the tool knows, by file name (seen in users' crash reports and the programs' own installs).</summary>
+    public static readonly IReadOnlyList<Hook> KnownHooks = new Hook[]
+    {
+        new("graphics-hook64.dll", "OBS Studio", "game capture"),
+        new("ow-graphics-hook64.dll", "Overwolf", "game capture"),
+        new("ow-graphics-vulkan.dll", "Overwolf", "overlay"),
+        new("owclient.dll", "Overwolf", "overlay"),
+        new("medal-hook64-v2.dll", "Medal", "clip recording"),
+        new("rtsshooks64.dll", "RivaTuner Statistics Server", "on-screen display"),
+        new("discordhook64.dll", "Discord", "overlay"),
+        new("cfx_osd_vklayer.dll", "CapFrameX", "overlay"),
+        new("hudsightvk64.dll", "HudSight", "crosshair overlay"),
+        new("hudsight64.dll", "HudSight", "crosshair overlay"),
+        new("specialk64.dll", "Special K", "injected"),
+        new("fraps64.dll", "Fraps", "frame counter"),
+        new("reshade64.dll", "ReShade", "post-processing"),
+        new("nvspcap64.dll", "NVIDIA's in-game overlay", "capture"),
     };
 
-    /// <summary>Overlay and capture programs whose hook DLLs Player.log lists (only crash reports list modules).</summary>
+    /// <summary>The known hook a module file name ("C:\...\graphics-hook64.dll" or "graphics-hook64") is, or null.</summary>
+    public static Hook? HookOf(string module)
+    {
+        string name = module.Trim().Trim('\'', '"').Split('\\', '/')[^1];
+        if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) name += ".dll";
+        return KnownHooks.FirstOrDefault(h => h.Dll.Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The known hooks among <paramref name="modules"/> (module file names), one text per program in the list's order
+    /// ("OBS Studio (game capture)", "Overwolf (game capture)").
+    /// </summary>
+    public static List<string> HookProgramsOfModules(IEnumerable<string> modules)
+    {
+        var hooks = modules.Select(HookOf).Where(h => h != null).Select(h => h!).ToHashSet();
+        var list = new List<string>();
+        var programs = new HashSet<string>();
+        foreach (var h in KnownHooks)
+            if (hooks.Contains(h) && programs.Add(h.Program)) list.Add(h.Text);
+        return list;
+    }
+
+    /// <summary>
+    /// Overlay and capture programs whose hook DLLs Player.log lists (only crash reports list the game's modules), e.g.
+    /// "OBS Studio (game capture)", each program once.
+    /// </summary>
     public static List<string> HookPrograms(IEnumerable<string> lines)
     {
-        var found = new List<string>();
+        var found = new List<Hook>();
         foreach (var line in lines)
         {
-            foreach (var (dll, program) in KnownHooks)
+            if (!line.Contains(".dll", StringComparison.OrdinalIgnoreCase)) continue;
+            foreach (var h in KnownHooks)
             {
-                if (!found.Contains(program) && line.Contains(dll, StringComparison.OrdinalIgnoreCase))
-                    found.Add(program);
+                if (!found.Contains(h) && line.Contains(h.Dll, StringComparison.OrdinalIgnoreCase))
+                    found.Add(h);
             }
         }
-        return found;
+        return HookProgramsOfModules(found.Select(h => h.Dll));
+    }
+
+    /// <summary>
+    /// The hook programs the crash ran through: their DLLs are frames of the stack trace Unity wrote after "Crash!!!"
+    /// ("0x00007FF88740E96C (graphics-hook64) dummy_debug_proc"). A crash inside a capture hook is the hook's doing (or
+    /// of two hooks that do not get along), whatever the frame on top (often the graphics driver it called).
+    /// </summary>
+    public static List<string> HooksInCrashStack(IReadOnlyList<string> lines)
+    {
+        var modules = new List<string>();
+        bool inStack = false;
+        foreach (var line in lines)
+        {
+            if (line.Contains("OUTPUTTING STACK TRACE", StringComparison.Ordinal)) { inStack = true; continue; }
+            if (!inStack) continue;
+            if (line.Contains("END OF STACKTRACE", StringComparison.Ordinal)) break;
+            var m = StackFrameRx().Match(line.Trim());
+            if (m.Success) modules.Add(m.Groups[1].Value);
+        }
+        return HookProgramsOfModules(modules);
+    }
+
+    [GeneratedRegex(@"^0x[0-9A-Fa-f]+ \(([^)]+)\)")]
+    private static partial Regex StackFrameRx();
+
+    /// <summary>
+    /// Hooks that are in the game on most PCs of their kind (NVIDIA's overlay, on by default): a failed run names them
+    /// only when its crash went through them.
+    /// </summary>
+    public static bool IsCommonHook(string hookText) => hookText.StartsWith("NVIDIA's in-game overlay", StringComparison.Ordinal);
+
+    /// <summary>"OBS Studio's game capture" for "OBS Studio (game capture)"; "NVIDIA's in-game overlay" for its own.</summary>
+    public static string Possessive(string hookText)
+    {
+        int i = hookText.IndexOf(" (", StringComparison.Ordinal);
+        if (i <= 0 || !hookText.EndsWith(')')) return hookText;
+        string program = hookText[..i], what = hookText[(i + 2)..^1];
+        return program.Contains("'s ", StringComparison.Ordinal) ? program : $"{program}'s {what}";
+    }
+
+    /// <summary>"OBS Studio and Overwolf": the program part of hook texts ("OBS Studio (game capture)").</summary>
+    public static string ProgramNames(IEnumerable<string> hookTexts)
+    {
+        var names = hookTexts.Select(t => t.IndexOf(" (", StringComparison.Ordinal) is int i and > 0 ? t[..i] : t).Distinct().ToList();
+        return names.Count <= 1 ? string.Join("", names) : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
     }
 
     [GeneratedRegex(@"Forcing GfxDevice:\s*(Vulkan|Direct3D 11|Direct3D 12|Direct3D11|Direct3D12)", RegexOptions.IgnoreCase)]

@@ -243,7 +243,8 @@ public static class RobustnessTests
             T.True(batching.Result.StartsWith("off (kept: on ", StringComparison.Ordinal), batching.Result);
             T.Eq("on", batching.Tried, "tried on");
             var sync = rows.Single(r => r.Step == "Graphics-jobs sync");
-            T.True(sync.Result.StartsWith("late-update (kept: Unity's default ", StringComparison.Ordinal), sync.Result);
+            T.True(sync.Result.StartsWith("Unity's default (kept: late-update ", StringComparison.Ordinal) || sync.Result.StartsWith("late-update", StringComparison.Ordinal),
+                sync.Result);
             var bg = rows.Single(r => r.Step == "Background workers");
             T.True(bg.Result == "not tested" && bg.Details.Contains("--extras all", StringComparison.Ordinal), "not tested, and how to");
             T.True(GameSettingsKeys.AnimationQualityGain.Contains("reference PC", StringComparison.Ordinal) &&

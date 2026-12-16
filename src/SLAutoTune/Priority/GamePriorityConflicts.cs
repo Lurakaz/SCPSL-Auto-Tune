@@ -57,7 +57,7 @@ public static class GamePriorityConflicts
                 list.Add(new Conflict(Kind.Ifeo, "Windows' Image File Execution Options for SCPSL.exe (set by you, or by a tool such as Process Lasso's " +
                                                  "'enforce by registry')",
                     $"start the game (and the dedicated server, also SCPSL.exe) at {string.Join(", ", against)}",
-                    "remove these values (SL Auto-Tune keeps them, and Restore puts them back)", lowering));
+                    "remove these values (SCPSL Auto-Tune keeps them, and Restore puts them back)", lowering));
         }
 
         var lasso = ProcessLassoRules().Where(r => ((r.Priority && wanted.HighPriority) || (r.Cpus && wanted.CpuMask != 0)) &&
@@ -88,7 +88,7 @@ public static class GamePriorityConflicts
         foreach (var (process, program) in PriorityPrograms)
             if (Running(process))
                 list.Add(new Conflict(Kind.OtherProgram, program + " (running now)",
-                    "can change programs' priorities and CPUs by rules SL Auto-Tune cannot read; Game priority's status (menu 7) shows it when " +
+                    "can change programs' priorities and CPUs by rules SCPSL Auto-Tune cannot read; Game priority's status (menu 7) shows it when " +
                     "something changed the game's after Game priority set them", ""));
         return list;
     }

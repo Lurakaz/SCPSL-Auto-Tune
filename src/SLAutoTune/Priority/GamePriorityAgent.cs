@@ -8,12 +8,12 @@ using SLAutoTune.Platform;
 namespace SLAutoTune.Priority;
 
 /// <summary>
-/// Game priority's background agent ("slauto-tune priority-agent", run by its scheduled task as SYSTEM from the copy in
+/// Game priority's background agent ("scpsl-auto-tune priority-agent", run by its scheduled task as SYSTEM from the copy in
 /// Program Files). Once a second it looks for SCPSL.exe; when the game (the client exe of game-priority.json) starts,
 /// it sets the game's priorities and CPUs, then checks that they held (5 s, 30 s and 2 min after, then every 5 min),
 /// and sets them again when another program changed them back (twice, or more when the user chose to override such
 /// programs). The GPU priority sticks only once the game has started its graphics, so it is retried for 2 minutes. Games
-/// SL Auto-Tune starts for its benchmark runs are left alone (pause.json, their parent is SL Auto-Tune, or their command
+/// SCPSL Auto-Tune starts for its benchmark runs are left alone (pause.json, their parent is SCPSL Auto-Tune, or their command
 /// line joins the local benchmark server). What it did goes to agent-status.json (for the tool's status) and agent.log.
 /// </summary>
 public static class GamePriorityAgent
@@ -50,7 +50,7 @@ public static class GamePriorityAgent
         string pausePath = Path.Combine(dir, "pause.json");
         var status = new GamePriorityAgentStatus { AgentVersion = App.Version, AgentStartedUtc = DateTime.UtcNow };
         bool privilege = ProcessPriority.EnableIncreasePriority();
-        log.Write($"started (SL Auto-Tune {App.Version}{(privilege ? "" : "; without the privilege to raise I/O priority")})");
+        log.Write($"started (SCPSL Auto-Tune {App.Version}{(privilege ? "" : "; without the privilege to raise I/O priority")})");
 
         GamePrioritySettings? settings = null;
         DateTime settingsStamp = default;
@@ -106,7 +106,7 @@ public static class GamePriorityAgent
                         games.Clear();
                         ignored.Clear();
                         boot = new BootWatch();
-                        // A game that runs already is not a game start for Keep boot.config (SL Auto-Tune may be writing
+                        // A game that runs already is not a game start for Keep boot.config (SCPSL Auto-Tune may be writing
                         // the file right now, with these settings): its regular look waits until the file is settled.
                         settingsLoadedUtc = DateTime.UtcNow;
                     }
@@ -314,12 +314,12 @@ public static class GamePriorityAgent
                 gameStarted |= started >= startedAfterUtc;
                 continue;
             }
-            // A benchmark run of SL Auto-Tune sets the priority it measures: three independent signs, any one is enough.
+            // A benchmark run of SCPSL Auto-Tune sets the priority it measures: three independent signs, any one is enough.
             var (byName, byTool) = Parent(h, started);
             bool benchLaunch = GamePriority.IsBenchmarkLaunch(ProcessPriority.CommandLine(h));
             if (byTool || benchLaunch || Paused(pausePath))
             {
-                string why = byTool ? "started by SL Auto-Tune" : benchLaunch ? "joins SL Auto-Tune's local benchmark server" : "SL Auto-Tune runs a benchmark now";
+                string why = byTool ? "started by SCPSL Auto-Tune" : benchLaunch ? "joins SCPSL Auto-Tune's local benchmark server" : "SCPSL Auto-Tune runs a benchmark now";
                 log.Write($"SCP:SL started (pid {pid}) for a benchmark run ({why}): left alone (the run sets its own priority)");
                 ignored[pid] = started;
                 ProcessPriority.Close(h);
@@ -450,7 +450,7 @@ public static class GamePriorityAgent
         return list;
     }
 
-    /// <summary>The name of the program that started the game, and whether it is SL Auto-Tune (a benchmark run).</summary>
+    /// <summary>The name of the program that started the game, and whether it is SCPSL Auto-Tune (a benchmark run).</summary>
     private static (string Name, bool Tool) Parent(IntPtr game, DateTime gameStartedUtc)
     {
         if (ProcessPriority.ParentPid(game) is not int ppid) return ("", false);
@@ -460,7 +460,9 @@ public static class GamePriorityAgent
             // A parent that started after the game is another process that got the same id.
             if (parent.StartTime.ToUniversalTime() > gameStartedUtc.AddSeconds(1)) return ("", false);
             string name = parent.ProcessName;
-            return (name + ".exe", name.Equals("slauto-tune", StringComparison.OrdinalIgnoreCase));
+            // This version, or one from before 1.6 (slauto-tune.exe).
+            return (name + ".exe", name.Equals("scpsl-auto-tune", StringComparison.OrdinalIgnoreCase) ||
+                                   name.Equals("slauto-tune", StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
         {
@@ -468,7 +470,7 @@ public static class GamePriorityAgent
         }
     }
 
-    /// <summary>SL Auto-Tune runs a benchmark session now (its pause.json names a process that is still running).</summary>
+    /// <summary>SCPSL Auto-Tune runs a benchmark session now (its pause.json names a process that is still running).</summary>
     private static bool Paused(string pausePath)
     {
         try

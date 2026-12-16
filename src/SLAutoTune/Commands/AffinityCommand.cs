@@ -13,8 +13,8 @@ namespace SLAutoTune.Commands;
 
 /// <summary>
 /// affinity: the CPU affinity and priority test. The game with the settings it has now, on every CPU as Windows
-/// schedules it, vs kept on several sets of CPUs that each leave the first core free (or on the sets named on the
-/// command line), in one interleaved comparison; then the same settings at normal vs at high priority
+/// schedules it, vs kept on several sets of CPUs (or on the sets named on the command line), in one interleaved
+/// comparison; then the same settings at normal vs at high priority
 /// (<see cref="GamePriority"/>). It changes nothing on the PC: when something is clearly faster, the result says how to
 /// keep it when you play (Game priority, or a Steam launch option for the CPUs), and Game priority is offered.
 /// </summary>
@@ -33,6 +33,7 @@ public static class AffinityCommand
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
         if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfOtherAccount(app)) return 1;
 
         var profile = Detector.Detect(game, app.Tool);
         var files = new GameFiles(game);
@@ -43,10 +44,10 @@ public static class AffinityCommand
         bool priority = priorityOnly || !a.Has("no-priority");
 
         ui.Title(priority ? $"CPU affinity and priority test {ui.G.Dot} every CPU vs some, normal vs high priority"
-                          : $"CPU affinity test {ui.G.Dot} every CPU vs some", "SL Auto-Tune " + App.Version);
+                          : $"CPU affinity test {ui.G.Dot} every CPU vs some", "SCPSL Auto-Tune " + App.Version);
         ui.Info("  " + profile.OneLine());
 
-        // The sets: the ones named on the command line, else the ones that suit this CPU. Every one leaves the first core free.
+        // The sets: the ones named on the command line, else the ones that suit this CPU.
         var sets = new List<AffinityOption>();
         string noSets = "";
         if (priorityOnly)
@@ -254,8 +255,14 @@ public static class AffinityCommand
                                                  "something is faster, the result says how to keep it when you play", Text) });
         ui.Card("Plan", Tone.Info, rows);
         if (!named && sets.Count > 0)
-            ui.Wrapped("    ", "Each set leaves the first core (CPU 0, and its second thread with SMT/Hyper-Threading) free for Windows. " +
-                               "To test other sets: slauto-tune affinity 2-15 4-15 (CPU numbers as Task Manager shows them).", Dim);
+        {
+            // The best cores are measured whole, the first one included: keeping the game off it never measured faster.
+            string whole = sets.FirstOrDefault(o => o.Kind is CpuAffinity.KindPCores or CpuAffinity.KindCcd) is { } w
+                ? char.ToUpperInvariant(w.Title[0]) + w.Title[1..] + (w.Title.EndsWith("CCD", StringComparison.Ordinal) ? " is" : " are") +
+                  " measured whole, the first core included" + (w.Title.Contains("V-Cache", StringComparison.Ordinal) ? ", as AMD's own driver keeps games on it. " : ". ")
+                : "";
+            ui.Wrapped("    ", whole + "To test other sets: scpsl-auto-tune affinity 2-15 4-15 (CPU numbers as Task Manager shows them).", Dim);
+        }
     }
 
     /// <summary>
