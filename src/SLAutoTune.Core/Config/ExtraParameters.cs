@@ -247,15 +247,17 @@ public static class ExtraParameters
         new()
         {
             Id = "batching", Title = "job batching", Category = "job system", OffOption = false, IsBool = true, DefaultValue = "1",
+            Tier = ExtraTier.All,
             Keys = new[] { ManagedKeys.JobBatching }, Default = "1 (on)", Tested = "the other value: on when the start has it off (DirectX 11), else off",
             What = "With job-batching=0, jobs go to the worker threads as soon as they are scheduled instead of being held " +
                    "back and started in batches.",
-            Why = "Unity holds jobs back because waking worker threads is expensive. Started at once, they can finish sooner " +
-                  $"and the main thread waits less for them. In the tunes users sent in, off was faster on DirectX 11 in all " +
-                  $"{PriorRules.Evidence.BatchingDx11Full} full comparisons ({PriorRules.Evidence.BatchingDx11Range}; in " +
-                  $"{PriorRules.Evidence.BatchingDx11Tunes - PriorRules.Evidence.BatchingDx11Full} more one quick round showed no gain), so it " +
-                  "is the start there and this checks turning it back on; on DirectX 12 and Vulkan it made no difference, and this " +
-                  "checks turning it off.",
+            Why = "Unity holds jobs back because waking worker threads is expensive; started at once, they can finish sooner. Off " +
+                  $"was a little faster on DirectX 11 in the first tunes users sent in ({PriorRules.Evidence.BatchingDx11Range}), so it " +
+                  $"is the start there. Since then the other value was never faster in {PriorRules.Evidence.BatchingChecks} checks " +
+                  $"({PriorRules.Evidence.BatchingTunes} tunes, {PriorRules.Evidence.BatchingPcs} PCs), so a tune checks it only with " +
+                  "--extras all.",
+            LeftOut = $"the other value was never faster in {PriorRules.Evidence.BatchingChecks} checks on {PriorRules.Evidence.BatchingPcs} PCs; " +
+                      "--extras all measures it",
             // Only the option that changes something is tested (Build drops the other).
             Plan = (_, _) => new ExtraPlan(new[] { Opt("nobatch", ManagedKeys.JobBatching, "0"), Opt("batch", ManagedKeys.JobBatching, "1") }),
         },
@@ -268,25 +270,24 @@ public static class ExtraParameters
                    "already forces a presentation model, the check instead tests leaving it to the game.",
             Why = "With the older BitBlt model every frame is copied into the desktop compositor; the flip model hands it " +
                   "over without the copy and allows fullscreen optimisations. If the game already uses the flip model " +
-                  "(Unity's default player setting), forcing it changes nothing. In the " +
-                  $"{PriorRules.Evidence.FlipTunes} DirectX 11 tunes users sent in that checked it ({PriorRules.Evidence.FlipPcs} PCs) it was " +
-                  $"never faster (the {PriorRules.Evidence.FlipFull} full comparisons after a promising quick round were all within " +
-                  "run-to-run noise), so a tune checks it only with --extras all. DX11 only: Vulkan and DX12 ignore these keys.",
-            LeftOut = $"never faster in the {PriorRules.Evidence.FlipTunes} DirectX 11 tunes users sent in that checked it; --extras all measures it",
+                  "(Unity's default player setting), forcing it changes nothing. It was never faster in " +
+                  $"{PriorRules.Evidence.FlipChecks} checks ({PriorRules.Evidence.FlipTunes} DirectX 11 tunes, {PriorRules.Evidence.FlipPcs} PCs), " +
+                  "so a tune checks it only with --extras all. DX11 only: Vulkan and DX12 ignore these keys.",
+            LeftOut = $"never faster in {PriorRules.Evidence.FlipChecks} checks on {PriorRules.Evidence.FlipPcs} PCs; --extras all measures it",
             Plan = (_, _) => new ExtraPlan(new[] { FlipOption() }),
         },
         new()
         {
-            Id = "sync", Title = "graphics-jobs sync", Category = "job system", OffOption = false,
+            Id = "sync", Title = "graphics-jobs sync", Category = "job system", OffOption = false, Tier = ExtraTier.All,
             Keys = new[] { ManagedKeys.GfxJobsSync }, Default = "Unity's default",
             Tested = "late-update sync (Unity's default when the start has late-update sync)",
             What = "gfx-jobs-sync=after-script-late-update makes the graphics jobs wait until the game's scripts have run " +
                    "LateUpdate; without the key Unity picks the point itself.",
-            Why = "It changes how early the graphics jobs can start. In " +
-                  $"{PriorRules.Evidence.SyncNoDifference} of the {PriorRules.Evidence.SyncComparisons} comparisons in the tunes users sent in it " +
-                  $"made no clear difference, and the {PriorRules.Evidence.SyncComparisons - PriorRules.Evidence.SyncNoDifference} that did went to " +
-                  "Unity's default (neither repeated on its PC), so the start leaves it to Unity and this checks late-update sync in one " +
-                  "quick round instead of a full comparison.",
+            Why = "It changes how early the graphics jobs can start. Late-update sync was never faster in " +
+                  $"{PriorRules.Evidence.SyncChecks} checks ({PriorRules.Evidence.SyncTunes} tunes, {PriorRules.Evidence.SyncPcs} PCs), and " +
+                  "twice it was slower, so the start leaves it to Unity and a tune checks it only with --extras all.",
+            LeftOut = $"late-update sync was never faster in {PriorRules.Evidence.SyncChecks} checks on {PriorRules.Evidence.SyncPcs} PCs; " +
+                      "--extras all measures it",
             Plan = (_, _) => new ExtraPlan(new[]
             {
                 Opt("late", ManagedKeys.GfxJobsSync, ManagedKeys.LateUpdateSync),
@@ -299,9 +300,9 @@ public static class ExtraParameters
             Id = "bg", Title = "background workers", Category = "job system", OffOption = false, Tier = ExtraTier.All,
             Keys = new[] { ManagedKeys.BackgroundJobWorkerCount }, Default = "2 (the start)", Tested = "1 and 4",
             What = "background-job-worker-count: threads for background work such as loading.",
-            Why = $"No value was faster than 2 in any of the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured it " +
+            Why = $"No value was faster than 2 in the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured it " +
                   $"({PriorRules.Evidence.BgSpinPcs} PCs), so a tune measures it only with --extras all.",
-            LeftOut = $"no value beat 2 in the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured it; --extras all measures it",
+            LeftOut = $"no value beat 2 in {PriorRules.Evidence.BgSpinTunes} tunes on {PriorRules.Evidence.BgSpinPcs} PCs; --extras all measures it",
             Plan = (_, _) => new ExtraPlan(new[] { Opt("bg1", ManagedKeys.BackgroundJobWorkerCount, "1"), Opt("bg4", ManagedKeys.BackgroundJobWorkerCount, "4") }),
         },
         new()
@@ -309,9 +310,9 @@ public static class ExtraParameters
             Id = "spin", Title = "worker spin wait", Category = "job system", OffOption = false, Tier = ExtraTier.All,
             Keys = new[] { ManagedKeys.JobSystemWaitSpinTimeNs }, Default = "0.5 ms (Unity's default)", Tested = "125 µs and 2 ms",
             What = "job-system-wait-spin-time-ns: how long an idle job worker keeps looking for work before it sleeps.",
-            Why = $"No value was faster than 0.5 ms in any of the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured " +
+            Why = $"No value was faster than 0.5 ms in the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured " +
                   $"it ({PriorRules.Evidence.BgSpinPcs} PCs), so a tune measures it only with --extras all.",
-            LeftOut = $"no value beat 0.5 ms in the {PriorRules.Evidence.BgSpinTunes} tunes users sent in that measured it; --extras all measures it",
+            LeftOut = $"no value beat 0.5 ms in {PriorRules.Evidence.BgSpinTunes} tunes on {PriorRules.Evidence.BgSpinPcs} PCs; --extras all measures it",
             Plan = (_, _) => new ExtraPlan(new[]
             {
                 Opt("spin125000", ManagedKeys.JobSystemWaitSpinTimeNs, "125000"),

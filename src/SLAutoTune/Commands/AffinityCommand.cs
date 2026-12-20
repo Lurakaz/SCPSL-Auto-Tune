@@ -258,7 +258,7 @@ public static class AffinityCommand
         {
             // The best cores are measured whole, the first one included: keeping the game off it never measured faster.
             string whole = sets.FirstOrDefault(o => o.Kind is CpuAffinity.KindPCores or CpuAffinity.KindCcd) is { } w
-                ? char.ToUpperInvariant(w.Title[0]) + w.Title[1..] + (w.Title.EndsWith("CCD", StringComparison.Ordinal) ? " is" : " are") +
+                ? char.ToUpperInvariant(w.Title[0]) + w.Title[1..] + (w.Title.EndsWith("CCD", StringComparison.Ordinal) || w.Title.EndsWith("CCX", StringComparison.Ordinal) ? " is" : " are") +
                   " measured whole, the first core included" + (w.Title.Contains("V-Cache", StringComparison.Ordinal) ? ", as AMD's own driver keeps games on it. " : ". ")
                 : "";
             ui.Wrapped("    ", whole + "To test other sets: scpsl-auto-tune affinity 2-15 4-15 (CPU numbers as Task Manager shows them).", Dim);

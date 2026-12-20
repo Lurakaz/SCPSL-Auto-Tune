@@ -26,13 +26,24 @@ public sealed class BenchSession
 
     public static GameInstall? LocateGameOrFail(App app)
     {
-        var game = GameInstall.Locate(app.Args.Get("game-dir"));
-        if (game == null)
+        var game = app.LocateGame();
+        if (game != null) return game;
+        string where = app.GameDirOverride is { } dir ? $" in {dir}" : "";
+        // From the menu: choose the folder now, then go on.
+        if (app.Ui.InMenu && !Console.IsInputRedirected)
         {
-            app.Ui.Error("SCP: Secret Laboratory was not found. Pass --game-dir \"<...>\\steamapps\\common\\SCP Secret Laboratory\".");
+            app.Ui.Warn($"SCP: Secret Laboratory was not found{where}.");
+            if (app.Ui.AskYesNo("Choose the game's folder now?", defaultYes: true, allowBack: true))
+            {
+                GameFolderCommand.Run(app);
+                game = app.LocateGame();
+                if (game != null) return game;
+            }
+            app.Ui.Error("The game folder is not set: choose it with G in the menu.");
             return null;
         }
-        return game;
+        app.Ui.Error($"SCP: Secret Laboratory was not found{where}. Set its folder with G in the menu, or 'scpsl-auto-tune gamedir <folder>'.");
+        return null;
     }
 
     /// <summary>

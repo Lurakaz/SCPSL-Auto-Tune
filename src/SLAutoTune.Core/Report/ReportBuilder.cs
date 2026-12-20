@@ -23,29 +23,20 @@ public static class ReportBuilder
     {
         "avg FPS: the average frame rate over a run's 60-second measured window.",
         "1% low / 0.1% low: the frame rate of the slowest 1% / 0.1% of frames. Higher means fewer stutters.",
-        "Each comparison alternates the baseline (the best so far) with what is tested: baseline, test, baseline, test, " +
-        "baseline. Every test run is compared with the baseline runs right before and after it, so slow drift (heat, " +
-        "background tasks) cancels out.",
-        "FASTER means: faster in both rounds and at least 1.5% faster on average (1% lows at most 2% worse), or 1% lows at " +
-        "least 4% better in both rounds (average at most 1% worse). Small wins get one confirming round. A graphics API, job " +
-        "worker count or threading mode that is faster in both rounds but just under that (and the tuned config in the final " +
-        "check) gets two more rounds: over 4 rounds it must be faster in 3 and about a quarter less faster on average, as " +
-        "a mean of 4 rounds varies less. Anything else is within run-to-run noise, and the current setting stays. On a PC " +
-        "whose runs vary by more than about 1%, all of these thresholds grow in proportion; on a quieter PC the average " +
-        "thresholds shrink the same way, down to +0.9%, once earlier comparisons have shown it (the noise line at the top " +
-        "says how much).",
-        "± after a difference: its 95% margin, from this session's run-to-run noise and the number of rounds. A " +
-        "difference smaller than its margin can be chance.",
-        "Stopped after one round: a setting whose first round was so much slower (at least 3%, and three times what one " +
-        "round varies by on this PC) or so much less smooth (1% lows at least 10% worse) that the rounds left could not " +
-        "make it win. Replayed on 15 earlier tunes, that never stopped a setting that went on to win.",
-        "Quick check (fine-tuning): one round first; only promising settings (+0.5% avg or +3% 1% lows) get the full test.",
-        "Final check: the tuned config against Northwood's stock config, and against your settings before the tune when " +
-        "your boot.config had settings of its own (or else the rule-based config), on fresh runs. Settings of your own are " +
-        "only replaced by something clearly faster than them: the tuned config, or stock when it was clearly faster than both.",
-        "Not counted: a run that something outside the game slowed down, or in which the game window lost focus, is " +
-        "measured again and never held against the setting. A run that failed is tried again; only a setting the game " +
-        "fails with twice while it runs fine without it is dropped.",
+        "Each comparison takes turns: the best so far (the baseline), the test, the baseline, the test, the baseline. Every " +
+        "test run is compared with the baseline runs around it, so slow drift (heat, background tasks) cancels out.",
+        "FASTER: faster in every round (all but one from 3 rounds on), by at least 1.5% average FPS overall (1% lows at most " +
+        "2% worse), or with 1% lows at least 4% better (average at most 1% worse). The bar rises on a PC whose runs vary more " +
+        "(Noise, at the top) and falls on a steady one, down to 0.9%. A close call gets more rounds (up to 4). Anything else " +
+        "is noise, and the setting stays.",
+        "± after a difference: its 95% margin. A difference smaller than that can be chance.",
+        "Stopped after one round: so much slower (3% or more) or less smooth (1% lows 10% worse) that more rounds could not " +
+        "make it win.",
+        "Quick check: one round; only a setting that looks faster (+0.5% average or +3% 1% lows) gets a full comparison.",
+        "Final check: the result against Northwood's stock config, and against your settings before the tune when you had " +
+        "your own, on fresh runs. Your settings are only replaced by something clearly faster.",
+        "Not counted: a run that another program slowed down, or in which the game lost focus, is measured again. A failed " +
+        "run is retried; a setting is dropped only when the game fails with it twice and runs fine without it.",
     };
 
     /// <summary>The how-to-read lines that apply to this kind of session (tune, apitest, bench, affinity).</summary>
@@ -508,7 +499,7 @@ public static class ReportBuilder
           .Append("details{margin:.5rem 0}summary{cursor:pointer;color:var(--acc);font-weight:600}ul{margin:.25rem 0;padding-left:1.25rem}")
           .Append("</style></head><body><main>");
 
-        sb.Append("<h1>SL <b>AUTO-TUNE</b></h1><div class=\"meta\">").Append(E(Capital(TuneSummary.Title(s)))).Append(" report &middot; session <code>")
+        sb.Append("<h1>SCPSL <b>AUTO-TUNE</b></h1><div class=\"meta\">").Append(E(Capital(TuneSummary.Title(s)))).Append(" report &middot; session <code>")
           .Append(E(s.SessionId)).Append("</code>");
         if (s.ToolVersion.Length > 0) sb.Append(" &middot; version ").Append(E(s.ToolVersion));
         if (s.CreatedUtc != default) sb.Append(" &middot; ").Append(E(s.CreatedUtc.ToString("yyyy-MM-dd HH:mm", Ci))).Append(" UTC");
@@ -518,7 +509,7 @@ public static class ReportBuilder
             sb.Append("<div class=\"meta\">").Append(E(Capital(noise.Value))).Append(": <span class=\"")
               .Append(noise.Tone == Tone.Good ? "up" : noise.Tone == Tone.Bad ? "down" : "dim").Append("\">").Append(E(noise.Meaning)).Append("</span></div>");
         if (TuneSummary.Clock(s) is { } clockInfo)
-            sb.Append("<div class=\"meta\">").Append(E(Capital(clockInfo.Text))).Append("</div>");
+            sb.Append("<div class=\"meta\">CPU clock: ").Append(E(clockInfo.Text)).Append("</div>");
         if (TuneSummary.Server(s) is { } server)
             sb.Append("<div class=\"meta\">").Append(E(Capital(server.Text))).Append("</div>");
         if (TuneSummary.PriorityLeft(s) is string leftHtml)

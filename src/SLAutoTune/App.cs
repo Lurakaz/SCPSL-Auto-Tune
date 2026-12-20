@@ -120,6 +120,12 @@ public sealed class App
     public ToolState Tool { get; } = ToolState.Load();
     public CancellationTokenSource Cts { get; private set; } = new();
 
+    /// <summary>The game folder to use instead of Steam's: --game-dir, else the one set in the menu (G); null: Steam's.</summary>
+    public string? GameDirOverride => Args.Get("game-dir") is { Length: > 0 } dir ? dir : Tool.GameDir.Length > 0 ? Tool.GameDir : null;
+
+    /// <summary>The SCP:SL install the tool works on (see <see cref="GameDirOverride"/>), or null when it was not found.</summary>
+    public Game.GameInstall? LocateGame() => Game.GameInstall.Locate(GameDirOverride);
+
     /// <summary>A fresh cancellation source after Ctrl+C stopped a command, so the menu can go on.</summary>
     public void ResetCancellation()
     {

@@ -36,6 +36,8 @@ public sealed class ToolState
     public List<string> SessionHistory { get; set; } = new();
     public bool ServerConfigured { get; set; }
     public string ServerDir { get; set; } = "";
+    /// <summary>The SCP:SL folder set in the menu (Game folder, G) or with 'gamedir'; empty: found through Steam.</summary>
+    public string GameDir { get; set; } = "";
     /// <summary>Extra-parameter keys the tool applied to boot.config (see ExtraLedger).</summary>
     public Dictionary<string, LedgerEntry> ExtraKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The last graphics API comparison measured on this PC (API test or full tune): the only basis for recommending an API.</summary>

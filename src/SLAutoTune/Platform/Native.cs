@@ -88,10 +88,15 @@ internal static unsafe class Native
         catch (Exception) { return false; }
     }
 
+    /// <summary>Processes attached to this console (1: the tool has a console window of its own); 1 if Windows can't say.</summary>
     public static int ConsoleProcessCount()
     {
-        uint* list = stackalloc uint[16];
-        return (int)GetConsoleProcessList(list, 16);
+        try
+        {
+            uint* list = stackalloc uint[16];
+            return (int)GetConsoleProcessList(list, 16);
+        }
+        catch (Exception) { return 1; }
     }
 
     // ---- ntdll ------------------------------------------------------------------------------------

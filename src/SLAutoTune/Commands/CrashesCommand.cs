@@ -37,7 +37,7 @@ public static class CrashesCommand
         // A dedicated server (the benchmark server, or one of the player's own) is SCPSL.exe too: its crashes are marked,
         // and only the game's count by cause. Without a known game folder every record counts.
         string? gameDir = null;
-        try { gameDir = GameInstall.Locate(app.Args.Get("game-dir"))?.Dir; } catch (Exception) { }
+        try { gameDir = app.LocateGame()?.Dir; } catch (Exception) { }
         string? OtherCopy(AppCrashEvent c)
         {
             if (gameDir == null || c.AppPath == null) return null;

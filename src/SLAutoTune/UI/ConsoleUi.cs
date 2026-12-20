@@ -845,8 +845,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         {
             "bench" or "apitest" => "",
             "confirm" or "extras-check" => "",   // the tuner prints the conclusion once it is known
-            "extras-screen" or "affinity-screen" or "priority-screen" or "bg-screen" or "spin-screen" or "affinity-test-screen"
-                when c.Candidates.Any(x => ConfigText.Verdict(c, x).Word == "PROMISING") => "a full comparison follows",
+            _ when ConfigText.IsScreen(c.Phase) && c.Candidates.Any(x => ConfigText.Verdict(c, x).Word == "PROMISING") => "a full comparison follows",
             "affinity-screen" or "priority-screen" or "bg-screen" or "spin-screen" or "affinity-test-screen" => "",
             _ when ConfigText.IsInformational(c.Phase) => "",   // informational: the tuner or the command says what it means
             _ when c.Winner != null => "switches to " + ConfigText.Change(c.Baseline, c.Winner),

@@ -89,16 +89,73 @@ public sealed class GameInstall
         return null;
     }
 
+    /// <summary>
+    /// The game in <paramref name="overrideDir"/> (--game-dir, or the folder chosen in the menu), else where Steam has it;
+    /// null when it is not there.
+    /// </summary>
     public static GameInstall? Locate(string? overrideDir)
     {
         if (!string.IsNullOrWhiteSpace(overrideDir))
         {
-            var g = new GameInstall { Dir = Path.GetFullPath(overrideDir) };
+            string? dir = FullDir(overrideDir);
+            if (dir == null) return null;
+            var (build, library) = ManifestFor(dir);
+            var g = new GameInstall { Dir = dir, BuildId = build, LibraryDir = library };
             return g.IsValid ? g : null;
         }
         var found = FindApp(AppId, "SCP Secret Laboratory");
         if (found == null) return null;
         var gi = new GameInstall { Dir = found.Value.Dir, BuildId = found.Value.BuildId, LibraryDir = found.Value.Library };
         return gi.IsValid ? gi : null;
+    }
+
+    /// <summary>The folder Steam has SCP:SL in (ignores a chosen folder), or null.</summary>
+    public static string? SteamDir()
+    {
+        try { return FindApp(AppId, "SCP Secret Laboratory")?.Dir; }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>The full path of the folder <paramref name="input"/> names (see <see cref="GamePaths.Clean"/>), or null.</summary>
+    public static string? FullDir(string? input)
+    {
+        string? dir = GamePaths.Clean(Environment.ExpandEnvironmentVariables(input ?? ""));
+        if (dir == null) return null;
+        try { return Path.GetFullPath(dir); }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>Why <paramref name="dir"/> is not an SCP:SL client folder, or null when it is one.</summary>
+    public static string? Problem(string dir)
+    {
+        if (!Directory.Exists(dir)) return "there is no such folder";
+        if (!File.Exists(Path.Combine(dir, ExeName)))
+            return File.Exists(Path.Combine(dir, "SCPSL.x86_64")) || File.Exists(Path.Combine(dir, "LocalAdmin.exe"))
+                ? "that is the dedicated server, not the game"
+                : $"{ExeName} is not in that folder";
+        if (!File.Exists(Path.Combine(dir, "SCPSL_Data", "boot.config")))
+            return "SCPSL_Data\\boot.config is missing (start the game once, or verify its files in Steam)";
+        return null;
+    }
+
+    /// <summary>
+    /// The Steam build id and library of a game folder inside a Steam library (steamapps\common\&lt;folder&gt;), read from
+    /// its app manifest; empty when the folder is elsewhere (a copy) or the manifest is about another folder.
+    /// </summary>
+    private static (string Build, string Library) ManifestFor(string dir)
+    {
+        try
+        {
+            string? common = Path.GetDirectoryName(dir);
+            string? steamapps = common == null ? null : Path.GetDirectoryName(common);
+            if (steamapps == null || !string.Equals(Path.GetFileName(common), "common", StringComparison.OrdinalIgnoreCase)) return ("", "");
+            var acf = Path.Combine(steamapps, $"appmanifest_{AppId}.acf");
+            if (!File.Exists(acf)) return ("", "");
+            var root = Vdf.Parse(File.ReadAllText(acf));
+            if (root.Get("AppState", "installdir") is string installed && !string.Equals(installed, Path.GetFileName(dir), StringComparison.OrdinalIgnoreCase))
+                return ("", "");
+            return (root.Get("AppState", "buildid") ?? "", Path.GetDirectoryName(steamapps) ?? "");
+        }
+        catch (Exception) { return ("", ""); }
     }
 }

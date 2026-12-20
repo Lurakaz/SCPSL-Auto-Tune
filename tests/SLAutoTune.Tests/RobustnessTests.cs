@@ -237,7 +237,8 @@ public static class RobustnessTests
         T.Run("fine-tuning rows say which value was kept; game settings are not called measured", () =>
         {
             var state = NewState();
-            Run(Opts(TuneMode.Quick, ApiChoice.DX11, null), state, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 3600));
+            Run(Opts(TuneMode.Quick, ApiChoice.DX11, null) with { Extras = ExtrasSelection.Parse("batching,sync") }, state,
+                new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 3600));
             var rows = TuneSummary.Steps(state);
             var batching = rows.Single(r => r.Step == "Job batching");
             T.True(batching.Result.StartsWith("off (kept: on ", StringComparison.Ordinal), batching.Result);
@@ -245,8 +246,11 @@ public static class RobustnessTests
             var sync = rows.Single(r => r.Step == "Graphics-jobs sync");
             T.True(sync.Result.StartsWith("Unity's default (kept: late-update ", StringComparison.Ordinal) || sync.Result.StartsWith("late-update", StringComparison.Ordinal),
                 sync.Result);
-            var bg = rows.Single(r => r.Step == "Background workers");
-            T.True(bg.Result == "not tested" && bg.Details.Contains("--extras all", StringComparison.Ordinal), "not tested, and how to");
+            var left = rows.Single(r => r.Step == "Fine-tuning");
+            T.True(left.Result == "not tested" && left.Details.Contains("--extras all", StringComparison.Ordinal) &&
+                   left.Details.Contains("background workers", StringComparison.Ordinal) && left.Details.Contains("DX11 flip model", StringComparison.Ordinal),
+                "the checks left out: one row, and how to run them (" + left.Details + ")");
+            T.True(!rows.Any(r => r.Step == "Background workers"), "not a row each");
             T.True(GameSettingsKeys.AnimationQualityGain.Contains("reference PC", StringComparison.Ordinal) &&
                    GameSettingsKeys.HotkeyIconsGain.Contains("reference PC", StringComparison.Ordinal), "where the game settings' gains come from");
         });

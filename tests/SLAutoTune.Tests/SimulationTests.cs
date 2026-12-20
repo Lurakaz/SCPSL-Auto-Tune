@@ -195,6 +195,9 @@ public sealed class SimExecutor : IRunExecutor
         _minutes += 8;
         return Task.FromResult(true);
     }
+
+    /// <summary>What the shader warm-up says about reading the game's frames (null: not checked).</summary>
+    public bool? WarmupReadFrames { get; init; }
 }
 
 public sealed class SilentUi : ITunerUi
@@ -376,7 +379,7 @@ public static class SimulationTests
                     new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state,
                         new SimExecutor(ReferenceTruth, Experiments.Gauss(sd), 62000 + i), new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
                     est.Add(state.NoiseAvgPct ?? double.NaN);
-                    T.True(state.NoiseSamples >= 6, $"{state.NoiseSamples} observations");
+                    T.True(state.NoiseSamples >= 5, $"{state.NoiseSamples} observations");
                     T.True(state.Comparisons.All(c => c.NoiseAvgPct is > 0), "every comparison records the noise it was decided with");
                 }
                 est.Sort();
@@ -420,19 +423,29 @@ public static class SimulationTests
             T.True(minutes[n / 2] <= 80, "median duration <= 80 min at 2 min per run");
         });
 
-        T.Run("forced DX11 tune lands on DX11 w2 m3 (job batching off, the DX11 start: no effect in this truth); late-update sync found where it is faster", () =>
+        T.Run("forced DX11 tune lands on DX11 w2 m3 (job batching off, the DX11 start: no effect in this truth); with --extras, late-update sync found where it is faster", () =>
         {
-            // Users' PCs: late-update sync made no difference (1.6 starts without it). The reference PC measured +1.9% with it:
-            // that truth here, where the sync check (one quick round, then a full comparison when promising) must find it.
+            // Users' PCs: late-update sync made no difference (1.6 starts without it, 1.7 checks it only with --extras). The
+            // reference PC measured +1.9% with it: that truth here, where the sync check (one quick round, then a full
+            // comparison when promising) must find it.
             int ok = 0, late = 0, n = 200;
+            var sync = ExtrasSelection.Parse("sync");
             for (int i = 0; i < n; i++)
             {
                 var exec = new SimExecutor(ReferenceTruth, Gauss1, 99 + i);
-                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
+                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true, Extras = sync }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
                 var res = tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
                 if (res.Final.ShortName is "dx11 w2 m3 late nobatch" or "dx11 w2 m3 nobatch") ok++;
                 if (res.Final.ShortName == "dx11 w2 m3 late nobatch") late++;
             }
+            int plain = 0;
+            for (int i = 0; i < 40; i++)
+            {
+                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()),
+                    new SimExecutor(ReferenceTruth, Gauss1, 2099 + i), new SilentUi(), new NullStore());
+                if (tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult().Final.ShortName == "dx11 w2 m3 nobatch") plain++;
+            }
+            T.True(plain >= 38, $"without --extras: the DX11 start, sync left to Unity, in {plain}/40");
             Console.WriteLine($"        late-update sync (+1.9% in this truth) found in {late}/{n}");
             T.True(ok >= n * 0.95, $"the DX11 start's workers, mode and batching in {ok}/{n}");
             T.True(late >= n * 0.5, $"late-update sync found in {late}/{n}");
@@ -441,13 +454,13 @@ public static class SimulationTests
             for (int i = 0; i < n; i++)
             {
                 var exec = new SimExecutor(c => ReferenceTruth(c with { JobsSync = ManagedKeys.LateUpdateSync }), Gauss1, 1099 + i);
-                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
+                var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.DX11, ShaderCacheWarm = true, AssumeYes = true, Extras = sync }, NewState(ProfileTests.Ryzen7600X()), exec, new SilentUi(), new NullStore());
                 if (tuner.RunAsync(CancellationToken.None).GetAwaiter().GetResult().Final.JobsSync != null) adopted++;
             }
             T.True(adopted <= n * 0.05, $"late-update sync without an effect adopted in {adopted}/{n}");
         });
 
-        T.Run("full tune compares Vulkan, DX12 and DX11 (the game's API as baseline), tests mode 2 without graphics jobs and the sync check, lands within 1% of the known best", () =>
+        T.Run("full tune compares Vulkan, DX12 and DX11 (the game's API as baseline), tests mode 2 without graphics jobs, leaves the fine-tuning checks to --extras, lands within 1% of the known best", () =>
         {
             int ok = 0, n = 100;
             double bestAvg = ReferenceTruth(new TuneConfig { Api = GraphicsApi.Vulkan, ThreadingMode = 6, Workers = 4 }).Item1;
@@ -464,10 +477,13 @@ public static class SimulationTests
                 finals[res.Final.ShortName] = finals.GetValueOrDefault(res.Final.ShortName) + 1;
                 if (ReferenceTruth(res.Final).Item1 >= bestAvg * 0.99) ok++;
                 minutes.Add(exec.ElapsedMinutes);
-                T.True(state.ExtraResults.Any(r => r.Id == "sync" && r.Outcome != ExtraOutcome.Pending), "the sync check ran (a fine-tuning check since 1.5)");
-                T.True(state.Comparisons.Any(c => c.Phase == "mode" && c.Candidates.Any(k => k.Config.ThreadingMode == 2 && k.Config.GfxJobs == 0)),
-                    "full mode tests mode 2 the way Unity runs it: without graphics jobs");
-                T.True(state.Comparisons.Where(c => c.Phase == "mode").SelectMany(c => c.Candidates).All(k => k.Config.ThreadingMode != 2 || k.Config.GfxJobs == 0),
+                T.True(state.ExtraResults.Any(r => r.Id == "sync" && r.Outcome == ExtraOutcome.Skipped) &&
+                       state.ExtraResults.Any(r => r.Id == "batching" && r.Outcome == ExtraOutcome.Skipped),
+                    "job batching and sync left out, and listed as not tested (--extras all runs them since 1.7)");
+                bool modern = state.Comparisons.Any(c => c.Phase == "mode");
+                T.True(!modern || state.Comparisons.Any(c => c.Phase == "mode-screen" && c.Candidates.Any(k => k.Config.ThreadingMode == 2 && k.Config.GfxJobs == 0)),
+                    "full mode tests mode 2 the way Unity runs it (without graphics jobs), in a quick round");
+                T.True(state.Comparisons.Where(c => c.Phase is "mode" or "mode-screen").SelectMany(c => c.Candidates).All(k => k.Config.ThreadingMode != 2 || k.Config.GfxJobs == 0),
                     "never mode 2 with graphics jobs on (Unity runs that as mode 3)");
                 var api = state.Comparisons.Single(c => c.Phase == "api");
                 var expectedBase = current ?? GraphicsApi.DX11;
@@ -545,7 +561,7 @@ public static class SimulationTests
             new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Full, CurrentApi = GraphicsApi.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore())
                 .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
             T.True(state.Finished, "the tune finished");
-            var mode = state.Comparisons.First(c => c.Phase == "mode");
+            var mode = state.Comparisons.First(c => c.Phase == "mode-screen");
             T.True(mode.Candidates.Single(c => c.Config.ThreadingMode == 2).FailReason != null, "mode 2 marked failed");
             T.Eq(1, exec.Launched.Count(l => l.Config.ThreadingMode == 2), "no retry for a config the game does not run");
         });
@@ -592,7 +608,8 @@ public static class SimulationTests
         T.Run("resume after a crash replays finished comparisons without re-running them", () =>
         {
             var state = NewState(ProfileTests.Ryzen7600X());
-            var crashing = new SimExecutor(ReferenceTruth, Gauss1, 21) { ThrowAfterRuns = 16 };
+            // A quick DX11 tune on this PC: 1 unmeasured launch, the worker comparison (5 runs), the final check (5): crash in the final check.
+            var crashing = new SimExecutor(ReferenceTruth, Gauss1, 21) { ThrowAfterRuns = 8 };
             var t1 = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true, AssumeYes = true }, state, crashing, new SilentUi(), new NullStore());
             T.Throws<OperationCanceledException>(() => t1.RunAsync(CancellationToken.None).GetAwaiter().GetResult(), "crash");
             int doneComparisons = state.Comparisons.Count;

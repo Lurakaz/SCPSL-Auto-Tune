@@ -78,7 +78,7 @@ public static class StartupFailureTests
         T.Run("exit codes in words", () =>
         {
             T.Eq("exit code 0xC0000005, an access violation", PlayerLogParser.ExitCodeText(unchecked((int)0xC0000005)), "crash");
-            T.Eq("exit code 0xC0000409, a fail-fast: a fatal error check in the game or a driver stopped it", PlayerLogParser.ExitCodeText(unchecked((int)0xC0000409)), "fail-fast");
+            T.Eq("exit code 0xC0000409, a fail-fast (the game or a driver stopped itself after an error)", PlayerLogParser.ExitCodeText(unchecked((int)0xC0000409)), "fail-fast");
             T.Eq("exit code 0, the game ended itself", PlayerLogParser.ExitCodeText(0), "clean exit");
             T.Eq("exit code 7", PlayerLogParser.ExitCodeText(7), "small codes in decimal");
             T.Eq("exit code 0x12345678", PlayerLogParser.ExitCodeText(0x12345678), "unknown codes in hex");

@@ -38,8 +38,9 @@ public static class TuneCommand
     /// The quick tune's API question. A recommendation comes only from the last API comparison measured on this PC
     /// (graphics API test or full tune). Without one, a game on DirectX 12 or Vulkan gets a fourth option, the default:
     /// measure it against DirectX 11 first (<see cref="ApiChoice.Auto"/>, about 10-15 minutes more). DirectX 11 was the fastest
-    /// or tied in 9 of the 12 tunes users sent in that compared the APIs, so that is the comparison most worth the time,
-    /// but Vulkan won on the reference PC and DirectX 12 on another, so nothing is picked without measuring it on this one.
+    /// or tied in 17 of the 20 tunes users sent in that compared the APIs, so that is the comparison most worth the time,
+    /// but Vulkan won on one of those PCs (and on the reference PC) and DirectX 12 on another, so nothing is picked without
+    /// measuring it on this one.
     /// </summary>
     public static ApiChoice AskApi(ConsoleUi ui, SystemProfile profile, GraphicsApi? current, ApiMeasurement? measured)
     {
@@ -54,12 +55,17 @@ public static class TuneCommand
             {
                 n = a switch
                 {
-                    GraphicsApi.DX11 => $"the game's default; the fastest or tied in {PriorRules.Evidence.ApiDx11FastestOrTied} of the " +
-                                        $"{PriorRules.Evidence.ApiTunes} tunes users sent in that compared the APIs",
-                    GraphicsApi.Vulkan => $"on NVIDIA GPUs its 1% lows were {PriorRules.Evidence.VulkanNvidiaLowsRange} worse in " +
-                                          $"{PriorRules.Evidence.VulkanNvidiaWorseLows} of {PriorRules.Evidence.VulkanNvidiaTunes} tunes users sent in " +
-                                          "(the tune warms its shaders up first)",
-                    _ => "compiles shaders the first time it needs them",
+                    GraphicsApi.DX11 => $"the game's default; the fastest or tied in {PriorRules.Evidence.ApiDx11FastestOrTied} of " +
+                                        $"{PriorRules.Evidence.ApiTunes} tunes users sent in",
+                    GraphicsApi.Vulkan => profile.Gpu.Vendor switch
+                    {
+                        GpuVendor.Nvidia => $"on NVIDIA GPUs its 1% lows were worse in {PriorRules.Evidence.VulkanNvidiaWorseLows} of " +
+                                            $"{PriorRules.Evidence.VulkanNvidiaTunes} tunes users sent in",
+                        GpuVendor.Amd => $"on AMD Radeon GPUs the game crashed as it started in {PriorRules.Evidence.VulkanAmdCrashed} of " +
+                                         $"{PriorRules.Evidence.VulkanAmdTunes} tunes users sent in",
+                        _ => "the tune warms its shaders up first (about 8 minutes)",
+                    },
+                    _ => $"slower than DirectX 11 in {PriorRules.Evidence.Dx12Slower} of {PriorRules.Evidence.Dx12VsDx11Tunes} tunes users sent in",
                 };
             }
             else
@@ -118,11 +124,11 @@ public static class TuneCommand
             return 1;
         }
         var affinityCheck = a.Has("no-affinity-check") ? AffinityCheck.Off : a.Has("affinity-check") ? AffinityCheck.On : AffinityCheck.Auto;
-        // High priority never changes the boot.config result. Every tune checks it (1.6; --priority-check is still accepted):
-        // it was faster on 2 of the 5 PCs that could measure it (+3% and +4%), and costs one quick round when it is not.
+        // High priority never changes the boot.config result. Every tune checks it (since 1.6; --priority-check is still
+        // accepted): it was faster on 2 of the 10 PCs that measured it, and costs one quick round when it is not.
         bool priorityCheck = !a.Has("no-priority-check");
-        // --extras: none, default (job batching, graphics-jobs sync), all (also the DX11 flip model, background workers and
-        // the spin wait), or a list of check ids.
+        // --extras: none or default (no fine-tuning check since 1.7), all (job batching, graphics-jobs sync, the DX11 flip
+        // model, background workers and the spin wait), or a list of check ids.
         ExtrasSelection extras;
         try { extras = ExtrasSelection.Parse(a.Get("extras") ?? "default"); }
         catch (FormatException ex) { ui.Error("--extras: " + ex.Message); return 1; }
@@ -313,6 +319,10 @@ public static class TuneCommand
                 app.Tool.RecordApiMeasurement(state, "full tune");
                 app.Tool.RecordLaunchMeasurements(state, TuneSummary.Title(state));
                 if (result == null) return Task.CompletedTask;
+                // The report first: closing the window at one of the questions below must not lose it (two 1.5/1.6 tunes
+                // users sent in had finished without one). It is written again once the result is applied.
+                store.Save(state);
+                try { SessionFiles.WriteReports(state, sessionDir, html: true); } catch (Exception) { }
                 ApplyResult(result);
                 // Offered after every finished tune, applied or not: it does not depend on boot.config.
                 GamePriorityOffer.AfterTuning(app, game, state);
@@ -345,6 +355,8 @@ public static class TuneCommand
                 var applied = ApplyService.Apply(game, r.Final, ui, keys, removeHarmful, app.Tool);
                 state.Applied = true;
                 state.AppliedChanges = applied.Changes;
+                // Saved before the next question, so a window closed there still knows the result is applied.
+                store.Save(state);
                 OfferGameSettings(app, game, state);
                 store.Save(state);
             }
@@ -468,13 +480,13 @@ public static class TuneCommand
     public static string TuneTime(bool full, bool versusDx11)
         => full ? TimeFull : versusDx11 ? TimeQuickVersusDx11 : TimeQuick;
 
-    // From simulated tunes on six CPUs at 2.25 minutes a launch, as long as the launches took in the sessions users sent
-    // in (10th-90th percentile; 'SLAutoTune.Tests --experiment durations'). The same simulation of 1.4 gave a median of
-    // 69-84 launches for a full tune; users' full tunes took 46-86 (1.6: a median of 38-59). A quick tune's checks are
-    // added in ShowPlan.
-    public const string TimeFull = "about 1.5-2.5 hours";
-    public const string TimeQuick = "about 40-90 minutes";
-    public const string TimeQuickVersusDx11 = "about 55-95 minutes";
+    // From simulated tunes ('SLAutoTune.Tests --experiment durations'), 10th to 90th percentile, scaled to the full tunes
+    // users sent in (1.6: 77-111 minutes, where the simulation of 1.6 gave 74-146 for a full tune on DirectX 11). 1.7
+    // checks job batching and graphics-jobs sync only with --extras all: the same simulation gives 26-62 minutes for a
+    // quick tune on DirectX 11 (1.6: 44-100) and 60-119 for a full one (1.6: 74-146), high priority check included.
+    public const string TimeFull = "about 1-1.5 hours";
+    public const string TimeQuick = "about 30-60 minutes";
+    public const string TimeQuickVersusDx11 = "about 40-75 minutes";
 
     /// <summary>What the tune is about to do, how long it takes, and what happens to the game files.</summary>
     private static void ShowPlan(ConsoleUi ui, TuneMode mode, ApiChoice api, string chosenHow, GraphicsApi? current, ApiMeasurement? measured,
@@ -494,53 +506,47 @@ public static class TuneCommand
             _ => GraphicsApi.DX11,
         };
         string Measured() => measured == null ? ""
-            : measured.Recommended is { } r ? $". Your {measured.Source} on {measured.When} found {r.DisplayName()} fastest"
-            : $". Your {measured.Source} on {measured.When} found no clearly faster API";
+            : measured.Recommended is { } r ? $" (your {measured.Source} on {measured.When} found {r.DisplayName()} fastest)"
+            : $" (your {measured.Source} on {measured.When} found no clearly faster API)";
         string apiRow = compare
-            ? $"Vulkan, DirectX 12 and DirectX 11 are measured first and the fastest is tuned further (a tie keeps {now.DisplayName()}, which the game uses now)" + Measured()
+            ? $"Vulkan, DirectX 12 and DirectX 11 compared first; the fastest is tuned, a tie keeps {now.DisplayName()}" + Measured()
             : versusDx11
-                ? $"{now.DisplayName()}, which the game uses now, is measured against DirectX 11 first (the fastest on most PCs); the faster is tuned further, " +
-                  $"a tie keeps {now.DisplayName()}" + Measured()
+                ? $"{now.DisplayName()} (what the game uses) vs DirectX 11 first; the faster is tuned, a tie keeps {now.DisplayName()}" + Measured()
                 : $"{final.DisplayName()} ({chosenHow})";
         var steps = new List<string>();
         if (compare || versusDx11) steps.Add("graphics API");
-        steps.Add(full ? "job workers (up to 2 more and 2 fewer)" : "job workers (1 more and 1 fewer)");
-        if (compare) steps.Add("threading mode (3, 6, and 2 with graphics jobs off; Vulkan and DirectX 12 only)");
-        else if (versusDx11) steps.Add($"threading mode (if {now.DisplayName()} stays)");
-        else if (final.IsModern()) steps.Add(full ? "threading mode (3, 6, and 2 with graphics jobs off)" : "threading mode (3 vs 6)");
-        var fine = new List<string>();
+        steps.Add("job workers");
+        if (compare || versusDx11) steps.Add("threading mode (if Vulkan or DX12 wins)");
+        else if (final.IsModern()) steps.Add("threading mode");
+        int fineTuning = 0;
         foreach (var p in ExtraParameters.All.Where(extras.Includes))
         {
             if (p.Keys.Any(k => !ManagedKeys.All.Contains(k)) && !keys.Contains(p.Keys[0])) continue;   // not read by this game build
             if (p.Id == "sync" && !keys.Contains(ManagedKeys.GfxJobsSync)) continue;
             if (p.Apis != null && !(compare || versusDx11) && !p.AppliesTo(final)) continue;
-            fine.Add(p.Title + (p.Apis != null && (compare || versusDx11) ? $" (on {string.Join("/", p.Apis.Select(x => x.DisplayName()))})" : ""));
+            steps.Add(p.Title);
+            fineTuning++;
         }
-        if (fine.Count > 0)
-            steps.Add("fine-tuning: " + string.Join(", ", fine) + " (one quick round each; a full comparison only when one looks faster)");
-        steps.Add("final check against Northwood's stock config, and against your settings before the tune when your boot.config has " +
-                  "settings of its own (they stay unless the result is clearly faster)");
+        steps.Add("final check against Northwood's settings (and yours)");
         var affinity = affinityCheck == AffinityCheck.Off ? null
             : CpuAffinity.Plan(profile.Cpu, closer: affinityCheck == AffinityCheck.On, out _);
-        if (affinity != null)
-            steps.Add($"then, for information, CPU affinity: the result on every CPU vs the game kept on {affinity.Title} ({CpuAffinity.Words(affinity.Mask)})");
-        if (priorityCheck)
-            steps.Add($"{(affinity != null ? "and" : "then, for information,")} high priority: the result at normal vs at high priority ({GamePriority.Words})");
-        string time = TuneTime(full, versusDx11);
-        string checks = affinity != null && priorityCheck ? "the CPU affinity and high priority checks"
-            : affinity != null ? "the CPU affinity check" : priorityCheck ? "the high priority check" : "";
-        if (checks.Length > 0 && !full) time += $", plus about {(affinity != null && priorityCheck ? "10-30" : "5-15")} minutes for {checks}";
+        if (affinity != null) steps.Add($"CPU cores ({affinity.Title})");
+        if (priorityCheck) steps.Add("high priority");
+        // The full tune's time includes the CPU cores check (the simulation's CPUs with two kinds of cores), the quick
+        // tune's does not. --extras all added 40-70 simulated minutes (about 30-55 real ones) for five checks: 8-12 each.
+        string time = TuneTime(full, versusDx11) + (affinity != null && !full ? ", plus about 10-15 minutes for the CPU cores check" : "") +
+                      (fineTuning > 0 ? $", plus about {(fineTuning == 1 ? "10" : $"{8 * fineTuning}-{12 * fineTuning}")} minutes for the fine-tuning checks" : "");
         var rows = new List<Span[]>
         {
             new[] { S("API       ", Dim), S(apiRow, Strong) },
-            new[] { S("Steps     ", Dim), S(string.Join(", ", steps), Text) },
-            new[] { S("Time      ", Dim), S(time + " (each run is a 2-minute benchmark on a local server)", Text) },
+            new[] { S("Steps     ", Dim), S(string.Join($" {ui.G.Arrow} ", steps), Text) },
+            new[] { S("Time      ", Dim), S(time + " (2-minute runs)", Text) },
         };
         if (shaderWarmup)
-            rows.Add(new[] { S("Shaders   ", Dim), S(cacheWarm ? "the Vulkan shader cache is already warm for this driver and game build: no warm-up" : "one Vulkan shader warm-up first (about 8 minutes)", Text) });
-        rows.Add(new[] { S("Your game ", Dim), S("boot.config is restored after every run; the winner is applied at the end", Text) });
-        rows.Add(new[] { S("If a run  ", Dim), S("fails or the game crashes, it is retried; a setting the game keeps failing with is dropped and the tune goes on", Text) });
-        rows.Add(new[] { S("Stop      ", Dim), S("Ctrl+C restores your files; resume later from the menu (R) or with 'scpsl-auto-tune tune --resume'", Text) });
+            rows.Add(new[] { S("Shaders   ", Dim), S(cacheWarm ? "Vulkan's shader cache is already warm: no warm-up" : "a Vulkan shader warm-up first (about 8 minutes)", Text) });
+        rows.Add(new[] { S("Your game ", Dim), S("its files are restored after every run; the result is applied at the end (menu 11 undoes it)", Text) });
+        rows.Add(new[] { S("Leave it  ", Dim), S("the game opens and closes by itself; using the PC only makes a run be measured again", Text) });
+        rows.Add(new[] { S("Stop      ", Dim), S("Ctrl+C restores your files; resume later with R in the menu", Text) });
         ui.Card("Plan", Tone.Info, rows);
     }
 }

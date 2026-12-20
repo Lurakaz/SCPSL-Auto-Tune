@@ -277,6 +277,14 @@ public sealed class BenchRunner : IRunExecutor
             if (req.Purpose == RunPurpose.Throwaway)
             {
                 await Task.Delay(TimeSpan.FromSeconds(15), ct);
+                // 15 seconds of the game rendering the benchmark in front: a capture that read none of its frames would read
+                // none in a measured run either, so it is found here instead of after three failed 2-minute runs. (A game
+                // window that was mostly not in front may not have drawn at all: then the measured runs decide.)
+                if (capture.PresentsSoFar == 0 && focus.End() >= 80)
+                {
+                    o.NoFrames = true;
+                    return Fail(o, NoFramesText(cfg, capture, 0));
+                }
                 o.Ok = true;
                 o.Notes.Add("unmeasured warm-up launch");
                 return o;
@@ -332,15 +340,14 @@ public sealed class BenchRunner : IRunExecutor
             if (CheckRequested(cfg, appliedDoc, PlayerLogParser.ParseFile(playerLog), o) is string mismatch)
                 return Reject(o, mismatch);
 
-            if (stats.Frames < 100)
-            {
-                string hint = cfg.Api == GraphicsApi.Vulkan
-                    ? " For Vulkan on NVIDIA set 'Vulkan/OpenGL present method' to 'Prefer layered on DXGI Swapchain' (NVIDIA Control Panel)."
-                    : "";
-                return Fail(o, $"no frames captured ({stats.Frames}, source {source}).{hint}");
-            }
+            // Focus first: a game window that was not in front may have drawn nothing, which says nothing about the capture.
             if (o.FocusPct < _c.MinFocusPct)
                 return FocusFail(o, focus, stoppedEarly: false);
+            if (stats.Frames < 100)
+            {
+                o.NoFrames = true;
+                return Fail(o, NoFramesText(cfg, capture, stats.Frames));
+            }
             double window = end - start;
             if (window < _c.Scenario.MeasureSec * 0.8 || stats.DurationSec < window * 0.8)
                 return Fail(o, string.Create(CultureInfo.InvariantCulture, $"measurement window incomplete ({stats.DurationSec:0.0} s of frames in {window:0.0} s)"));
@@ -601,6 +608,20 @@ public sealed class BenchRunner : IRunExecutor
         o.Ok = false;
         o.FailReason = reason;
         return o;
+    }
+
+    /// <summary>
+    /// Why a run read no frames, and what may help: the tool reads the game's frames from Windows' event tracing (DXGI's
+    /// present events, else the graphics kernel's). NVIDIA's Vulkan driver presents through DXGI only with its "layered on
+    /// DXGI" present method; other drivers have no such switch, so there the advice is DirectX 11 or 12.
+    /// </summary>
+    private string NoFramesText(TuneConfig cfg, PresentCapture capture, int frames)
+    {
+        string hint = cfg.Api != GraphicsApi.Vulkan ? ""
+            : _c.Profile.Gpu.Vendor == GpuVendor.Nvidia
+                ? " For Vulkan on NVIDIA set 'Vulkan/OpenGL present method' to 'Prefer layered on DXGI swapchain' (NVIDIA Control Panel, Manage 3D settings)."
+                : " With Vulkan on this GPU the frames can't be read this way: tune DirectX 11 or 12 instead.";
+        return $"no frames captured ({frames}; {capture.NoFramesWhy()}).{hint}";
     }
 
     /// <summary>A failure before the benchmark scene was ready (see <see cref="RunOutcome.StartupFailure"/>).</summary>
@@ -865,7 +886,9 @@ public sealed class BenchRunner : IRunExecutor
             var off = layers.Select(x => x.Layer.Off).OfType<string>().Distinct().ToList();
             o.LayersOff = off.Count > 0 ? off : null;
         }
-        string when = sceneReady ? "during the run" : PlayerLogParser.StageText(PlayerLogParser.Parse(lines).Stage);
+        var stage = PlayerLogParser.Parse(lines).Stage;
+        string when = sceneReady ? "during the run" : PlayerLogParser.StageText(stage);
+        o.BeforeConnect = !sceneReady && stage == JoinStage.Starting;
         string msg = crashed ? $"the game crashed {when}" : $"the game closed {when} without an error message";
         o.ExitCode = client?.ExitCode;
         var crash = await CrashInfoAsync(lines, crashed, client, o.ExitCode, o.StartUtc);
@@ -955,6 +978,9 @@ public sealed class BenchRunner : IRunExecutor
 
     // ---- shader warm-up (spec section 9) -------------------------------------------------------------
 
+    /// <inheritdoc/>
+    public bool? WarmupReadFrames { get; private set; }
+
     public async Task<bool> ShaderWarmupAsync(TuneConfig cfg, CancellationToken ct)
     {
         var started = DateTime.UtcNow;
@@ -962,6 +988,8 @@ public sealed class BenchRunner : IRunExecutor
         Directory.CreateDirectory(runDir);
         string playerLog = ClientLog(runDir);
         ClientSession? client = null;
+        PresentCapture? capture = null;
+        WarmupReadFrames = null;
         try
         {
             EnsureNoForeignClient();
@@ -971,12 +999,19 @@ public sealed class BenchRunner : IRunExecutor
             await _c.WaitServerIdleAsync(ct);
             _c.Server.WriteControl(_c.Scenario with { Scenario = "warmup", RunId = "warmup" });
             var tail = new StatusLogTail(_c.Server.StatusLogPath);
+            // The game's frames are counted too (not measured): an API whose frames can't be read is found here, not
+            // after measured runs that all fail.
+            capture = new PresentCapture();
+            capture.Start();
             client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, null);
             _c.CurrentClient = client;
+            capture.AddTargetPid(client.Pid);
             _c.Ui.Progress("shader warm-up", 0, "starting the game");
             var localClient = client;
             string? Abort() => localClient.HasExited ? "the game exited during the warm-up" : null;
-            if (!await client.WaitForWindowAsync(_c.WindowTimeout, ct)) { _c.Ui.Warn("warm-up: game window did not appear"); return false; }
+            var frames = capture;
+            if (!await client.WaitForWindowAsync(_c.WindowTimeout, ct, pid => frames.AddTargetPid(pid))) { _c.Ui.Warn("warm-up: game window did not appear"); return false; }
+            capture.AddTargetPid(client.Pid);
             client.BringToForeground();
             if (await tail.WaitForAsync(l => l.Event == "joined", _c.JoinTimeout + TimeSpan.FromSeconds(30), ct, null, Abort) == null)
             {
@@ -1000,6 +1035,10 @@ public sealed class BenchRunner : IRunExecutor
                 if (!localClient.IsForeground) localClient.BringToForeground();
             }, Abort);
             if (end == null) { _c.Ui.Warn("warm-up did not finish in 20 minutes"); return false; }
+            // No DXGI presents in all that time: the graphics kernel's present events, for a few seconds.
+            if (capture.DxgiPresentsForTarget == 0 && capture.EnableKernelFallback())
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            WarmupReadFrames = capture.PresentsSoFar > 0;
             await client.CloseAsync();
             _c.CurrentClient = null;
             RecordWarmup(cfg, started, pipelineKey);
@@ -1026,6 +1065,7 @@ public sealed class BenchRunner : IRunExecutor
                 try { await client.CloseAsync(TimeSpan.FromSeconds(20)); } catch { }
                 _c.CurrentClient = null;
             }
+            capture?.Stop();
             KeepLog(playerLog, runDir);
         }
     }

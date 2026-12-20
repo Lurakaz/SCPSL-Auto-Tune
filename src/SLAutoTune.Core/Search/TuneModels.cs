@@ -58,7 +58,7 @@ public sealed record TuneOptions
     /// <summary>Estimated seconds per run, used for the ETA before real durations exist.</summary>
     public double EstimatedRunSeconds { get; init; } = 120;
 
-    /// <summary>Fine-tuning checks after the core search (job batching, DX11 flip model): all by default.</summary>
+    /// <summary>Fine-tuning checks after the core search (job batching, sync, DX11 flip model...): since 1.7 only with --extras all.</summary>
     public ExtrasSelection Extras { get; init; } = ExtrasSelection.Default;
     /// <summary>Key values of the file the session starts from, tool leftovers reverted (see ExtraLedger.BaseValues).</summary>
     public IReadOnlyDictionary<string, string?>? BaseExtraValues { get; init; }
@@ -149,6 +149,14 @@ public sealed class RunOutcome
     /// <see cref="Tuner"/>), so it is not held against a setting that otherwise runs.
     /// </summary>
     public bool StartupFailure { get; set; }
+    /// <summary>
+    /// A <see cref="StartupFailure"/> before the game began to connect to the benchmark server: while it was starting
+    /// (its graphics device, its shaders), where a graphics API the GPU driver can't run fails; a spell of failed launches
+    /// (Steam, the login servers) mostly hits later, while loading the map or logging in.
+    /// </summary>
+    public bool BeforeConnect { get; set; }
+    /// <summary>The run read no frames of the game (or too few to measure): the game ran, but its frames could not be measured.</summary>
+    public bool NoFrames { get; set; }
     /// <summary>The game and Unity versions the run's own Player.log reports (empty when it did not say).</summary>
     public string GameVersion { get; set; } = "";
     public string UnityVersion { get; set; } = "";
@@ -550,6 +558,8 @@ public sealed class ExtraResult
     public string? AdoptedToken { get; set; }
     /// <summary>The value the check started from, in a few words ("off", "late-update"); null in older sessions.</summary>
     public string? Kept { get; set; }
+    /// <summary>Not run because this tune leaves it out (only --extras all runs it, 1.7): the report lists these in one row.</summary>
+    public bool LeftOut { get; set; }
     public List<ExtraCandidateResult> Candidates { get; set; } = new();
 }
 
@@ -583,6 +593,12 @@ public interface IRunExecutor
 
     /// <summary>Plays the warm-up scenario once so the driver's shader cache holds every pipeline.</summary>
     Task<bool> ShaderWarmupAsync(TuneConfig config, CancellationToken ct);
+
+    /// <summary>
+    /// After <see cref="ShaderWarmupAsync"/>: whether the frame capture could read the game's frames during it (false: it
+    /// read none, so the API's frames may not be measurable on this PC), or null when it was not checked.
+    /// </summary>
+    bool? WarmupReadFrames => null;
 
     /// <summary>
     /// Called before every launch, before the run is announced: waits (a limited time) while other programs keep the PC

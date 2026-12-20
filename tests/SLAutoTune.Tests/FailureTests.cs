@@ -40,9 +40,108 @@ public static class FailureTests
                      "and Overwolf's game capture: close them or turn them off for SCP:SL) (simulated)",
     };
 
+    /// <summary>A crash as the game starts, before it connects, inside a GPU driver (Vulkan on two AMD Radeon PCs, 1.6).</summary>
+    private static RunOutcome DriverCrash() => new()
+    {
+        Ok = false,
+        StartupFailure = true,
+        BeforeConnect = true,
+        ExitCode = unchecked((int)0xC0000005),
+        CrashModule = "amdvlk64.dll",
+        CrashCode = unchecked((int)0xC0000005),
+        CrashSource = "Windows",
+        FailReason = "the game crashed while starting (exit code 0xC0000005, an access violation; Windows recorded it in amdvlk64.dll) (simulated)",
+    };
+
+    /// <summary>The game ran, but no frame of it could be read (Vulkan on an Intel Arc B580, 1.6).</summary>
+    private static RunOutcome NoFrames() => new()
+    {
+        Ok = false,
+        NoFrames = true,
+        FailReason = "no frames were captured: Windows reported 900 frames of other programs but none of the game (simulated)",
+    };
+
     public static void All()
     {
         T.Section("a graphics API the game cannot run");
+
+        T.Run("a GPU driver that crashes as the game starts with an API: set aside after two launches, not retried for minutes", () =>
+        {
+            // Warm-up launches: Vulkan crashes in amdvlk64.dll every time (1.6: an RX 6600 tried it 7 times in 5.5 minutes).
+            var warm = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6050)
+            {
+                OutcomeOnLaunch = (_, c, _) => c.Api == GraphicsApi.Vulkan ? DriverCrash() : null,
+            };
+            var s1 = NewState();
+            var r1 = Run(Opts(TuneMode.Full, GraphicsApi.DX11), s1, warm);
+            T.True(s1.Finished && r1.Final.Api != GraphicsApi.Vulkan, r1.Final.ShortName);
+            T.Eq(2, warm.Launched.Count(l => l.Config.Api == GraphicsApi.Vulkan), "two launches with Vulkan");
+            T.True(s1.Comparisons.Single(c => c.Phase == "api").Candidates.All(c => c.Config.Api != GraphicsApi.Vulkan || c.FailReason != null),
+                "Vulkan is not measured");
+
+            // The warm-up got through, the measured runs crash: dropped after the second crash in a row.
+            var measured = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6060)
+            {
+                OutcomeOnLaunch = (_, c, purpose) => c.Api == GraphicsApi.Vulkan && purpose == RunPurpose.Measure ? DriverCrash() : null,
+            };
+            var s2 = NewState();
+            var ui = new SilentUi();
+            var r2 = new Tuner(Opts(TuneMode.Full, GraphicsApi.DX11), s2, measured, ui, new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.True(s2.Finished && r2.Final.Api != GraphicsApi.Vulkan, r2.Final.ShortName);
+            T.Eq(2, measured.Launched.Count(l => l.Config.Api == GraphicsApi.Vulkan && l.Purpose == RunPurpose.Measure), "two measured launches, then dropped");
+            T.True(!s2.Runs.Any(r => r.Role == "control"), "no check launch needed: DirectX 11 had just started fine");
+            var vk = s2.Comparisons.Single(c => c.Phase == "api").Candidates.Single(c => c.Config.Api == GraphicsApi.Vulkan);
+            T.True(vk.FailReason != null, "marked failed");
+            T.True(ui.Warnings.Any(w => w.Contains("failed twice in a row as it started with Vulkan", StringComparison.Ordinal) &&
+                                        w.Contains("while DirectX 11 started fine", StringComparison.Ordinal)), string.Join(" | ", ui.Warnings));
+
+            // DirectX 11 crashed as it started too (the first launch): not only Vulkan's driver, so Vulkan gets the usual retries.
+            var all = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6070)
+            {
+                OutcomeOnLaunch = (n, c, _) => n == 1 || c.Api == GraphicsApi.Vulkan && n < 14 ? DriverCrash() : null,
+            };
+            var s3 = NewState();
+            Run(Opts(TuneMode.Full, GraphicsApi.DX11), s3, all);
+            T.True(s3.Finished, "finished");
+            T.True(all.Launched.Count(l => l.Config.Api == GraphicsApi.Vulkan) > 2, "DirectX 11 failed to start too: Vulkan gets the usual tries");
+        });
+
+        T.Run("an API whose frames can't be read: set aside after two warm-up launches, the tune goes on and says why", () =>
+        {
+            var exec = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6080)
+            {
+                OutcomeOnLaunch = (_, c, _) => c.Api == GraphicsApi.Vulkan ? NoFrames() : null,
+            };
+            var state = NewState();
+            var ui = new SilentUi();
+            var res = new Tuner(Opts(TuneMode.Quick, GraphicsApi.Vulkan), state, exec, ui, new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            T.True(state.Finished && res.Final.Api == GraphicsApi.DX11, "the quick tune goes on with DirectX 11: " + res.Final.ShortName);
+            T.Eq(2, exec.Launched.Count(l => l.Config.Api == GraphicsApi.Vulkan), "two launches");
+            T.True(state.Notes.Any(n => n.Contains("could not measure Vulkan", StringComparison.Ordinal)), string.Join(" | ", state.Notes));
+            T.True(!state.Runs.Any(r => r.Config.Api == GraphicsApi.Vulkan && r.Counted), "nothing counted for Vulkan");
+
+            // After a shader warm-up that read no frames, Vulkan still gets its unmeasured launch, which finds it out.
+            var cold = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6085)
+            {
+                WarmupReadFrames = false,
+                OutcomeOnLaunch = (_, c, _) => c.Api == GraphicsApi.Vulkan ? NoFrames() : null,
+            };
+            var cs = NewState();
+            var cr = Run(Opts(TuneMode.Full, GraphicsApi.Vulkan) with { ShaderCacheWarm = false }, cs, cold);
+            T.True(cs.Finished && cr.Final.Api != GraphicsApi.Vulkan, cr.Final.ShortName);
+            T.Eq(1, cold.ShaderWarmups, "one shader warm-up");
+            T.Eq(2, cold.Launched.Count(l => l.Config.Api == GraphicsApi.Vulkan), "then two short launches, no measured run");
+            var warm = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6086) { WarmupReadFrames = true };
+            Run(Opts(TuneMode.Full, GraphicsApi.Vulkan) with { ShaderCacheWarm = false }, NewState(), warm);
+            T.True(warm.Launched.First(l => l.Config.Api == GraphicsApi.Vulkan).Purpose == RunPurpose.Measure, "frames read: the warm-up was Vulkan's first launch");
+
+            var none = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 6090) { OutcomeOnLaunch = (_, _, _) => NoFrames() };
+            string? message = null;
+            try { Run(Opts(TuneMode.Quick, GraphicsApi.Vulkan), NewState(), none); }
+            catch (TuneAbortedException ex) { message = ex.Message; }
+            T.True(message != null && message.StartsWith("no graphics API could be run and measured: Vulkan: no frames", StringComparison.Ordinal), message ?? "it should stop");
+            T.Eq(4, none.Launches, "two launches each");
+        });
 
         T.Run("the API the game uses now crashes every time: the tune goes on with DirectX 11 and says so", () =>
         {
@@ -77,7 +176,7 @@ public static class FailureTests
             string? message = null;
             try { Run(Opts(TuneMode.Full, GraphicsApi.Vulkan), NewState(), none); }
             catch (TuneAbortedException ex) { message = ex.Message; }
-            T.True(message != null && message.StartsWith("the game could not run any graphics API: Vulkan: ", StringComparison.Ordinal) &&
+            T.True(message != null && message.StartsWith("no graphics API could be run and measured: Vulkan: ", StringComparison.Ordinal) &&
                    message.Contains("; DirectX 12: ", StringComparison.Ordinal) && message.Contains("; DirectX 11: ", StringComparison.Ordinal), message ?? "it should stop");
             T.Eq(9, none.Launches, "three tries each, nothing more");
         });

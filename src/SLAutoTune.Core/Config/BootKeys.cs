@@ -40,7 +40,7 @@ public static class BootKeys
         new("gfx-disable-mt-rendering", "bool", "0", "graphics", KeyRole.Blocked, "Disables the render thread (main thread renders). Overrides gfx-threading-mode."),
         new("gfx-enable-gfx-jobs", "bool", "0 (ships 1)", "graphics", KeyRole.Core, "Graphics jobs: job workers write part of the graphics commands. Kept at 1 (0 measured -3%); the full tune turns it off only to test threading mode 2, which needs it off."),
         new("gfx-enable-native-gfx-jobs", "bool", "0", "graphics", KeyRole.NotTested, "Native graphics-job path (D3D12/Vulkan). The threading-mode search covers native jobs as modes 4/5/6 (4 measured -3...-4%, 5 noise)."),
-        new("gfx-jobs-sync", "int64/size", "0 = end-of-frame", "graphics", KeyRole.Core, "Where the render thread waits for graphics jobs: end-of-frame (default), after-script-update, after-script-late-update, wait-for-present. All four measured."),
+        new("gfx-jobs-sync", "int64/size", "0 = end-of-frame", "graphics", KeyRole.Core, "Where the render thread waits for graphics jobs: end-of-frame (default), after-script-update, after-script-late-update, wait-for-present (all four measured in early versions). Left to Unity; --extras all tries after-script-late-update."),
         new("gfx-threading-mode", "int32", "0 (ships 6)", "graphics", KeyRole.Core, "Render threading model 0-6 or legacy/native/split/off. Searched on Vulkan/DX12 (3 vs 6; the full tune also tests 2 with graphics jobs off). With graphics jobs on Unity runs 0/1/2 as 3; D3D11 runs 4/5/6 as 3."),
         new("max-chunks-per-shader", "int32", "0 (unlimited)", "graphics", KeyRole.NotTested, "Decompressed shader-variant chunks kept per shader. Default 0 (unlimited) is already the fastest; a cap only makes evicted chunks decompress again. A 1.1 extra; it did not win."),
         new("strict-shader-variant-matching", "bool", "0", "graphics", KeyRole.NotTested, "Diagnostic: a missing shader variant becomes a visible error instead of a substitute. Nothing to gain."),
@@ -56,10 +56,10 @@ public static class BootKeys
         new("vulkan-vertex-input-dynamic-state", "int32", "1", "vulkan", KeyRole.NotTested, "VK_EXT_vertex_input_dynamic_state, on (1) by default. 0 (layouts baked into the pipelines) was tested by version 1.2: no gain on the reference PC."),
 
         // ---- job system (7) ----
-        new("background-job-worker-count", "int32", "16", "jobs", KeyRole.Core, "Threads for low-priority background jobs (async loading). Tuned: starts at 2 (best on the reference PC, where 1 measured noise); the quick tune tries doubling steps (1, 2, 4, 8), the full tune single steps, both up to half the CPU's threads (at most 8)."),
+        new("background-job-worker-count", "int32", "16", "jobs", KeyRole.Core, "Threads for low-priority background jobs (async loading). Set to 2 (best on the reference PC, where 1 measured noise); no other value was faster on users' PCs, so only --extras all tries 1 and 4."),
         new("enlighten-job-worker-count", "int32", "auto (-1)", "jobs", KeyRole.NotTested, "Workers for Enlighten realtime GI; inert unless the game uses realtime GI (not measured)."),
-        new("job-batching", "bool", "1", "jobs", KeyRole.Core, "Batches small jobs to cut scheduling overhead (default 1). The fine-tuning step checks 0 on every tune."),
-        new("job-system-wait-spin-time-ns", "int64/size", "500000", "jobs", KeyRole.Core, "How long a worker spins before sleeping. Tuned: starts at 500000 (0.5 ms, the default; on the reference PC 0 measured -4%, 250 µs and 2 ms noise); the quick tune tries steps of x4 (none, 125 µs, 0.5 ms, 2 ms), the full tune steps of x2 (none, 62.5 µs ... 4 ms)."),
+        new("job-batching", "bool", "1", "jobs", KeyRole.Core, "Batches small jobs to cut scheduling overhead (default 1). DirectX 11 starts with 0; --extras all checks the other value."),
+        new("job-system-wait-spin-time-ns", "int64/size", "500000", "jobs", KeyRole.Core, "How long a worker spins before sleeping. Set to 500000 (0.5 ms, the default; on the reference PC 0 measured -4%, 250 µs and 2 ms noise); only --extras all tries 125 µs and 2 ms."),
         new("job-worker-count", "int32", "auto (-1)", "jobs", KeyRole.Core, "Job-system worker threads."),
         new("no-main-thread-job-stealing", "bool", "0", "jobs", KeyRole.NotTested, "Measured: -1.1% avg, -2% 1% low, -13% 0.1% low. Don't use."),
         new("preload-manager-thread-stack-size", "int32", "0 (engine)", "jobs", KeyRole.NotTested, "Stack size of the loading thread: no frame-rate effect, a bad value can crash."),
@@ -114,7 +114,7 @@ public static class BootKeys
         new("physics-sdk-visual-debugger-connection-timeout-ms", "int32", "10", "physx", KeyRole.NotTested, "PhysX Visual Debugger connect timeout."),
 
         // ---- inline: D3D11 presentation model (5) ----
-        new("force-d3d11-flip-mode", "bool", "player setting", "d3d11", KeyRole.Extra, "Forces the DXGI flip presentation model (also -force-d3d11-flip-mode). The fine-tuning step checks it when a tune runs on DX11."),
+        new("force-d3d11-flip-mode", "bool", "player setting", "d3d11", KeyRole.Extra, "Forces the DXGI flip presentation model (also -force-d3d11-flip-mode). --extras all checks it when a tune runs on DX11."),
         new("force-d3d11-flip-model", "bool", "player setting", "d3d11", KeyRole.Extra, "Alternate spelling of force-d3d11-flip-mode; the flip check treats both as one setting."),
         new("force-d3d11-bitblt-mode", "bool", "player setting", "d3d11", KeyRole.Extra, "Forces the legacy BitBlt presentation model (an extra copy per frame). Not tested automatically (the bench token 'bitblt' tests it by hand); a winning flip check removes it."),
         new("force-d3d11-bitblt-model", "bool", "player setting", "d3d11", KeyRole.Extra, "Alternate spelling of force-d3d11-bitblt-mode (handled with the flip check)."),

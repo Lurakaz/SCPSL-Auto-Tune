@@ -29,6 +29,12 @@ public static class UiDemo
             return await AffinityDemoAsync(app, delayMs, ct);
         if (what == "priority")
             return PriorityDemo(app);
+        if (what == "menu")
+        {
+            // The main menu as it looks now, without waiting for a choice.
+            Entry.DrawMenu(app, null);
+            return 0;
+        }
         if (what == "hooks")
         {
             // The real check (it may close programs, as it asks): programs that hook into games, and DLLs in a folder.
@@ -192,7 +198,7 @@ public static class UiDemo
                 CheckedUtc = DateTime.UtcNow.AddMinutes(-2),
             },
             BootConfigSetUtc = DateTime.UtcNow.AddHours(-20),
-            BootConfigChanges = new() { "job-worker-count: (absent) -> 3", "gfx-jobs-sync: (absent) -> after-script-late-update" },
+            BootConfigChanges = new() { "job-worker-count: (absent) -> 3", "job-batching: (absent) -> 0" },
         };
         var state = new Priority.GamePriorityService.State(true, true, settings, true, status, null);
         var measured = new PriorityMeasurement { MeasuredUtc = DateTime.UtcNow.AddDays(-1), Source = "quick tune", Outcome = AffinityOutcome.NoGain, AvgPct = 0.4, Low1Pct = 1.2, Rounds = 2 };

@@ -12,7 +12,7 @@ public static class DetectCommand
     public static int Run(App app)
     {
         var ui = app.Ui;
-        var game = GameInstall.Locate(app.Args.Get("game-dir"));
+        var game = app.LocateGame();
         var p = Detector.Detect(game, app.Tool);
         Print(ui, p, game);
         // The API: the fastest one measured on this PC (graphics API test or full tune), else the one the game uses.
@@ -51,7 +51,7 @@ public static class DetectCommand
         ui.KeyValue("cores / threads", $"{c.PhysicalCores} / {c.Threads}" + (c.IsHybrid ? $"  hybrid: {c.PerformanceCores} P-cores ({c.HybridSource})" : ""));
         if (c.L3Domains.Count > 0)
             ui.KeyValue("L3 domains", string.Join(", ", c.L3Domains.Select(d => $"#{d.Index} {d.SizeBytes / (1024 * 1024)} MB / {d.Cores}C{(d.IsX3D ? " X3D" : "")}")));
-        ui.KeyValue("worker sizing", $"{c.SizingCores} cores" + (c.IsMultiCcd ? " (one CCD)" : c.IsHybrid ? " (P-cores)" : ""));
+        ui.KeyValue("worker sizing", $"{c.SizingCores} cores" + (c.IsMultiCcd ? $" (one {c.CcdWord})" : c.IsHybrid ? " (P-cores)" : ""));
         // What a tune ends with, and what the CPU affinity test would measure.
         var plan = CpuAffinity.Plan(c, closer: false, out string skip);
         int sets = CpuAffinity.TestOptions(c, out _).Count;
@@ -115,7 +115,7 @@ public static class DetectCommand
         }
         else
         {
-            ui.KeyValue("game", game == null ? "not found (use --game-dir)" : game.Dir, ConsoleColor.Yellow);
+            ui.KeyValue("game", game == null ? "not found (menu G sets its folder)" : game.Dir, ConsoleColor.Yellow);
         }
         foreach (var w2 in p.Warnings) ui.Warn(w2);
     }

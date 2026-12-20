@@ -89,8 +89,9 @@ public sealed class Tuner
 
         // ---- job-worker-count -----------------------------------------------------------------
         int radius = _o.Mode == TuneMode.Full ? 2 : 1;
-        _ui.Phase("Job workers", $"job-worker-count: {best.Workers} (current) vs {Words(WorkerCandidates(best.Workers, radius))}. " +
-                                 "If one is faster, the search keeps stepping in that direction.");
+        var far = WorkerCandidates(best.Workers, radius).Except(WorkerCandidates(best.Workers, 1)).ToList();
+        _ui.Phase("Job workers", $"job-worker-count: {best.Workers} (start) vs {Words(WorkerCandidates(best.Workers, 1))}; one that wins is followed " +
+                                 "further." + (far.Count > 0 ? $" If neither wins, {Words(far)}: a quick round each, a full comparison only for one that looks faster." : ""));
         _futureRunsEstimate = EstimateAfter("workers", best);
         best = await TuneWorkersAsync(best, radius, "workers", ct);
         Checkpoint(best, "workers");
@@ -100,16 +101,25 @@ public sealed class Tuner
         {
             var cands = new[] { 3, 6 }.Where(m => m != best.ThreadingMode).Select(m => best with { ThreadingMode = m }).ToList();
             // Mode 2 (render thread) only exists without graphics jobs: with gfx-enable-gfx-jobs=1 Unity runs it as mode 3
-            // (seen in a 1.2 full tune), so the full tune tests it the way the engine can run it.
-            if (_o.Mode == TuneMode.Full && best.GfxJobs == 1)
-                cands.Add(best with { ThreadingMode = 2, GfxJobs = 0 });
-            _ui.Phase("Threading mode", $"gfx-threading-mode: {ModeWords(best)} (current) vs {Words(cands.Select(ModeWords))}. " +
-                                        "Clearly better 1% lows count as a win too.");
+            // (seen in a 1.2 full tune), so the full tune tests it the way the engine can run it: one quick round, as it was
+            // slower in all 4 tunes that measured it (by 1.8-6.4%).
+            var renderThread = _o.Mode == TuneMode.Full && best.GfxJobs == 1 ? best with { ThreadingMode = 2, GfxJobs = 0 } : null;
+            _ui.Phase("Threading mode", $"gfx-threading-mode: {ModeWords(best)} (start) vs {Words(cands.Select(ModeWords))}" +
+                                        (renderThread != null ? $", then {ModeWords(renderThread)} in a quick round" : "") +
+                                        ". Clearly better 1% lows count as a win too.");
             _futureRunsEstimate = EstimateAfter("mode", best);
             var rec = await CompareAsync("mode", "gfx-threading-mode", best, cands, ct, tolerateCandidateFailures: true);
-            if (rec.Winner != null)
+            var modeWinner = rec.Winner;
+            if (renderThread != null)
             {
-                best = rec.Winner;
+                var start = modeWinner ?? best;
+                _futureRunsEstimate = EstimateAfter("mode", start) - 2 * _o.Rounds;
+                modeWinner = await QuickThenFullAsync("mode", "gfx-threading-mode 2 (render thread)", start,
+                    new[] { start with { ThreadingMode = 2, GfxJobs = 0 } }, ct) ?? modeWinner;
+            }
+            if (modeWinner != null)
+            {
+                best = modeWinner;
                 if (_o.Mode == TuneMode.Full)
                 {
                     _ui.Section("Job workers re-check", $"the threading mode changed to {best.ThreadingMode}, so {best.Workers} job workers are checked against " +
@@ -121,16 +131,21 @@ public sealed class Tuner
         Checkpoint(best, "mode");
 
         // gfx-jobs-sync, background-job-worker-count and job-system-wait-spin-time-ns used to get comparisons of their own
-        // here. In the 13 tunes users sent in that measured them (8 PCs) no other value of background workers or the spin
-        // wait was faster in any of 78 comparisons, and gfx-jobs-sync made a clear difference once in 14, which did not
-        // repeat on the same PC. So sync is a fine-tuning check now (one quick round, a full comparison only when it looks
-        // faster), and the other two run only with --extras all: about 20 runs less in a full tune, 4 in a quick one.
+        // here (until 1.4). No other value of background workers or the spin wait was ever faster (82 checks on 9 PCs), and
+        // late-update sync never in 26 checks on 15 PCs: all three are fine-tuning checks that only --extras all runs.
 
-        // ---- fine-tuning: job batching, DX11 flip model, graphics-jobs sync ------------------------
-        if (!_o.Extras.IsNone)
+        // ---- fine-tuning (--extras all): job batching, graphics-jobs sync, DX11 flip model... ------------
+        // 1.7: job batching and graphics-jobs sync joined the checks only --extras all runs. In the 23 tunes users sent in
+        // (15 PCs) neither ever won (34 and 26 checks), and they took about 15 of a full tune's 90 minutes.
+        if (!_o.Extras.IsNone && ExtraParameters.All.Any(_o.Extras.Includes))
         {
             best = await ExtrasPhaseAsync(best, ct);
             Checkpoint(best, "extras");
+        }
+        else if (!_o.Extras.IsNone)
+        {
+            NoteLeftOutExtras(_o.Extras);
+            Save();
         }
 
         // ---- final check vs stock and vs the rule-based config ---------------------------------
@@ -185,8 +200,8 @@ public sealed class Tuner
             var running = configs.Where(c => !unusable.ContainsKey(c.Api)).ToList();
             if (running.Count == 0) throw new TuneAbortedException(NoApiRan(configs, unusable));
             var next = running.FirstOrDefault(c => c.Api == GraphicsApi.DX11) ?? running[0];
-            string note = $"the game could not run {baseline.Api.DisplayName()} on this PC ({baseWhy}), so the graphics API comparison started " +
-                          $"from {next.Api.DisplayName()} instead";
+            string note = $"the tool {CouldNot(baseline.Api)} {baseline.Api.DisplayName()} on this PC ({baseWhy}), so the graphics API comparison " +
+                          $"started from {next.Api.DisplayName()} instead";
             _ui.Warn(Cap(note) + ".");
             if (!_s.Notes.Contains(note)) _s.Notes.Add(note);
             Save();
@@ -204,7 +219,7 @@ public sealed class Tuner
 
     /// <summary>The reason a tune stops when the game could run none of the graphics APIs it tried, each with its own.</summary>
     private static string NoApiRan(IReadOnlyList<TuneConfig> configs, IReadOnlyDictionary<GraphicsApi, string> unusable)
-        => "the game could not run any graphics API: " +
+        => "no graphics API could be run and measured: " +
            string.Join("; ", configs.Where(c => unusable.ContainsKey(c.Api)).Select(c => $"{c.Api.DisplayName()}: {unusable[c.Api]}"));
 
     /// <summary>Worker counts within <paramref name="radius"/> of <paramref name="start"/> that this CPU allows.</summary>
@@ -226,23 +241,44 @@ public sealed class Tuner
         };
     }
 
+    /// <summary>
+    /// job-worker-count: one more and one fewer get a full comparison, and one that wins is followed further in its
+    /// direction. In a full tune (<paramref name="radius"/> 2), when neither wins, two more and two fewer get a quick
+    /// round each and a full comparison only when one looks faster: in the 73 worker comparisons of the tunes users sent
+    /// in, one PC's start was beaten (by one and by two more; its rule has changed since), so the outer steps rarely pay.
+    /// </summary>
     private async Task<TuneConfig> TuneWorkersAsync(TuneConfig best, int radius, string phase, CancellationToken ct)
     {
         int min = PriorRules.MinWorkers;
         int max = PriorRules.MaxWorkers(P);
         int start = best.Workers;
-        var cands = WorkerCandidates(start, radius).Select(w => best with { Workers = w }).ToList();
-        if (cands.Count == 0)
+        var near = WorkerCandidates(start, 1).Select(w => best with { Workers = w }).ToList();
+        var far = radius >= 2
+            ? WorkerCandidates(start, radius).Except(WorkerCandidates(start, 1)).Select(w => best with { Workers = w }).ToList()
+            : new List<TuneConfig>();
+        if (near.Count == 0 && far.Count == 0)
         {
             _ui.Note($"nothing to test: the worker count can only be {min}...{max} on this CPU");
             return best;
         }
-        var rec = await CompareAsync(phase, $"job-worker-count around {start}", best, cands, ct, tolerateCandidateFailures: true);
-        var notWinning = rec.Candidates.Where(c => c.Decision.Verdict != Verdict.Win).Select(c => c.Config.Workers).ToHashSet();
-        if (rec.Winner == null) return best;
+        var notWinning = new HashSet<int>();
+        TuneConfig? winner = null;
+        if (near.Count > 0)
+        {
+            var rec = await CompareAsync(phase, $"job-worker-count around {start}", best, near, ct, tolerateCandidateFailures: true);
+            notWinning.UnionWith(rec.Candidates.Where(c => c.Decision.Verdict != Verdict.Win).Select(c => c.Config.Workers));
+            winner = rec.Winner;
+        }
+        if (winner == null && far.Count > 0)
+        {
+            _futureRunsEstimate = EstimateAfter(phase, best) - 2 * _o.Rounds * 2;
+            winner = await QuickThenFullAsync(phase, $"job-worker-count {Words(far.Select(c => c.Workers))}", best, far, ct);
+            notWinning.UnionWith(far.Where(c => c.Hash != winner?.Hash).Select(c => c.Workers));
+        }
+        if (winner == null) return best;
 
-        int dir = Math.Sign(rec.Winner.Workers - start);
-        best = rec.Winner;
+        int dir = Math.Sign(winner.Workers - start);
+        best = winner;
         while (true)
         {
             int next = best.Workers + dir;
@@ -254,6 +290,23 @@ public sealed class Tuner
             best = step.Winner;
         }
         return best;
+    }
+
+    /// <summary>
+    /// One quick round for each of <paramref name="cands"/> against <paramref name="best"/> (phase "<paramref name="phase"/>-screen"),
+    /// then a full comparison (<paramref name="phase"/>) of the ones that look faster or smoother. Returns its winner, or null.
+    /// </summary>
+    private async Task<TuneConfig?> QuickThenFullAsync(string phase, string title, TuneConfig best, IReadOnlyList<TuneConfig> cands, CancellationToken ct)
+    {
+        _ui.Section("Quick round: " + title, (cands.Count == 1 ? "one round" : "one round each") +
+                                             "; a full comparison only if it looks faster or smoother");
+        var screen = await CompareAsync(phase + "-screen", title, best, cands, ct, decideWinner: false, rounds: 1, tolerateCandidateFailures: true);
+        var promising = screen.Candidates
+            .Where(c => c.FailReason == null && c.Rounds.FirstOrDefault() is { } r1 && IsPromising(r1))
+            .Select(c => c.Config).ToList();
+        if (promising.Count == 0) return null;
+        var conf = await CompareAsync(phase, title, best, promising, ct, tolerateCandidateFailures: true);
+        return conf.Winner;
     }
 
     private async Task<TuneResult> ConfirmAsync(TuneConfig best, CancellationToken ct)
@@ -543,10 +596,9 @@ public sealed class Tuner
         };
         _s.Affinity = res;
         Save();
-        _ui.Phase("CPU affinity", $"The result on every CPU, as Windows schedules it, vs the game kept on {plan.Title} " +
-                                  $"({CpuAffinity.Words(plan.Mask)}): {plan.Why}. One quick round first; if it looks faster or smoother, a full " +
-                                  $"{_o.Rounds}-round comparison. boot.config cannot set this, so it changes nothing by itself: if it is faster, " +
-                                  "the result shows how to keep the game on these CPUs when you play.");
+        _ui.Phase("CPU affinity", $"The result on every CPU vs the game kept on {plan.Title} ({CpuAffinity.Words(plan.Mask)}): {plan.Why}. " +
+                                  "One quick round; a full comparison only if it looks faster or smoother. It changes nothing by itself: if it is " +
+                                  "faster, the result says how to keep the game on these CPUs when you play.");
         var ids = new List<string>();
         string title = $"the result on every CPU vs on {plan.Title} ({CpuAffinity.Words(plan.Mask)})";
         try
@@ -613,9 +665,8 @@ public sealed class Tuner
             return;
         }
         Save();
-        _ui.Phase("High priority", $"The result at Windows' default priorities vs at high priority ({GamePriority.Words}): {GamePriority.Why}. " +
-                                   $"One quick round first; if it looks faster or smoother, a full {_o.Rounds}-round comparison. It changes nothing by " +
-                                   "itself: Game priority (menu 7) sets it when you play.");
+        _ui.Phase("High priority", $"The result at normal vs at high priority ({GamePriority.Words}). One quick round; a full comparison " +
+                                   "only if it looks faster or smoother. It changes nothing by itself: Game priority (menu 7) sets it when you play.");
         var ids = new List<string>();
         string title = "the result at normal vs at high priority";
         try
@@ -1132,6 +1183,20 @@ public sealed class Tuner
 
     private bool Supports(string key) => Keys == null || Keys.Contains(key);
 
+    /// <summary>The fine-tuning checks this tune leaves out, each with why, so the report says what was not measured.</summary>
+    private void NoteLeftOutExtras(ExtrasSelection sel)
+    {
+        // Results of parameters that are no longer in the catalog (a session resumed across versions) would be stale.
+        _s.ExtraResults.RemoveAll(r => !ExtraParameters.ById.ContainsKey(r.Id));
+        foreach (var p in ExtraParameters.All.Where(x => !sel.Includes(x) && x.Tier == ExtraTier.All))
+        {
+            var res = ResultFor(p);
+            res.Outcome = ExtraOutcome.Skipped;
+            res.Note = p.LeftOut ?? p.Why;
+            res.LeftOut = true;
+        }
+    }
+
     /// <summary>
     /// Runs the fine-tuning checks one at a time on top of <paramref name="best"/> (coordinate descent): a one-round
     /// quick check each, a full comparison for the candidates that look promising, and at the end one combined check
@@ -1146,15 +1211,7 @@ public sealed class Tuner
         _ui.Phase("Fine-tuning", $"{Cap(Words(plan.Select(p => p.Title)))}, each checked on top of the settings so far ({best.ShortName}): one quick " +
                                 $"round first; anything promising gets a full {_o.Rounds}-round comparison.");
 
-        // Results of parameters that are no longer in the catalog (a session resumed across versions) would be stale.
-        _s.ExtraResults.RemoveAll(r => !ExtraParameters.ById.ContainsKey(r.Id));
-        // The checks this tune leaves out are listed too, with why, so the report says what was not measured.
-        foreach (var p in ExtraParameters.All.Where(x => !sel.Includes(x) && x.Tier == ExtraTier.All))
-        {
-            var res = ResultFor(p);
-            res.Outcome = ExtraOutcome.Skipped;
-            res.Note = p.LeftOut ?? p.Why;
-        }
+        NoteLeftOutExtras(sel);
 
         for (int i = 0; i < plan.Count; i++)
         {
@@ -1342,6 +1399,7 @@ public sealed class Tuner
         res.Outcome = ExtraOutcome.Pending;
         res.Note = "";
         res.Evidence = null;
+        res.LeftOut = false;
         res.AdoptedToken = null;
         res.Candidates.Clear();
         return res;
@@ -1422,14 +1480,14 @@ public sealed class Tuner
         var notMeasured = new HashSet<string>();   // dropped only because the game kept failing to start on this PC
         var unusable = await EnsureReadyAsync(baseline, cands, ct);
         if (unusable.TryGetValue(baseline.Api, out var baseWhy))
-            throw new TuneAbortedException($"the game could not run {baseline.ShortName} on {baseline.Api.DisplayName()}: {baseWhy}");
+            throw new TuneAbortedException($"the tool {CouldNot(baseline.Api)} {baseline.ShortName} on {baseline.Api.DisplayName()}: {baseWhy}");
         foreach (var c in cands.Where(c => unusable.ContainsKey(c.Api)))
         {
             if (!Tolerate(c))
-                throw new TuneAbortedException($"the game could not run {c.Api.DisplayName()}: {unusable[c.Api]}");
+                throw new TuneAbortedException($"the tool {CouldNot(c.Api)} {c.Api.DisplayName()}: {unusable[c.Api]}");
             failed[c.Hash] = unusable[c.Api];
             _blockTotal -= 2 * nRounds;
-            _ui.Warn($"{ConfigText.Change(baseline, c, brief: true)}: dropped, the game could not run {c.Api.DisplayName()} ({unusable[c.Api]}). The tune continues without it.");
+            _ui.Warn($"{ConfigText.Change(baseline, c, brief: true)}: dropped, the tool {CouldNot(c.Api)} {c.Api.DisplayName()} ({unusable[c.Api]}). The tune continues without it.");
         }
 
         if (cands.Any(c => !failed.ContainsKey(c.Hash)))
@@ -1790,7 +1848,10 @@ public sealed class Tuner
             if (ok)
             {
                 _s.ShaderWarmupDone = true;
-                _launched.Add(GraphicsApi.Vulkan);
+                // The warm-up counts as Vulkan's first launch, unless none of its frames could be read: then the usual
+                // unmeasured launch checks that before any measured run does (see the NoFrames case below).
+                if (_exec.WarmupReadFrames != false) _launched.Add(GraphicsApi.Vulkan);
+                else _ui.Note("none of the game's frames could be read during the shader warm-up: one short launch checks that again");
                 Save();
             }
             else
@@ -1809,7 +1870,7 @@ public sealed class Tuner
                 continue;
             }
             string? why = null;
-            int startupRetries = 0;
+            int startupRetries = 0, crashes = 0;
             bool hooksRetried = false;
             for (int attempt = 1; attempt <= MaxAttempts; attempt++)
             {
@@ -1830,6 +1891,17 @@ public sealed class Tuner
                 why = o.FailReason ?? "warm-up launch failed";
                 if (o.Fatal) throw new TuneAbortedException(why);
                 if (o.Rejected) break;   // another API or mode ran: launching again will not change that
+                // No frames read twice: the capture can't read this API's frames on this PC (1.6 on an Intel Arc B580 with
+                // Vulkan: three 2-minute runs, then the tune stopped). The API is set aside instead, like one that can't run.
+                if (o.NoFrames)
+                {
+                    if (attempt >= 2) { _noFrames.Add(cfg.Api); break; }
+                    _ui.Warn($"Warm-up launch: {why} Trying once more.");
+                    await CooldownAsync(ct);
+                    continue;
+                }
+                // Another API than the baseline's crashing as the game starts, twice: its driver can't run it here.
+                if (cfg.Api != baseline.Api && IsDriverCrash(o) && !OtherApisFailedToStart(cfg.Api) && ++crashes >= 2) break;
                 if (o.HooksClosed && !hooksRetried)
                 {
                     // The programs whose hooks were in the game are closed now: one more try that does not count.
@@ -1864,6 +1936,27 @@ public sealed class Tuner
 
     /// <summary>APIs whose warm-up launches all failed in this session, with the reason (see <see cref="EnsureReadyAsync"/>).</summary>
     private readonly Dictionary<GraphicsApi, string> _unusable = new();
+
+    /// <summary>Of <see cref="_unusable"/>: the APIs the game ran with, but whose frames could not be read.</summary>
+    private readonly HashSet<GraphicsApi> _noFrames = new();
+
+    /// <summary>"could not run" or, for an API whose frames could not be read, "could not measure".</summary>
+    private string CouldNot(GraphicsApi api) => _noFrames.Contains(api) ? "could not measure" : "could not run";
+
+    /// <summary>
+    /// The game crashed (or a fatal error check stopped it) before it began to connect to the benchmark server: where a
+    /// graphics API the GPU driver can't run fails (Vulkan in amdvlk64.dll on two AMD Radeon PCs, in nvoglv64.dll on an
+    /// NVIDIA one).
+    /// </summary>
+    private static bool IsDriverCrash(RunOutcome o)
+        => o.StartupFailure && o.BeforeConnect && o.CrashHooks is not { Count: > 0 } &&
+           (o.CrashModule != null || o.CrashCode != null || o.ExitCode is int ec && (uint)ec >= 0xC0000000u);
+
+    /// <summary>
+    /// A launch with another graphics API than <paramref name="api"/> failed to start in this session: then a crash as the
+    /// game starts can be the PC's (an overlay, a spell of failed launches), not the driver's, and gets the usual retries.
+    /// </summary>
+    private bool OtherApisFailedToStart(GraphicsApi api) => _s.Runs.Any(r => r.StartupFailure && r.Config.Api != api);
 
     /// <summary>Attempts for a run the comparison cannot do without (baselines, warm-up launches, final check).</summary>
     private const int MaxAttempts = 3;
@@ -1908,8 +2001,12 @@ public sealed class Tuner
     private async Task StartupRetryAsync(int retry, string what, string? reason, CancellationToken ct)
     {
         var pause = StartupPause(retry);
-        _ui.Warn($"{what} failed before the benchmark started ({reason}). The game does that on this PC with settings that run fine " +
-                 "too, so this doesn't count against the setting; trying again" + (pause > TimeSpan.Zero ? $" in {pause.TotalSeconds:0} s." : "."));
+        // A run the tune can't do without (a baseline, the final check) is retried before such a spell has been seen too.
+        string why = StartupFailuresAreTheEnvironment()
+            ? "The game does that on this PC with settings that run fine too, so this doesn't count against the setting"
+            : "The tune needs this run, so it doesn't count against the setting";
+        _ui.Warn($"{what} failed before the benchmark started ({reason}). {why}; trying again" +
+                 (pause > TimeSpan.Zero ? $" in {pause.TotalSeconds:0} s." : "."));
         if (pause > TimeSpan.Zero) await Task.Delay(pause, ct);
     }
 
@@ -1972,7 +2069,7 @@ public sealed class Tuner
         string? lastReason = null;
         bool droppable = tolerateFailure && role == "candidate";
         int maxAttempts = droppable ? 2 : MaxAttempts;
-        int repeats = 0, startupRetries = 0, focusLosses = 0;
+        int repeats = 0, startupRetries = 0, focusLosses = 0, driverCrashes = 0;
         bool lastStartup = false, controlled = false, hooksRetried = false;
         DisturbanceFinding? lastDip = null;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -2069,9 +2166,31 @@ public sealed class Tuner
                 throw new TuneAbortedException(lastReason ?? "the game did not run the config as requested");
             }
             lastStartup = outcome.StartupFailure;
+            // A graphics API the game crashes with as it starts, twice in a row, while the baseline's API started fine: the
+            // GPU driver can't run it here (1.6: Vulkan on an AMD Radeon RX 6600 failed 7 times in a row this way, retried
+            // with growing pauses for 5 minutes, because one warm-up launch had got through).
+            if (droppable && config.Api != rec.Baseline.Api && IsDriverCrash(outcome) && !OtherApisFailedToStart(config.Api))
+            {
+                if (++driverCrashes >= 2)
+                {
+                    _lastFailReason = lastReason;
+                    _lastDropWhy = $"the game failed twice in a row as it started with {config.Api.DisplayName()} ({lastReason}), " +
+                                   $"while {rec.Baseline.Api.DisplayName()} started fine";
+                    _lastDropEnvironment = false;
+                    return null;
+                }
+                _ui.Warn($"Run failed ({lastReason}); not counted, trying once more.");
+                await CooldownAsync(ct);
+                attempt--;
+                continue;
+            }
             if (outcome.StartupFailure && outcome.CrashHooks is not { Count: > 0 } && startupRetries < MaxStartupRetries)
             {
-                bool environment = StartupFailuresAreTheEnvironment();
+                // A run the comparison can't do without (a baseline, Northwood's stock config in the final check) is never
+                // dropped, so a launch of it that failed before the benchmark started is the environment's as well: it is
+                // tried again with growing pauses instead of stopping the tune after three (1.7: with the fine-tuning checks
+                // gone, the final check can be the first time a launch fails).
+                bool environment = StartupFailuresAreTheEnvironment() || !droppable;
                 if (!environment && droppable && attempt == maxAttempts && !controlled)
                 {
                     controlled = true;
@@ -2284,8 +2403,9 @@ public sealed class Tuner
     {
         int r = _o.Rounds;
         bool full = _o.Mode == TuneMode.Full;
-        int workers = 2 * r * (full ? 4 : 2);
-        int modes = best.Api.IsModern() ? 2 * r * (full ? 2 : 1) : 0;
+        // One more and one fewer (a full comparison each), and in a full tune two more and two fewer in a quick round.
+        int workers = 2 * r * 2 + (full ? 5 : 0);
+        int modes = best.Api.IsModern() ? 2 * r + (full ? 3 : 0) : 0;
         int confirm = 2 * r * 2;
         int extras = _o.Extras.IsNone ? 0 : ExtrasRunsEstimate(best, ExtraParameters.All.Where(_o.Extras.Includes).ToList(), 0);
         int affinity = AffinityRunsEstimate();

@@ -288,16 +288,21 @@ public static class Experiments
         foreach (var (name, cpu) in cpus)
         {
             var p = AffinityTests.Prof(cpu);
-            foreach (var (label, mode, api, current, checks) in new (string, TuneMode, ApiChoice, GraphicsApi?, bool)[]
+            foreach (var (label, mode, api, current, checks, extras) in new (string, TuneMode, ApiChoice, GraphicsApi?, bool, bool)[]
                      {
-                         ("quick DX11", TuneMode.Quick, ApiChoice.DX11, null, true),
-                         ("quick VK v DX11", TuneMode.Quick, ApiChoice.Auto, GraphicsApi.Vulkan, true),
-                         ("quick Vulkan", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, true),
-                         ("full", TuneMode.Full, ApiChoice.Auto, GraphicsApi.Vulkan, true),
-                         ("quick DX11 -", TuneMode.Quick, ApiChoice.DX11, null, false),
-                         ("quick VKvDX11 -", TuneMode.Quick, ApiChoice.Auto, GraphicsApi.Vulkan, false),
-                         ("quick Vulkan -", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, false),
-                         ("full -", TuneMode.Full, ApiChoice.Auto, GraphicsApi.Vulkan, false),
+                         ("quick DX11", TuneMode.Quick, ApiChoice.DX11, null, true, false),
+                         ("quick VK v DX11", TuneMode.Quick, ApiChoice.Auto, GraphicsApi.Vulkan, true, false),
+                         ("quick Vulkan", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, true, false),
+                         ("full", TuneMode.Full, ApiChoice.Auto, GraphicsApi.Vulkan, true, false),
+                         ("full on DX11", TuneMode.Full, ApiChoice.Auto, null, true, false),
+                         ("quick DX11 -", TuneMode.Quick, ApiChoice.DX11, null, false, false),
+                         ("quick VKvDX11 -", TuneMode.Quick, ApiChoice.Auto, GraphicsApi.Vulkan, false, false),
+                         ("quick Vulkan -", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, false, false),
+                         ("full -", TuneMode.Full, ApiChoice.Auto, GraphicsApi.Vulkan, false, false),
+                         // --extras all: what the fine-tuning checks add.
+                         ("quick DX11 -x", TuneMode.Quick, ApiChoice.DX11, null, false, true),
+                         ("quick Vulkan -x", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, false, true),
+                         ("full -x", TuneMode.Full, ApiChoice.Auto, GraphicsApi.Vulkan, false, true),
                      })
             {
                 var mins = new List<double>();
@@ -311,6 +316,7 @@ public static class Experiments
                                 RetryCooldownSeconds = 0, ShaderCacheWarm = true, Api = api, Mode = mode, CurrentApi = current, AssumeYes = true,
                                 // The defaults: the high priority check in the full tune only (--priority-check adds it to a quick tune).
                                 AffinityCheck = checks ? AffinityCheck.Auto : AffinityCheck.Off, PriorityCheck = checks,
+                                Extras = extras ? ExtrasSelection.AllParams : ExtrasSelection.Default,
                             },
                             state, exec, new SilentUi(), new NullStore())
                         .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
@@ -338,7 +344,8 @@ public static class Experiments
     /// The text report of a simulated quick tune on Vulkan that measures it against DirectX 11, with a run that lost focus
     /// and a program that keeps setting the game's priority ('--experiment report'): to read what 1.5's reports say.
     /// </summary>
-    public static void Report()
+    /// <summary>A simulated quick tune's text report; with <paramref name="htmlPath"/> also its HTML report there.</summary>
+    public static void Report(string? htmlPath = null)
     {
         int lost = 0;
         var exec = new SimExecutor(SimulationTests.ReferenceTruth, Gauss(1.0), 4242)
@@ -355,13 +362,14 @@ public static class Experiments
                 state, exec, new SilentUi(), new NullStore())
             .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
         Console.WriteLine(ReportBuilder.Text(state));
+        if (htmlPath != null) File.WriteAllText(htmlPath, ReportBuilder.Html(state));
     }
 
     public static void Run(string[] args)
     {
         if (args.Length > 1 && args[1] == "report")
         {
-            Report();
+            Report(args.Length > 2 ? args[2] : null);
             return;
         }
         if (args.Length > 1 && args[1] == "durations")

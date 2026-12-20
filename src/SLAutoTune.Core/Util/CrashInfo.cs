@@ -150,8 +150,8 @@ public static partial class CrashParsing
             "unityplayer" => "the Unity engine",
             "gameassembly" => "the game's own code",
             "steam_api64" or "steamclient64" or "gameoverlayrenderer64" => "Steam",
-            "ntdll" or "kernelbase" or "kernel32" => "Windows, which raised the error for the game or a driver",
-            "ucrtbase" or "vcruntime140" or "msvcp140" => "the C runtime, where the game or a driver stops itself after an error",
+            "ntdll" or "kernelbase" or "kernel32" => "Windows itself",
+            "ucrtbase" or "vcruntime140" or "msvcp140" => "the C runtime",
             "d3d11" or "d3d12" or "d3d12core" or "dxgi" => "Windows' DirectX",
             "vulkan-1" => "the Vulkan loader",
             _ => null,
@@ -163,7 +163,7 @@ public static partial class CrashParsing
     {
         var parts = new List<string>();
         if (c.Module != null)
-            parts.Add($"in {c.Module}" + (ModuleKind(c.Module) is string kind ? $", {kind}" : ""));
+            parts.Add($"in {c.Module}" + (ModuleKind(c.Module) is string kind ? $" ({kind})" : ""));
         if (c.Code is int code) parts.Add(PlayerLogParser.ExitCodeText(code).Replace("exit code ", "exception ", StringComparison.Ordinal));
         return string.Join(", ", parts);
     }
@@ -179,7 +179,7 @@ public static partial class CrashParsing
         if (crash != null)
         {
             string what = Text(crash.Code == exitCode ? crash with { Code = null } : crash);
-            if (what.Length > 0) details.Add((crash.Source == "Windows" ? "Windows logged the crash " : "Unity's crash report: ") + what);
+            if (what.Length > 0) details.Add((crash.Source == "Windows" ? "Windows recorded it " : "Unity's crash report: ") + what);
         }
         return string.Join("; ", details);
     }

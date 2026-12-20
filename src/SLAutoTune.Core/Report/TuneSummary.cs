@@ -106,7 +106,7 @@ public static class TuneSummary
                   "frame rate followed it: the CPU boosts less when it is hot or at its power limit, which is much of this PC's run-to-run " +
                   "noise; better cooling (or a fixed clock) makes runs steadier", Tone.Neutral, spread, corr);
         if (spread < 0.5)
-            return new ClockInfo($"the CPU clock stayed steady ({range}), so the run-to-run noise does not come from it", Tone.Info, spread, corr);
+            return new ClockInfo($"steady ({range}): the run-to-run noise does not come from it", Tone.Info, spread, corr);
         return new ClockInfo(string.Create(Ci, $"the CPU ran at {range}, about {spread:0.0}% apart between runs of the same settings"), Tone.Info, spread, corr);
     }
 
@@ -176,7 +176,7 @@ public static class TuneSummary
         if (gpu >= 92)
             return ($"the GPU ({nums}): graphics settings and resolution matter more than these CPU-side settings", Tone.Info);
         if (main >= 90)
-            return ($"the game's main CPU thread ({nums}): the CPU sets the frame rate, which is what these settings tune", Tone.Info);
+            return ($"the CPU ({nums}): what these settings tune", Tone.Info);
         return ($"neither clearly ({nums})", Tone.Info);
     }
 
@@ -226,12 +226,11 @@ public static class TuneSummary
         // These are averages over the measurement: with less than a core idle the server competed with the game; with more
         // (but less than twice the server's share) it may have at busy moments, which an average cannot tell (an i7-8086K
         // with 2.1 of 6 cores idle was told "took CPU time from the game" in 1.4).
-        string effect = !competes ? ", so it did not take CPU time from the game"
-            : idle < 1.0 ? ", so the server took CPU time from the game"
-            : ", so at busy moments the server may have taken CPU time from the game";
-        string text = string.Create(Ci, $"the local benchmark server used about {server:0.0} CPU cores per run; with the game's {game:0.0} " +
-                                        $"and other programs' {other:0.0}, about {Math.Max(0, idle):0.0} of the {cores} cores stayed idle") + effect +
-                      (competes ? ". In real matches the server is elsewhere, so settings with more worker threads may do slightly better there than measured" : "");
+        string effect = !competes ? ": the server did not slow the game down"
+            : idle < 1.0 ? ": the server slowed the game down (in real matches it runs elsewhere)"
+            : ": at busy moments the server may have slowed the game down (in real matches it runs elsewhere)";
+        string text = string.Create(Ci, $"the benchmark's local server used {server:0.0} CPU cores, the game {game:0.0}, other programs {other:0.0}; " +
+                                        $"{Math.Max(0, idle):0.0} of the {cores} cores stayed idle") + effect;
         return (text, server, competes);
     }
 
@@ -366,14 +365,23 @@ public static class TuneSummary
         var confirm = s.Comparisons.LastOrDefault(c => c.Phase == "confirm");
         var keptInstead = confirm?.Winner is { } w && w.Hash != confirm.Baseline.Hash ? w : null;
 
-        AddSearchRow(rows, s, keptInstead, "Job workers", new[] { "workers", "workers-recheck" }, c => c.Workers.ToString(Ci), c => $"{c.Workers}");
-        AddSearchRow(rows, s, keptInstead, "Threading mode", new[] { "mode" }, ModeValue, c => $"mode {ModeValue(c)}", lows: true);
+        AddSearchRow(rows, s, keptInstead, "Job workers", new[] { "workers", "workers-screen", "workers-recheck" }, c => c.Workers.ToString(Ci), c => $"{c.Workers}");
+        AddSearchRow(rows, s, keptInstead, "Threading mode", new[] { "mode", "mode-screen" }, ModeValue, c => $"mode {ModeValue(c)}", lows: true);
         AddSearchRow(rows, s, keptInstead, "Graphics-jobs sync", new[] { "sync" }, SyncValue, SyncValue);
         AddSearchRow(rows, s, keptInstead, "Background workers", new[] { "bg-screen", "bg" }, c => c.BackgroundWorkers.ToString(Ci), c => $"{c.BackgroundWorkers}");
         AddSearchRow(rows, s, keptInstead, "Worker spin wait", new[] { "spin-screen", "spin" }, c => ConfigText.SpinWords(c.SpinTimeNs), c => ConfigText.SpinWords(c.SpinTimeNs));
 
-        foreach (var r in s.ExtraResults)
+        // The checks a tune leaves out (only --extras all runs them, 1.7): one row for all of them.
+        var leftOut = s.ExtraResults.Where(r => r.LeftOut && r.Outcome == ExtraOutcome.Skipped).ToList();
+        foreach (var r in s.ExtraResults.Where(r => leftOut.Count < 2 || !leftOut.Contains(r)))
             rows.Add(ExtraRow(r, keptInstead));
+        if (leftOut.Count >= 2)
+        {
+            var titles = leftOut.Select(r => r.Title).ToList();
+            string list = string.Join(", ", titles.Take(titles.Count - 1)) + " and " + titles[^1];
+            rows.Add(new StepRow("Fine-tuning", "-", "not tested", Tone.Info,
+                char.ToUpperInvariant(list[0]) + list[1..] + ": none was ever faster in the tunes users sent in. --extras all measures them."));
+        }
         var check = s.Comparisons.LastOrDefault(c => c.Phase == "extras-check");
         if (check != null && check.Candidates.Count > 0)
         {
@@ -601,7 +609,7 @@ public static class TuneSummary
     {
         GamePriority.KindPriority => "high priority",
         CpuAffinity.KindCcd => a.Title.Contains("V-Cache", StringComparison.Ordinal) ? "V-Cache CCD"
-            : a.Title.Contains("larger L3", StringComparison.Ordinal) ? "larger-L3 cores" : "first CCD",
+            : a.Title.Contains("larger L3", StringComparison.Ordinal) ? "larger-L3 cores" : a.Title.Replace("the ", ""),
         CpuAffinity.KindPCores => a.Title.Contains("full-size", StringComparison.Ordinal) ? "full-size cores" : "P-cores",
         CpuAffinity.KindReserve => "all but 1st core",
         CpuAffinity.KindReserveTwo => "all but 2 cores",
@@ -703,10 +711,13 @@ public static class TuneSummary
         string end = value(final);
         var tried = recs.SelectMany(r => r.Candidates.Select(c => value(c.Config))).Distinct().ToList();
         var details = new List<string>();
+        // A quick round that a full comparison of the same settings followed: the full comparison says it.
+        var compared = recs.Where(r => !ConfigText.IsScreen(r.Phase)).SelectMany(r => r.Candidates.Select(c => c.Config.Hash)).ToHashSet();
         foreach (var r in recs)
         {
             foreach (var c in r.Candidates)
             {
+                if (ConfigText.IsScreen(r.Phase) && c.FailReason == null && compared.Contains(c.Config.Hash)) continue;
                 string d = c.FailReason != null
                     ? c.EnvironmentFailure ? "not measured (the game kept failing to start, also with other settings)" : "dropped (the game could not run it)"
                     : lows ? $"{Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows"

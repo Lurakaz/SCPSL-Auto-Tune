@@ -33,6 +33,13 @@ public sealed class CpuInfo
     public string HybridSource { get; set; } = "";
     public List<L3Domain> L3Domains { get; set; } = new();
     public bool IsMultiCcd => Vendor == CpuVendor.Amd && L3Domains.Count > 1;
+
+    /// <summary>
+    /// What an AMD CPU's L3 domains are called: "CCX" (core complex) on Zen, Zen+ and Zen 2, whose CCXs have at most 4
+    /// cores (a Ryzen 5 3600 has two of 3 cores in one CCD), else "CCD" (Zen 3 and later: one L3 per CCD of 6 or 8 cores).
+    /// </summary>
+    [JsonIgnore]
+    public string CcdWord => L3Domains.Count > 1 && L3Domains.Max(d => d.Cores) <= 4 ? "CCX" : "CCD";
     public bool IsX3D { get; set; }
     /// <summary>
     /// Processor groups with logical processors: Windows puts at most 64 in one, and an affinity mask covers one group
@@ -193,7 +200,7 @@ public sealed class SystemProfile
     {
         string cpu = $"{Cpu.Name} ({Cpu.PhysicalCores}C/{Cpu.Threads}T" +
                      (Cpu.IsHybrid ? $", {Cpu.PerformanceCores}P" : "") +
-                     (Cpu.L3Domains.Count > 1 ? $", {Cpu.L3Domains.Count} CCDs" : Cpu.Vendor == CpuVendor.Amd ? ", 1 CCD" : "") + ")";
+                     (Cpu.L3Domains.Count > 1 ? $", {Cpu.L3Domains.Count} {Cpu.CcdWord}s" : Cpu.Vendor == CpuVendor.Amd ? ", 1 CCD" : "") + ")";
         string ram = Ram.Modules.Count > 0 ? $"{Ram.TotalMB / 1024} GB {Ram.Type}-{Ram.ConfiguredSpeed}" : "RAM unknown";
         string gpu = Gpu.Name + (Gpu.DriverDisplay.Length > 0 ? $" (driver {Gpu.DriverDisplay})" : "");
         string os = Os.Name.Length > 0 ? $"{Os.Name} {Os.Build}" : "";

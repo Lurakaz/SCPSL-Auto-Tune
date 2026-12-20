@@ -42,12 +42,12 @@ public static class ResumeRules
     }
 
     /// <summary>
-    /// The version whose search a tune from an earlier version cannot continue: 1.6 starts DirectX 11 without late-update
-    /// sync, checks the DX11 flip model only with --extras all, and its final check measures against your settings before
-    /// the tune, so the steps a 1.5 tune recorded no longer line up with the ones 1.6 runs. (1.5 had changed the starting
-    /// values and dropped the background-worker and spin-wait steps.)
+    /// The version whose search a tune from an earlier version cannot continue: 1.7 checks job batching and graphics-jobs
+    /// sync only with --extras all, gives the outer worker counts and mode 2 a quick round before a full comparison, and
+    /// re-checks the workers after a mode change, so the steps a 1.6 tune recorded no longer line up with the ones 1.7
+    /// runs. (1.6 had changed the DirectX 11 start and the final check; 1.5 the starting values.)
     /// </summary>
-    public static readonly System.Version SearchChanged = new(1, 6, 0);
+    public static readonly System.Version SearchChanged = new(1, 7, 0);
 
     private static string Major(string version) => version.Split('.')[0];
 

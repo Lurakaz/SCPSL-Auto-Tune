@@ -1,6 +1,7 @@
 using System.Globalization;
 using SLAutoTune.Core.Config;
 using SLAutoTune.Core.Metrics;
+using SLAutoTune.Core.Model;
 using SLAutoTune.Core.Util;
 
 namespace SLAutoTune.Tests;
@@ -559,10 +560,41 @@ public static class MiscTests
             Add(GraphicsApi.DX11, 37, 5);
             state.Final = new TuneConfig { Api = GraphicsApi.DX11, Workers = 4 };
             var b = SLAutoTune.Core.Report.TuneSummary.Bottleneck(state)!.Value.Text;
-            T.True(b.StartsWith("the game's main CPU thread (DirectX 11: main thread 99% busy, GPU 37%)", StringComparison.Ordinal), b);
+            T.True(b.StartsWith("the CPU (DirectX 11: main thread 99% busy, GPU 37%)", StringComparison.Ordinal), b);
             state.Final = null;
             b = SLAutoTune.Core.Report.TuneSummary.Bottleneck(state)!.Value.Text;
             T.True(b.StartsWith("the GPU (Vulkan: main thread 99% busy, GPU 95%)", StringComparison.Ordinal), "no result yet: the API with the most runs (" + b + ")");
         });
-    }
+
+        T.Section("the game folder");
+
+        T.Run("a typed or dragged-in path means the game folder, quotes and the file names in it taken off", () =>
+        {
+            const string game = @"D:\SteamLibrary\steamapps\common\SCP Secret Laboratory";
+            T.Eq(game, SLAutoTune.Core.Util.GamePaths.Clean(game), "as it is");
+            T.Eq(game, SLAutoTune.Core.Util.GamePaths.Clean($"  \"{game}\"  "), "quotes (a folder dragged into the console)");
+            T.Eq(game, SLAutoTune.Core.Util.GamePaths.Clean($"& '{game}\\SCPSL.exe'"), "PowerShell's & and a dragged-in SCPSL.exe");
+            T.Eq(game, SLAutoTune.Core.Util.GamePaths.Clean(game + @"\SCPSL_Data\boot.config"), "boot.config");
+            T.Eq(game, SLAutoTune.Core.Util.GamePaths.Clean(game + @"\SCPSL_Data\"), "the data folder, a trailing separator");
+            T.Eq(@"E:\", SLAutoTune.Core.Util.GamePaths.Clean(@"E:\SCPSL.exe"), "a drive's root stays a root");
+            T.Eq(@"E:\", SLAutoTune.Core.Util.GamePaths.Clean(@"E:\"), "E:\\");
+            T.Eq(null, SLAutoTune.Core.Util.GamePaths.Clean("  \"\" "), "nothing");
+            T.Eq(null, SLAutoTune.Core.Util.GamePaths.Clean(null), "null");
+            foreach (var w in new[] { "auto", "A", " Steam ", "default", "reset" })
+                T.True(SLAutoTune.Core.Util.GamePaths.MeansAuto(w), w);
+            T.True(!SLAutoTune.Core.Util.GamePaths.MeansAuto(game) && !SLAutoTune.Core.Util.GamePaths.MeansAuto(""), "a folder is a folder");
+        });
+
+        T.Run("CCD or CCX: a Ryzen 5 3600 has two CCXs (4 cores at most each), a 7950X two CCDs", () =>
+        {
+            var r3600 = ProfileTests.Ryzen7600X();
+            r3600.Cpu = ProfileTests.Cpu("AMD Ryzen 5 3600 6-Core Processor", CpuVendor.Amd, Enumerable.Repeat((2, (byte)0), 6).ToArray(), new[] { (0, 3, 16), (3, 3, 16) });
+            T.Eq("CCX", r3600.Cpu.CcdWord, "3600");
+            T.True(r3600.OneLine().Contains("2 CCXs", StringComparison.Ordinal), r3600.OneLine());
+            var r7950 = ProfileTests.Ryzen7600X();
+            r7950.Cpu = ProfileTests.Cpu("AMD Ryzen 9 7950X 16-Core Processor", CpuVendor.Amd, Enumerable.Repeat((2, (byte)0), 16).ToArray(), new[] { (0, 8, 32), (8, 8, 32) });
+            T.Eq("CCD", r7950.Cpu.CcdWord, "7950X");
+            T.True(r7950.OneLine().Contains("2 CCDs", StringComparison.Ordinal), r7950.OneLine());
+        });
+}
 }

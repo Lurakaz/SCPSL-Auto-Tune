@@ -111,12 +111,12 @@ public static class CrashTests
         T.Run("the failure reason in words: exit code first, then where it crashed (the code once when they agree)", () =>
         {
             var fastfail = unchecked((int)0xC0000409);
-            T.Eq("exit code 0xC0000409, a fail-fast: a fatal error check in the game or a driver stopped it; Windows logged the crash in ucrtbase.dll, " +
-                 "the C runtime, where the game or a driver stops itself after an error",
+            T.Eq("exit code 0xC0000409, a fail-fast (the game or a driver stopped itself after an error); Windows recorded it in ucrtbase.dll " +
+                 "(the C runtime)",
                 CrashParsing.Details(fastfail, new CrashInfo("Windows", "ucrtbase.dll", fastfail)), "fail-fast");
-            T.Eq("exit code 0xC0000005, an access violation; Unity's crash report: in nvwgf2umx.dll, NVIDIA's DirectX 11 driver",
+            T.Eq("exit code 0xC0000005, an access violation; Unity's crash report: in nvwgf2umx.dll (NVIDIA's DirectX 11 driver)",
                 CrashParsing.Details(unchecked((int)0xC0000005), new CrashInfo("Unity", "nvwgf2umx.dll", unchecked((int)0xC0000005))), "driver crash");
-            T.Eq("Windows logged the crash in SomeMod.dll, exception 0xC0000005, an access violation",
+            T.Eq("Windows recorded it in SomeMod.dll, exception 0xC0000005, an access violation",
                 CrashParsing.Details(null, new CrashInfo("Windows", "SomeMod.dll", unchecked((int)0xC0000005))), "no exit code");
             T.Eq("", CrashParsing.Details(null, null), "nothing known");
         });

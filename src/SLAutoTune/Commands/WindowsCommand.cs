@@ -48,7 +48,7 @@ public static class WindowsCommand
     {
         string sub = app.Args.Positionals.FirstOrDefault()?.ToLowerInvariant() ?? "scan";
         var ids = app.Args.Positionals.Skip(1).Select(s => s.ToLowerInvariant()).ToList();
-        var game = GameInstall.Locate(app.Args.Get("game-dir"));
+        var game = app.LocateGame();
         var profile = Detector.Detect(game, app.Tool, includeGame: false);
         string pipelineKey = "";
         try

@@ -441,15 +441,16 @@ public static class PriorityTests
         T.Run("the clock follows the frame rate: the noise is the CPU's boost", () =>
         {
             var state = NewState(ProfileTests.Ryzen7600X());
-            var e = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 5700) { ClockOnLaunch = (_, fps) => 5000 * fps / 200 };
-            Run(Opts(priority: false), state, e);
+            // The frame rate follows the clock less than one to one: a 2% lower clock costs about 1% (fps ~ sqrt(clock)).
+            var e = new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 5700) { ClockOnLaunch = (_, fps) => 5000 * Math.Pow(fps / 200, 2) };
+            Run(Opts(priority: false) with { Rounds = 3 }, state, e);
             var c = TuneSummary.Clock(state)!;
             T.True(c.Tone == Tone.Neutral && c.Correlation > 0.95 && c.Text.Contains("boosts less", StringComparison.Ordinal), $"{c.Text} (r {c.Correlation:0.00})");
             T.True(ReportBuilder.Text(state).Contains("GHz", StringComparison.Ordinal), "the runs table shows the clock");
 
             var steady = NewState(ProfileTests.Ryzen7600X());
-            Run(Opts(priority: false), steady, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 5701) { ClockOnLaunch = (_, _) => 5050 });
-            T.True(TuneSummary.Clock(steady) is { Tone: Tone.Info } s && s.Text.Contains("stayed steady (5.05-5.05 GHz)", StringComparison.Ordinal), "a steady clock");
+            Run(Opts(priority: false) with { Rounds = 3 }, steady, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 5701) { ClockOnLaunch = (_, _) => 5050 });
+            T.True(TuneSummary.Clock(steady) is { Tone: Tone.Info } s && s.Text.Contains("steady (5.05-5.05 GHz)", StringComparison.Ordinal), "a steady clock");
 
             T.True(TuneSummary.Clock(NewState(ProfileTests.Ryzen7600X())) == null, "no readings: nothing");
             T.Near(1.0, TuneSummary.Correlation(new[] { 1.0, 2, 3 }, new[] { 2.0, 4, 6 }), 1e-9, "correlation");

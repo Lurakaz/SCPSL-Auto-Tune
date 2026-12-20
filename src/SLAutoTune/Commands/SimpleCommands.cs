@@ -289,7 +289,7 @@ public static class SettingsCommand
     {
         var ui = app.Ui;
         ui.Title("game settings with measured gains", "SCPSL Auto-Tune " + App.Version);
-        var game = GameInstall.Locate(app.Args.Get("game-dir"));
+        var game = app.LocateGame();
         var gs = game == null ? null : ApplyService.ReadGameSettings(game);
         bool known = gs is { RegistryFound: true };
         bool aqDone = known && gs!.AnimationQualityZero;
@@ -312,7 +312,7 @@ public static class SettingsCommand
         if (!known)
         {
             ui.Line();
-            ui.Info(game == null ? "  SCP:SL was not found (--game-dir <folder>)." : "  registry.txt was not found: start the game once first.");
+            ui.Info(game == null ? "  SCP:SL was not found (menu G sets its folder)." : "  registry.txt was not found: start the game once first.");
             return game == null ? 1 : 0;
         }
         var pending = new List<string>();

@@ -70,7 +70,7 @@ public static partial class PlayerLogParser
             0 => "the game ended itself",
             1 => "the game ended itself or another program ended it",
             0xC0000005 => "an access violation",
-            0xC0000409 => "a fail-fast: a fatal error check in the game or a driver stopped it",
+            0xC0000409 => "a fail-fast (the game or a driver stopped itself after an error)",
             0xC0000374 => "heap corruption",
             0xC00000FD => "a stack overflow",
             0xC000001D => "an illegal instruction",

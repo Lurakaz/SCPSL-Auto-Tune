@@ -199,7 +199,9 @@ public static class ConfigText
         "api" => "Graphics API",
         "workers" => "Job workers",
         "workers-recheck" => "Job workers (re-check)",
+        "workers-screen" => "Job workers (quick check)",
         "mode" => "Threading mode",
+        "mode-screen" => "Threading mode (quick check)",
         "sync" => "Graphics-jobs sync",
         "bg" => "Background workers",
         "bg-screen" => "Background workers (quick check)",
@@ -228,7 +230,7 @@ public static class ConfigText
     /// a full comparison.
     /// </summary>
     public static bool IsScreen(string phase) => phase is "extras-screen" or "affinity-screen" or "priority-screen" or "bg-screen" or "spin-screen"
-        or "affinity-test-screen";
+        or "affinity-test-screen" or "workers-screen" or "mode-screen";
 
     /// <summary>
     /// A comparison that changes nothing by itself (A/B and API tests, the CPU affinity and priority checks and tests):

@@ -6,8 +6,8 @@ using SLAutoTune.Core.Search;
 namespace SLAutoTune.Tests;
 
 /// <summary>
-/// The settings that rarely matter (1.5): graphics-jobs sync as a quick fine-tuning round, background workers and the
-/// spin wait only with --extras all, and job batching off as the DirectX 11 start.
+/// The settings that rarely matter: graphics-jobs sync, job batching, background workers and the spin wait only with
+/// --extras all (1.7), and job batching off as the DirectX 11 start.
 /// </summary>
 public static class LadderTests
 {
@@ -45,15 +45,13 @@ public static class LadderTests
     {
         T.Section("settings that rarely matter: sync, background workers, spin wait, job batching");
 
-        T.Run("a default tune has no sync, background-worker or spin-wait comparison of its own; sync is a quick fine-tuning round", () =>
+        T.Run("a default tune measures no sync, background-worker or spin-wait value; the report says how to (--extras all)", () =>
         {
             foreach (var (mode, api) in new[] { (TuneMode.Quick, ApiChoice.DX11), (TuneMode.Full, ApiChoice.Auto), (TuneMode.Quick, ApiChoice.Vulkan) })
             {
                 var (_, s) = Run(Opts(mode, api), new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 2100 + (int)mode));
                 T.True(s.Comparisons.All(c => c.Phase is not ("sync" or "bg" or "spin" or "bg-screen" or "spin-screen")), $"{mode} {api}: no phase of their own");
-                var sync = s.ExtraResults.SingleOrDefault(r => r.Id == "sync");
-                T.True(sync != null && sync.Outcome != ExtraOutcome.Pending, $"{mode} {api}: the sync check ran or was skipped with a reason");
-                foreach (var id in new[] { "bg", "spin" })
+                foreach (var id in new[] { "sync", "bg", "spin" })
                 {
                     var r = s.ExtraResults.Single(x => x.Id == id);
                     T.Eq(ExtraOutcome.Skipped, r.Outcome, $"{id} not measured by default");
@@ -63,14 +61,14 @@ public static class LadderTests
             }
         });
 
-        T.Run("the sync check finds a planted gain of Unity's default sync on DirectX 11 (quick round, then a full comparison)", () =>
+        T.Run("the sync check (--extras) keeps Unity's default sync on DirectX 11 where it is faster", () =>
         {
             // The reference truth has late-update sync +1.9% on DX11; here Unity's default is +5% instead.
             var truth = Planted(c => c.Api == GraphicsApi.DX11 && c.JobsSync == null ? 1.019 * 1.05 : 1.0);
             int n = 60, found = 0;
             for (int i = 0; i < n; i++)
             {
-                var (r, _) = Run(Opts(TuneMode.Quick, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2200 + i));
+                var (r, _) = Run(Opts(TuneMode.Quick, ApiChoice.DX11, ExtrasSelection.Parse("sync")), new SimExecutor(truth, SimulationTests.Gauss1, 2200 + i));
                 if (!r.Final.IsStock && r.Final.JobsSync == null) found++;
             }
             Console.WriteLine($"        Unity's default sync (+5%) adopted in {found}/{n} quick tunes");
@@ -106,7 +104,7 @@ public static class LadderTests
             T.True(changed <= n * 0.08, "rarely adopted");
         });
 
-        T.Run("job batching: off is the DirectX 11 start and the check tries on; elsewhere on is the start and it tries off", () =>
+        T.Run("job batching: off is the DirectX 11 start and the check (--extras) tries on; elsewhere on is the start and it tries off", () =>
         {
             var p = ProfileTests.Ryzen7600X();
             T.Eq(0, PriorRules.For(GraphicsApi.DX11, p).Config.JobBatching, "DX11 starts with job batching off");
@@ -125,9 +123,37 @@ public static class LadderTests
             var truth = Planted(c => c.Api == GraphicsApi.DX11 && c.JobBatching == 1 ? 1.05 : 1.0);
             int n = 40, on = 0;
             for (int i = 0; i < n; i++)
-                if (Run(Opts(TuneMode.Quick, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2500 + i)).Result.Final.JobBatching == 1) on++;
+                if (Run(Opts(TuneMode.Quick, ApiChoice.DX11, ExtrasSelection.Parse("batching")), new SimExecutor(truth, SimulationTests.Gauss1, 2500 + i)).Result.Final.JobBatching == 1) on++;
             Console.WriteLine($"        job batching on (+5% on DX11) adopted in {on}/{n}");
             T.True(on >= n * 0.85, "found in >= 85%");
+        });
+
+        T.Run("job workers: a full tune follows a win, and checks two more and two fewer in a quick round when neither neighbour wins", () =>
+        {
+            // The DX11 start on this CPU is 2 workers. Here 3 is no faster, 4 and more are +4% (the reference PC's own worker
+            // curve flattened out).
+            Func<TuneConfig, (double, double, double)> truth = c =>
+            {
+                if (c.IsStock) return SimulationTests.ReferenceTruth(c);
+                var (a, l, l01) = SimulationTests.ReferenceTruth(c with { Workers = 2 });
+                double m = c.Workers >= 4 ? 1.04 : c.Workers == 3 ? 1.005 : 1.0;
+                return (a * m, l * m, l01 * m);
+            };
+            int n = 60, four = 0, screened = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var (r, s) = Run(Opts(TuneMode.Full, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2600 + i));
+                if (r.Final.Workers == 4) four++;
+                if (s.Comparisons.Any(c => c.Phase == "workers-screen" && c.Candidates.Any(k => k.Config.Workers == 4))) screened++;
+                T.True(s.Comparisons.Where(c => c.Phase == "workers-screen").All(c => c.Candidates.All(k => k.Config.Workers == 4)), "only 4 in the quick round (1 is below the minimum)");
+            }
+            Console.WriteLine($"        4 workers (+4%, 3 no faster) found in {four}/{n} full tunes; quick round in {screened}/{n}");
+            T.True(four >= n * 0.8, "found in >= 80%");
+            T.True(screened >= n * 0.8, "via the quick round");
+            // A quick tune only compares the neighbours.
+            var (_, q) = Run(Opts(TuneMode.Quick, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2700));
+            T.True(!q.Comparisons.Any(c => c.Phase == "workers-screen"), "no quick round in a quick tune");
+            T.True(q.Comparisons.Where(c => c.Phase == "workers").SelectMany(c => c.Candidates).All(k => k.Config.Workers is 3 or 4), "3, and 4 only after 3 won");
         });
 
         T.Run("the sync check: the other value only, skipped without graphics jobs or without the key", () =>

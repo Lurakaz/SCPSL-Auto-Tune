@@ -207,8 +207,8 @@ public static class CpuAffinity
             return new AffinityOption(KindCcd, "the cores with the larger L3 cache", m,
                 "the core complex with the larger L3 cache: on Ryzen AI chips these are the full-size Zen 5 cores, which clock higher than " +
                 "the compact Zen 5c cores (AMD's closest thing to Intel's E-cores)");
-        return new AffinityOption(KindCcd, "the first CCD", m,
-            "one CCD, so the game's threads share data within it instead of over the slower link between the two");
+        return new AffinityOption(KindCcd, $"the first {cpu.CcdWord}", m,
+            $"one {cpu.CcdWord}, so the game's threads share data within it instead of over the slower link between them");
     }
 
     /// <summary>
@@ -250,10 +250,11 @@ public static class CpuAffinity
         {
             var parts = cpu.L3Domains.Where(d => d.Group == 0).OrderBy(d => d.Index)
                            .Select(d => $"{d.Cores} cores with {d.SizeBytes / (1024 * 1024)} MB L3{(d.IsX3D ? " (3D V-Cache)" : "")} ({Words(d.Mask & cpu.AllMask)})");
+            string count = cpu.L3Domains.Count == 2 ? "two" : cpu.L3Domains.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return (cpu.L3Domains.Select(d => d.SizeBytes).Distinct().Count() > 1 && !cpu.L3Domains.Any(d => d.IsX3D)
-                ? "two core complexes: " : "two CCDs: ") + string.Join(" and ", parts);
+                ? $"{count} core complexes: " : $"{count} {cpu.CcdWord}s: ") + string.Join(" and ", parts);
         }
-        return $"{cpu.CoreMasks.Count} cores of one kind: no E-cores or second CCD for the game to avoid";
+        return $"{cpu.CoreMasks.Count} cores of one kind: no E-cores or second {cpu.CcdWord} for the game to avoid";
     }
 
     /// <summary>Every core but the first, or null when fewer than <paramref name="minCores"/> would be left.</summary>

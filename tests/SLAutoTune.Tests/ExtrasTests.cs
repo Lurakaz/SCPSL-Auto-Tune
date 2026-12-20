@@ -306,7 +306,7 @@ public static class ExtrasTests
             T.True(BootKeys.All.Where(k => k.Role == KeyRole.Extra).Select(k => k.Key).OrderBy(k => k).SequenceEqual(ExtraParameters.OwnedKeys.OrderBy(k => k)),
                 "the keys marked 'fine-tune' are exactly the catalog's own keys");
             T.True(ExtraParameters.All.Select(p => p.Id).SequenceEqual(new[] { "batching", "flip", "sync", "bg", "spin" }),
-                "the checks: job batching and graphics-jobs sync; the DX11 flip model, background workers and the spin wait with --extras all");
+                "the checks: job batching, the DX11 flip model, graphics-jobs sync, background workers and the spin wait, all with --extras all");
             foreach (var p in ExtraParameters.All)
             {
                 foreach (var k in p.Keys)
@@ -325,7 +325,8 @@ public static class ExtrasTests
                     var direct = (PriorRules.For(GraphicsApi.DX11, ProfileTests.Ryzen7600X()).Config with { JobBatching = 1 }).WithSettings(o.Settings);
                     T.Eq(direct.Hash, back.Hash, $"token {o.Token} means its settings");
                 }
-                T.Eq(p.Id is "bg" or "spin" or "flip" ? ExtraTier.All : ExtraTier.Default, p.Tier, $"{p.Id}: when it runs");
+                T.Eq(ExtraTier.All, p.Tier, $"{p.Id}: only with --extras all (1.7: none of them was ever faster in the tunes users sent in)");
+                T.True(p.LeftOut is { Length: > 0 }, $"{p.Id}: says why a tune leaves it out");
             }
             T.True(ExtraParameters.ById["flip"].AppliesTo(GraphicsApi.DX11) && !ExtraParameters.ById["flip"].AppliesTo(GraphicsApi.Vulkan), "flip is DX11 only");
             T.True(ManagedKeys.IsHarmful("force-vulkan-onscreen-swapchain", out var why) && why.Contains("mode 6"), "onscreen swapchain stays on the do-not-add list");
@@ -393,27 +394,28 @@ public static class ExtrasTests
             T.Eq(1, state.Runs.Count(x => x.Role == "control" && x.FailReason == null), "the check launch started fine");
         });
 
-        T.Run("the flip check only runs on DX11; job batching runs on every API", () =>
+        T.Run("the flip check only runs on DX11; job batching runs on every API (with --extras all); by default none runs", () =>
         {
             var state = NewState();
-            Run(Opts(TuneMode.Quick, ExtrasSelection.Default) with { Api = ApiChoice.Vulkan }, state, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 31));
+            Run(Opts(TuneMode.Quick, ExtrasSelection.AllParams) with { Api = ApiChoice.Vulkan }, state, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 31));
             T.Eq(ExtraOutcome.Skipped, state.ExtraResults.First(r => r.Id == "flip").Outcome, "flip skipped on Vulkan");
             T.True(state.ExtraResults.First(r => r.Id == "batching").Outcome != ExtraOutcome.Skipped, "batching tested on Vulkan");
             T.True(state.Comparisons.Any(c => c.Phase == "extras-screen" && c.Candidates.Any(k => k.Config.JobBatching == 0)), "quick check of job batching off");
             var dx = NewState();
             Run(Opts(TuneMode.Quick, ExtrasSelection.Default) with { Api = ApiChoice.DX11 }, dx, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 32));
-            T.True(dx.ExtraResults.Where(r => r.Id is "batching" or "sync").All(r => r.Outcome != ExtraOutcome.Skipped), "the default checks run on DX11");
-            T.True(dx.ExtraResults.Single(r => r.Id == "flip").Outcome == ExtraOutcome.Skipped, "the flip check only with --extras all (1.6)");
+            T.True(dx.ExtraResults.Count == ExtraParameters.All.Count && dx.ExtraResults.All(r => r.Outcome == ExtraOutcome.Skipped),
+                "by default every check is left out, each listed as not tested");
+            T.True(!dx.Comparisons.Any(c => c.Phase is "extras-screen" or "extras"), "and nothing is measured for them");
             var all = NewState();
             Run(Opts(TuneMode.Quick, ExtrasSelection.AllParams) with { Api = ApiChoice.DX11 }, all, new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 33));
             T.True(all.ExtraResults.Single(r => r.Id == "flip").Outcome != ExtraOutcome.Skipped, "with --extras all it runs on DX11");
-            T.True(dx.ExtraResults.Where(r => r.Id is "bg" or "spin").All(r => r.Outcome == ExtraOutcome.Skipped), "background workers and the spin wait: not by default");
+            T.True(all.ExtraResults.Where(r => r.Id is "batching" or "sync").All(r => r.Outcome != ExtraOutcome.Skipped), "and so do job batching and sync");
         });
 
         T.Run("resume replays a finished fine-tuning step without new runs", () =>
         {
             var truth = Truth(RealEffects);
-            var opts = Opts(TuneMode.Quick, ExtrasSelection.Default) with { Api = ApiChoice.DX11 };
+            var opts = Opts(TuneMode.Quick, ExtrasSelection.AllParams) with { Api = ApiChoice.DX11 };
             var state = NewState();
             var crashing = new SimExecutor(truth, SimulationTests.Gauss1, 41) { ThrowAfterRuns = 24 };
             T.Throws<OperationCanceledException>(() => Run(opts, state, crashing), "crash");

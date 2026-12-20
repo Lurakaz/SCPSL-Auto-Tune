@@ -8,8 +8,11 @@ namespace SLAutoTune.Platform;
 /// Primary source: Microsoft-Windows-DXGI Present_Start (42) / Present_Stop (43). Present_Stop carries no
 /// swap-chain field, so starts and stops are matched per thread; only the outermost present on a thread counts
 /// (Vulkan on NVIDIA presents through a layered DXGI swap chain inside the game process).
-/// Fallback (enabled when no DXGI present arrives): Microsoft-Windows-DxgKrnl PresentHistoryDetailed_Start (215),
-/// PresentHistory_Start (171) and Present_Info (184) of the game process.
+/// Fallback (enabled when no DXGI present arrives): the Microsoft-Windows-DxgKrnl events a present raises in the
+/// presenting process (event ids as in Intel's PresentMon): PresentHistoryDetailed_Start (215), PresentHistory_Start
+/// (171), Present_Info (184), and the flip, multiplane-overlay flip and blit a present turns into (168, 252, 166). Until
+/// 1.7 only the first three: a Vulkan driver that presents without DXGI and through a multiplane-overlay flip raised
+/// none of them (Intel Arc B580, 1.6: "no frames captured", where 1.4 had measured it through DXGI).
 /// Timestamps are raw QPC ticks (same clock as Stopwatch.GetTimestamp()).
 /// </summary>
 public sealed unsafe class PresentCapture : IDisposable
@@ -22,6 +25,13 @@ public sealed unsafe class PresentCapture : IDisposable
     private const ushort KrnlPresentHistoryStart = 171;
     private const ushort KrnlPresentInfo = 184;
     private const ushort KrnlPresentHistoryDetailedStart = 215;
+    private const ushort KrnlBlitInfo = 166;
+    private const ushort KrnlFlipInfo = 168;
+    private const ushort KrnlFlipMultiPlaneOverlayInfo = 252;
+
+    /// <summary>The DxgKrnl events the fallback records, in the order <see cref="GetPresents"/> prefers them (one per present each).</summary>
+    private static readonly ushort[] KrnlEvents =
+        { KrnlPresentHistoryDetailedStart, KrnlPresentHistoryStart, KrnlPresentInfo, KrnlFlipMultiPlaneOverlayInfo, KrnlFlipInfo, KrnlBlitInfo };
 
     private const uint EVENT_TRACE_REAL_TIME_MODE = 0x00000100;
     private const uint WNODE_FLAG_TRACED_GUID = 0x00020000;
@@ -84,6 +94,8 @@ public sealed unsafe class PresentCapture : IDisposable
     private readonly List<(int Pid, long Qpc, ushort Id)> _krnl = new(65536);
     private long _dxgiTargetCount;
     private long _eventsSeen;
+    /// <summary>Present events of other programs (DXGI or DxgKrnl): proof that Windows delivers events at all.</summary>
+    private long _otherPresents;
 
     public PresentCapture(string sessionName = "SLAutoTune-Present")
     {
@@ -92,7 +104,8 @@ public sealed unsafe class PresentCapture : IDisposable
 
     public long DxgiPresentsForTarget => Interlocked.Read(ref _dxgiTargetCount);
 
-    private long _krnlDetailed, _krnlHistory, _krnlInfo;
+    /// <summary>DxgKrnl events of the target processes so far, per event id (index into <see cref="KrnlEvents"/>).</summary>
+    private readonly long[] _krnlCounts = new long[6];
 
     /// <summary>
     /// Presents of the target processes so far, counted as <see cref="GetPresents"/> would take them (DXGI, else the
@@ -104,11 +117,30 @@ public sealed unsafe class PresentCapture : IDisposable
         {
             long d = Interlocked.Read(ref _dxgiTargetCount);
             if (d > 0) return d;
-            long a = Interlocked.Read(ref _krnlDetailed), b = Interlocked.Read(ref _krnlHistory);
-            return a > 0 ? a : b > 0 ? b : Interlocked.Read(ref _krnlInfo);
+            for (int i = 0; i < _krnlCounts.Length; i++)
+            {
+                long k = Interlocked.Read(ref _krnlCounts[i]);
+                if (k > 0) return k;
+            }
+            return 0;
         }
     }
     public long EventsSeen => Interlocked.Read(ref _eventsSeen);
+    /// <summary>Present events Windows delivered for programs other than the game.</summary>
+    public long OtherPresents => Interlocked.Read(ref _otherPresents);
+
+    /// <summary>
+    /// Why no frames were read, for the failure message: whether Windows delivered present events of other programs (the
+    /// capture works, the game presents some other way) or none at all.
+    /// </summary>
+    public string NoFramesWhy()
+    {
+        if (LastError != null) return $"the frame capture failed: {LastError}";
+        long other = OtherPresents;
+        return other > 0
+            ? $"Windows reported {other} frames of other programs but none of the game"
+            : "Windows reported no frames of any program (its event tracing delivered " + EventsSeen + " events)";
+    }
     public bool FallbackEnabled => _fallbackEnabled;
     public string? LastError { get; private set; }
 
@@ -185,7 +217,7 @@ public sealed unsafe class PresentCapture : IDisposable
     public bool EnableKernelFallback()
     {
         if (_fallbackEnabled || _session == 0) return _fallbackEnabled;
-        int rc = Enable(DxgKrnlProvider, new[] { KrnlPresentHistoryStart, KrnlPresentInfo, KrnlPresentHistoryDetailedStart });
+        int rc = Enable(DxgKrnlProvider, KrnlEvents);
         _fallbackEnabled = rc == 0;
         if (rc != 0) LastError = $"Enabling Microsoft-Windows-DxgKrnl failed ({rc})";
         return _fallbackEnabled;
@@ -259,7 +291,12 @@ public sealed unsafe class PresentCapture : IDisposable
         long ts = *(long*)(rec + 16);
         Guid provider = *(Guid*)(rec + 24);
         ushort id = *(ushort*)(rec + 40);
-        if (!IsTarget(pid)) return;
+        if (!IsTarget(pid))
+        {
+            if ((provider == DxgiProvider && id == DxgiPresentStart) || (provider == DxgKrnlProvider && Array.IndexOf(KrnlEvents, id) >= 0))
+                Interlocked.Increment(ref _otherPresents);
+            return;
+        }
 
         if (provider == DxgiProvider)
         {
@@ -289,12 +326,11 @@ public sealed unsafe class PresentCapture : IDisposable
         }
         else if (provider == DxgKrnlProvider)
         {
-            if (id is KrnlPresentHistoryStart or KrnlPresentInfo or KrnlPresentHistoryDetailedStart)
+            int k = Array.IndexOf(KrnlEvents, id);
+            if (k >= 0)
             {
                 _krnl.Add((pid, ts, id));
-                if (id == KrnlPresentHistoryDetailedStart) Interlocked.Increment(ref _krnlDetailed);
-                else if (id == KrnlPresentHistoryStart) Interlocked.Increment(ref _krnlHistory);
-                else Interlocked.Increment(ref _krnlInfo);
+                Interlocked.Increment(ref _krnlCounts[k]);
             }
         }
     }
@@ -364,7 +400,7 @@ public sealed unsafe class PresentCapture : IDisposable
         var dx = _dxgi.Where(e => pids.Contains(e.Pid)).Select(e => e.Qpc).OrderBy(q => q).ToList();
         if (dx.Count > 0)
             return (dx.Select(q => q / f).ToList(), "DXGI Present_Start/Stop");
-        foreach (var id in new[] { KrnlPresentHistoryDetailedStart, KrnlPresentHistoryStart, KrnlPresentInfo })
+        foreach (var id in KrnlEvents)
         {
             var k = _krnl.Where(e => e.Id == id && pids.Contains(e.Pid)).Select(e => e.Qpc).OrderBy(q => q).ToList();
             if (k.Count > 0)

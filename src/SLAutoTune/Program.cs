@@ -16,7 +16,7 @@ return await Entry.MainAsync(args);
 
 internal static class Entry
 {
-    private static readonly string[] AdminFree = { "help", "version", "report", "reports", "params", "ui-demo", "crashes" };
+    private static readonly string[] AdminFree = { "help", "version", "report", "reports", "params", "ui-demo", "crashes", "gamedir" };
     private static bool _relaunched;
     /// <summary>The user left the menu with Exit: no "Press any key to close" after that.</summary>
     private static bool _menuExited;
@@ -96,7 +96,7 @@ internal static class Entry
         using var mutex = new Mutex(false, AppPaths.InstanceMutex);
         bool owned = false;
         try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
-        if (!owned && cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo" or "crashes"))
+        if (!owned && cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo" or "crashes" or "gamedir"))
         {
             app.Ui.Error("Another SCPSL Auto-Tune instance is running.");
             return 1;
@@ -104,7 +104,7 @@ internal static class Entry
         try
         {
             InstallSignalHandlers(app);
-            if (cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo" or "crashes"))
+            if (cmd is not ("detect" or "report" or "reports" or "params" or "ui-demo" or "crashes" or "gamedir"))
             {
                 RestoreGuard.RecoverIfNeeded(app.Ui);
                 SLAutoTune.Priority.GamePriorityService.UpdateIfOutdated(app.Ui);
@@ -187,6 +187,7 @@ internal static class Entry
             "params" => ParamsCommand.Run(app),
             "buildname" => BuildNameCommand.Run(app),
             "crashes" => CrashesCommand.Run(app),
+            "gamedir" => GameFolderCommand.Run(app),
             "ui-demo" => await SLAutoTune.UI.UiDemo.RunAsync(app, ct),
             _ => Unknown(app, cmd),
         };
@@ -201,22 +202,26 @@ internal static class Entry
     /// <summary>The interactive menu: (key, command, extra args, title, time it takes, note, group).</summary>
     private static readonly (string Key, string Cmd, string[] Extra, string Title, string Time, string Note, string Group)[] MenuItems =
     {
-        ("1", "tune", new[] { "--quick" }, "Quick tune", "~45-105 min", "tunes the graphics API you choose", "TUNE"),
-        ("2", "tune", new[] { "--full" }, "Full tune", "~1.5-2.5 h", "Vulkan vs DX12 vs DX11, finer steps", "TUNE"),
-        ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~15-40 min", "which API is fastest on your PC", "TEST"),
-        ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h", "sets of CPU cores, then high priority", "TEST"),
-        ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min", "after GPU driver or game updates", "TEST"),
-        ("6", "record", Array.Empty<string>(), "Match recording", "", "FPS of a real match on a server you join", "TEST"),
-        ("7", "priority", Array.Empty<string>(), "Game priority", "", "high priority, CPUs, boot.config kept after updates", "PLAY"),
-        ("8", "detect", Array.Empty<string>(), "Detect my PC", "", "hardware, game files and the starting config", "INFO"),
-        ("9", "reports", Array.Empty<string>(), "Reports", "", "every tune, test and match recording so far", "INFO"),
-        ("10", "params", Array.Empty<string>(), "What gets tested", "", "every tuned setting and why", "INFO"),
-        ("11", "restore", Array.Empty<string>(), "Restore original files", "", "undo everything the tool changed", "MORE"),
-        ("12", "buildname", Array.Empty<string>(), "Build name", "", "your name in colour on the game's debug info panel", "MORE"),
-        ("13", "crashes", Array.Empty<string>(), "Game crashes", "", "what Windows recorded each time SCP:SL crashed", "MORE"),
+        ("1", "tune", new[] { "--quick" }, "Quick tune", QuickTime, "start here: tunes the graphics API you choose", "TUNE"),
+        ("2", "tune", new[] { "--full" }, "Full tune", FullTime, "also compares Vulkan, DX12 and DX11", "TUNE"),
+        ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~15-40 min", "which graphics API is fastest on your PC", "TEST"),
+        ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h", "which CPU cores and priority are fastest", "TEST"),
+        ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min", "removes Vulkan stutter after updates", "TEST"),
+        ("6", "record", Array.Empty<string>(), "Match recording", "", "your FPS in a real match on any server", "TEST"),
+        ("7", "priority", Array.Empty<string>(), "Game priority", "", "high priority (and faster cores) when you play", "PLAY"),
+        ("8", "detect", Array.Empty<string>(), "Detect my PC", "", "hardware, game files and the starting settings", "INFO"),
+        ("9", "reports", Array.Empty<string>(), "Reports", "", "every tune, test and recording so far", "INFO"),
+        ("10", "params", Array.Empty<string>(), "What gets tested", "", "the settings a tune changes, and how", "INFO"),
+        ("11", "restore", Array.Empty<string>(), "Restore original files", "", "undoes everything the tool changed", "MORE"),
+        ("12", "buildname", Array.Empty<string>(), "Build name", "", "your name in colour on the game's debug panel", "MORE"),
+        ("13", "crashes", Array.Empty<string>(), "Game crashes", "", "when SCP:SL crashed, and in which file", "MORE"),
+        ("G", "gamedir", Array.Empty<string>(), "Game folder", "", "", "MORE"),
     };
 
-    /// <summary>The width of the menu's time column ("~45-105 min" and a gap).</summary>
+    /// <summary>How long a quick and a full tune take (see TuneCommand.TimeQuick and TimeFull).</summary>
+    private const string QuickTime = "~30-60 min", FullTime = "~1-1.5 h";
+
+    /// <summary>The width of the menu's time column ("~15-40 min" and a gap).</summary>
     private const int MenuTimeWidth = 13;
 
     /// <summary>
@@ -230,7 +235,7 @@ internal static class Entry
             if (!File.Exists(AppPaths.ActiveSessionFile)) return null;
             var dir = File.ReadAllText(AppPaths.ActiveSessionFile).Trim();
             var s = Directory.Exists(dir) ? SessionFiles.Load(dir) : null;
-            var game = GameInstall.Locate(app.Args.Get("game-dir"));
+            var game = app.LocateGame();
             var now = game == null ? null : new SLAutoTune.Core.Model.SystemProfile { Game = new SLAutoTune.Core.Model.GameInfo { BuildId = game.BuildId } };
             return s is { Finished: false } && s.Runs.Any(r => r.Counted) && ResumeRules.Check(s, App.Version, now) == ResumeRules.Block.None ? s : null;
         }
@@ -271,10 +276,10 @@ internal static class Entry
         var ui = app.Ui;
         try
         {
-            var game = GameInstall.Locate(app.Args.Get("game-dir"));
+            var game = app.LocateGame();
             if (game == null)
             {
-                ui.Line(S("   GAME   ", Dim), S("SCP: Secret Laboratory not found; pass --game-dir <folder>", Neutral));
+                ui.Line(S("   GAME   ", Dim), S("SCP: Secret Laboratory not found: press G to choose its folder", Neutral));
             }
             else
             {
@@ -349,6 +354,39 @@ internal static class Entry
         catch (Exception) { }
     }
 
+    /// <summary>The menu's screen: the banner, the status lines and the options (and R when a tune can be resumed).</summary>
+    internal static void DrawMenu(App app, TuneState? unfinished)
+    {
+        var ui = app.Ui;
+        ui.Banner($"finds the fastest settings for SCP: Secret Laboratory on your PC {ui.G.Dot} v{App.Version}", "credits", App.Credits);
+        ui.WindowIdle();
+        ui.Rule();
+        MenuStatus(app);
+        string? group = null;
+        for (int i = 0; i < MenuItems.Length; i++)
+        {
+            var m = MenuItems[i];
+            // Each key a chip, its colour a step along the brand gradient down the menu.
+            var tint = Theme.BrandAt(MenuItems.Length <= 1 ? 0 : (double)i / (MenuItems.Length - 1));
+            if (m.Group != group)
+            {
+                ui.Line();
+                ui.Line(S("   "), C(ui.G.Block, tint, AccentDim), C(" " + m.Group, Theme.Shade(tint, 0.85), AccentDim, bold: true));
+                group = m.Group;
+            }
+            MenuRow(ui, m.Key, m.Title, m.Time, m.Cmd == "gamedir" ? FolderNote(app) : S(m.Note, Dim), tint);
+            if (m.Key == "2" && unfinished != null)
+            {
+                int runs = unfinished.Runs.Count(r => r.Counted);
+                MenuRow(ui, "R", "Resume unfinished tune", "",
+                    S($"{unfinished.Mode.ToString().ToLowerInvariant()} tune from {Day(unfinished.CreatedUtc)}, {runs} runs done", Neutral), Theme.Of(Neutral));
+            }
+        }
+        ui.Line();
+        MenuRow(ui, "0", "Exit", "", S(""), Theme.Shade(Theme.Of(Dim), 0.9));
+        ui.Line();
+    }
+
     private static async Task<int> MenuAsync(App app)
     {
         var original = app.Args;
@@ -360,34 +398,8 @@ internal static class Entry
             Interlocked.Exchange(ref _ctrlC, 0);
             if (!first) ui.ClearScreen();
             first = false;
-            ui.Banner($"finds the fastest settings for SCP: Secret Laboratory on your PC {ui.G.Dot} v{App.Version}", "credits", App.Credits);
-            ui.WindowIdle();
-            ui.Rule();
-            MenuStatus(app);
             var unfinished = UnfinishedTune(app);
-            string? group = null;
-            for (int i = 0; i < MenuItems.Length; i++)
-            {
-                var m = MenuItems[i];
-                // Each key a chip, its colour a step along the brand gradient down the menu.
-                var tint = Theme.BrandAt(MenuItems.Length <= 1 ? 0 : (double)i / (MenuItems.Length - 1));
-                if (m.Group != group)
-                {
-                    ui.Line();
-                    ui.Line(S("   "), C(ui.G.Block, tint, AccentDim), C(" " + m.Group, Theme.Shade(tint, 0.85), AccentDim, bold: true));
-                    group = m.Group;
-                }
-                MenuRow(ui, m.Key, m.Title, m.Time, S(m.Note, Dim), tint);
-                if (m.Key == "2" && unfinished != null)
-                {
-                    int runs = unfinished.Runs.Count(r => r.Counted);
-                    MenuRow(ui, "R", "Resume unfinished tune", "",
-                        S($"{unfinished.Mode.ToString().ToLowerInvariant()} tune from {Day(unfinished.CreatedUtc)}, {runs} runs done", Neutral), Theme.Of(Neutral));
-                }
-            }
-            ui.Line();
-            MenuRow(ui, "0", "Exit", "", S(""), Theme.Shade(Theme.Of(Dim), 0.9));
-            ui.Line();
+            DrawMenu(app, unfinished);
             _atMenuPrompt = true;
             string? choice = ui.AskLine($"   {ui.G.Arrow} Choice: ")?.Trim();
             _atMenuPrompt = false;
@@ -405,7 +417,7 @@ internal static class Entry
             }
             else
             {
-                var item = MenuItems.FirstOrDefault(m => m.Key == choice);
+                var item = MenuItems.FirstOrDefault(m => m.Key.Equals(choice, StringComparison.OrdinalIgnoreCase));
                 if (item.Cmd == null) continue;
                 (cmd, extra) = (item.Cmd, item.Extra);
                 if (cmd == "tune" && unfinished != null)
@@ -455,7 +467,34 @@ internal static class Entry
         }
     }
 
-    /// <summary>One menu line: the key as a coloured chip, the title, the note.</summary>
+    /// <summary>The Game folder row's note: the folder the tool works on, and whether Steam's or chosen.</summary>
+    private static Span FolderNote(App app)
+    {
+        try
+        {
+            var game = app.LocateGame();
+            int room = Math.Max(20, app.Ui.Width - (5 + 4 + 2 + 25 + MenuTimeWidth) - 10);
+            if (game == null)
+                return S(app.GameDirOverride is { } dir ? "not found in " + ShortPath(dir, room - 13) : "not found: choose it here", Neutral);
+            return S(ShortPath(game.Dir, room) + (app.GameDirOverride != null ? "  (chosen)" : "  (Steam)"), Dim);
+        }
+        catch (Exception) { return S("", Dim); }
+    }
+
+    /// <summary>"D:\SteamLibrary\...\SCP Secret Laboratory": a path cut at a folder to fit, keeping its start and its last folder.</summary>
+    internal static string ShortPath(string path, int max)
+    {
+        if (path.Length <= max) return path;
+        int cut = path.LastIndexOfAny(new[] { '\\', '/' });
+        string tail = cut > 0 ? path[cut..] : path;
+        int head = max - tail.Length - 4;
+        char sep = cut > 0 ? path[cut] : '\\';
+        if (head < 2) return "..." + path[^Math.Max(1, max - 3)..];
+        // Cut at a folder boundary ("C:\...", not "C:\Program File...").
+        int at = path.LastIndexOfAny(new[] { '\\', '/' }, Math.Min(head, cut));
+        return (at > 0 ? path[..at] : path[..head]) + sep + "..." + tail;
+    }
+
     /// <summary>A menu row: the key as a chip, the title, how long it takes (a column of its own), and the note.</summary>
     private static void MenuRow(ConsoleUi ui, string key, string title, string time, Span note, Rgb tint)
         => ui.Line(S("     "), Chip($" {key,2} ", tint), S("  " + title.PadRight(25), Strong), S(time.PadRight(MenuTimeWidth), Text),
@@ -505,84 +544,61 @@ internal static class Entry
     public const string Usage = """
 SCPSL Auto-Tune - finds and applies the fastest boot.config for SCP: Secret Laboratory.
 
-Usage: scpsl-auto-tune [command] [options]        (no command: interactive menu)
+Usage: scpsl-auto-tune [command] [options]        (no command: the menu)
 
-Commands
-  detect                       Print the system profile and the rule-based starting config.
-  tune [--quick|--full]        Measure on the in-game benchmark, then apply the winner.
-                               Quick: asks which graphics API to tune (or --api; auto = the fastest in your
-                               last API test, else the API the game uses, measured against DX11 first when it
-                               is DX12 or Vulkan). Full: measures Vulkan, DX12 and DX11 first and steps finer.
-                               Both tune job workers and threading mode (Vulkan, DX12), then check job
-                               batching and graphics-jobs sync, a quick round each (--extras all: also the
-                               DX11 flip model, background workers and the spin wait; --extras none). The
-                               result replaces settings of your own only when it is clearly faster.
-                               Then, for information only, the result on every CPU vs the game kept on all
-                               its best cores (the P-cores, the whole V-Cache CCD, AMD's full-size cores; CPUs
-                               with two kinds of cores, other CPUs with --affinity-check, never with --no-
-                               affinity-check), and at normal vs high priority (not with --no-priority-check).
-                               At the end it offers Game priority and Keep boot.config (--game-priority and
-                               --keep-boot-config answer yes, --no-game-priority skips both).
-                               A stopped tune continues with --resume (menu R); --fresh starts over.
-       [--api auto|vulkan|dx11|dx12] [--extras none|default|all] [--resume|--fresh] [--no-apply]
-       [--game-settings|--no-game-settings] [--strict-spec-rule] [--skip-shader-warmup]
-       [--remove-harmful|--keep-harmful] [--affinity-check|--no-affinity-check]
-       [--no-priority-check] [--game-priority] [--keep-boot-config|--no-keep-boot-config]
-  apitest                      Vulkan shader warm-up (if needed), then Vulkan, DX12 and DX11 compared, each
-       [--rounds N] [--no-apply]  with the settings that suit it; offers to switch to the winner.
-  affinity [cpus ...]          CPU affinity and priority test (menu 4): your settings on every CPU vs the game
-       [--rounds N]            kept on several sets of CPUs (the whole V-Cache CCD or the P-cores or AMD's
-       [--no-priority]         full-size cores, every core but the first, one thread of each core, only 4
-       [--priority-only]       and only 3 cores with job workers sized to them, beside those
-                               workers on every CPU), a quick round first, then 3 rounds; a set that wins is
-                               measured again. Then normal vs high priority (CPU, GPU and I/O priority High,
-                               priority boost on). Or name the sets: "affinity 2-15 4-15" (CPU numbers as Task
-                               Manager shows them; "2-7+10-15" joins ranges). Changes nothing by itself;
-                               offers Game priority.
-  priority [status|on|off]     Game priority (menu 7): a background task (a scheduled task that runs as SYSTEM
-       [--cpus <set>]          from a copy of the tool in Program Files) sets the game's CPU, GPU and I/O
-       [--every-cpu]           priority High and priority boost on (not with --cpus-only), and keeps it on the
-       [--cpus-only]           CPUs a test found faster or --cpus, each time the game starts. It asks before
-       [--insist]              it overrides another program's setting (Process Lasso, a launch option, Image
-       [--keep-boot-config]    File Execution Options); --insist sets them again whenever one changes them
-       [--no-keep-boot-config] back. Keep boot.config sets your tuned boot.config lines again when a game
-       [--keep-boot-config-only]  update (or Steam's file check) puts the game's own file back. 'off' (or
-                               restore) removes it.
-  bench <configA> <configB>    Manual interleaved A/B (A B A B A). Config: "vulkan,w4,m6", "dx11,w2,m3,late",
-        [--rounds N]           "stock,vulkan", "current", "current,nobatch", "dx11 w2 m3 late flip",
-                               any key=value or -key boot.config reads, or a path to a boot.config file;
-                               "cpus=2-11" (or "aff=FFC") keeps the game on those CPUs, "prio=high" runs it
-                               at high priority.
-  apply --from <session|last>  Apply the winner of a finished tune.
-  restore [--exact]            Put back the original boot.config and the tool's registry.txt changes, and
-                               turn Game priority off.
-  warmup [--backup-cache|--restore-cache]   Shader warm-up run (~8 min) / NVIDIA GLCache backup.
-  reports                      Every saved report, grouped and newest first; pick one to see it (menu 9).
-  report [--session <dir>]     Show the last (or given) result again and rewrite report.txt/.html/.json.
-       [--full-text]           Print every comparison and run as well.
-  params [--all]               What the tuner tests and why (--all: every boot.config key the game reads).
-  record                       Measure the FPS of a real match on a server you join (menu 6). Loading screens
-       [--start join|restart]  and menus (from the game's log) and unfocused time are left out. Starts when
-       [--stop round|manual]   you join a server or at the next round restart; stops at the end of the round
-       [--minutes N]           or when you press Enter (or the game closes, or after N minutes).
-  settings [--game-settings]   Show (or apply, with consent) the measured game-settings gains.
-  buildname                    Put your name, in Unity rich-text colours, where the game shows its build GUID
-       [--name <text> [--color <c>] [--color2 <c>] [--style solid|gradient|rainbow|plain] [--bold] [--italic]]
-       [--reset]               (boot.config build-guid; colours: a Unity name like red or #rrggbb). --reset puts
-                               the game's own GUID back (restore does too).
-  windows scan|apply|undo|resume [ids]   Windows optimization module (reversible fixes).
-  crashes [--days N]           The game's crashes Windows recorded (last 14 days): when, the module and the
-                               exception (menu 13). Works without administrator rights.
+Tuning
+  tune [--quick|--full]        Quick: tunes the graphics API you play on (asks, or --api auto|vulkan|dx11|dx12;
+                               on Vulkan or DX12 it can measure it against DX11 first). Full: Vulkan, DX12 and
+                               DX11 compared first, and two more and two fewer job workers in a quick round.
+                               Both: job workers, threading mode (Vulkan, DX12), a final check against stock and
+                               your own settings, then high priority (and CPU cores on CPUs with two kinds).
+       [--extras all]          also job batching, graphics-jobs sync, the DX11 flip model, background workers
+                               and the spin wait (never faster in the tunes users sent in)
+       [--resume|--fresh] [--no-apply] [--no-priority-check] [--affinity-check|--no-affinity-check]
+       [--game-priority|--no-game-priority] [--keep-boot-config] [--skip-shader-warmup] [--rounds N]
+  apitest [--rounds N]         Vulkan, DX12 and DX11 compared, each with the settings that suit it (menu 3).
+  affinity [cpus ...]          Which CPU cores and priority are fastest (menu 4), or the sets you name:
+       [--no-priority]         "affinity 2-15 4-15" (CPU numbers as Task Manager shows them). Changes nothing
+       [--priority-only]       by itself; offers Game priority.
+  bench <configA> <configB>    A/B test (A B A B A). Configs like "vulkan,w4,m6", "dx11,w2,m3", "stock,vulkan",
+                               "current", "current,nobatch", key=value pairs, "cpus=2-11", "prio=high".
+
+Playing
+  priority [status|on|off]     Game priority (menu 7): high CPU, GPU and I/O priority and the faster CPU cores
+       [--cpus <set>]          each time the game starts, from a scheduled task. --keep-boot-config also sets
+       [--keep-boot-config]    your tuned boot.config lines again after a game update.
+  warmup                       Vulkan shader warm-up (~8 min, menu 5).
+  record [--minutes N]         Your FPS in a real match on any server (menu 6).
+  apply --from <session|last>  Apply the result of a finished tune.
+  restore [--exact]            Undo everything the tool changed, Game priority included (menu 11).
+
+Information
+  detect                       Your hardware, game files and the starting settings (menu 8).
+  reports                      Every saved report (menu 9); 'report' shows the last one again.
+  params [--all]               What a tune tests (menu 10); --all: every boot.config key the game reads.
+  crashes [--days N]           When the game crashed, and in which file (menu 13). No admin rights needed.
+  gamedir [<folder>|auto]      The game folder the tool uses (menu G); 'auto' goes back to Steam's.
+  buildname [--name <text>]    Your name in colour on the game's debug panel (menu 12); --reset undoes it.
+  windows scan|apply|undo      Optional Windows fixes (reversible).
 
 Options
-  --yes                Answer yes to consent prompts.     --json       Print the final summary as JSON.
-  --game-dir <dir>     SCP:SL client folder.              --server-dir <dir>   Dedicated server folder.
-  --port <n>           Benchmark server port (7790).      --results <dir>      Results folder.
-  --rounds <n>         Rounds per comparison (2).         --verbose    More detail.
-  --no-color           Plain text (also NO_COLOR=1).      --ascii      ASCII drawing characters only.
-  --basic-color        Only the 16 console colours (no 24-bit colour).
-  --other-account      Go on when the tool runs as another Windows user than the one signed in (it asks).
+  --yes              answer yes to questions        --json            print the result as JSON
+  --game-dir <dir>   the game folder for this run   --results <dir>   where results are saved
+  --no-color, --ascii, --basic-color                plainer console output (also NO_COLOR=1)
+  --other-account    go on when the tool runs as another Windows user than the one signed in
 
-Exit codes: 0 success, 1 error, 2 aborted.  Undo everything: scpsl-auto-tune restore  (or Steam > Verify integrity).
+More options
+  tune       --extras none|<check ids>  --game-settings|--no-game-settings  --remove-harmful|--keep-harmful
+             --no-keep-boot-config  --strict-spec-rule (the win rule without its confirming round)
+  priority   --every-cpu  --cpus-only  --insist  --no-keep-boot-config  --keep-boot-config-only
+  record     --start join|restart  --stop round|manual
+  warmup     --backup-cache|--restore-cache (NVIDIA's shader cache)
+  report     --session <dir>  --full-text
+  buildname  --color <c>  --color2 <c>  --style solid|gradient|rainbow|plain  --bold  --italic
+  settings   the measured game-settings gains (--game-settings applies them)
+  windows    resume [ids]
+  every one  --server-dir <dir>  --port <n> (7790)  --rounds <n> (2)  --verbose
+
+Exit codes: 0 success, 1 error, 2 stopped.  Undo everything: scpsl-auto-tune restore, or Steam's Verify integrity.
 """;
 }
