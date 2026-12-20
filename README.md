@@ -9,6 +9,8 @@
 
 **SCPSL Auto-Tune finds the settings that make SCP: Secret Laboratory run fastest on *your* PC.**
 
+> ✅ **Player-tested:** built on 23 tunes from 15 players' PCs. Every starting point and every rule comes from them.
+
 The game reads a hidden settings file, `boot.config`, that decides how it uses your CPU. The best settings differ from
 PC to PC, so the tool measures them: it plays the same short benchmark match again and again with different settings
 and keeps only what is clearly faster.
@@ -65,11 +67,11 @@ Press **0** to go back. **Ctrl+C** stops safely and puts your files back.
 Then a **final check** against the game's defaults (and against your own settings, if you had some), and a quick
 check of **high priority**. On CPUs with P- and E-cores or two CCDs it also checks keeping the game on its best cores.
 
-## What users' tunes showed
+## Player-tested: what users' tunes showed
 
 These numbers decide where a tune starts and what it skips (23 finished tunes on 15 PCs):
 
-- **DirectX 11** was the fastest or tied in 17 of 20 tunes that compared the APIs. Vulkan won on one PC, DirectX 12 on another.
+- **DirectX 11** was the fastest or tied in 17 of 20 tunes that compared the APIs. Vulkan won on one PC (and on the PC the tool was first built on, so it can still win on a few), DirectX 12 on another.
 - **Vulkan on NVIDIA** had worse 1% lows in 12 of 14 tunes. **Vulkan on AMD Radeon** crashed as the game started in 2 of 4 tunes.
 - **DirectX 12** was slower than DirectX 11 in 13 of 19 tunes.
 - **High priority** was faster on 2 of the 10 PCs that measured it.

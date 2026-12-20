@@ -10,13 +10,12 @@ namespace SLAutoTune.Core.Config;
 public static class GameSettingsKeys
 {
     /// <summary>
-    /// What the game settings the tool offers (AnimationQuality 0, hidden hotkey HUD icons) gained where they were measured:
-    /// on the reference PC, not in a tune (the benchmark scene does not measure them). Said that way wherever they are
-    /// offered or listed, so a report never presents them as measured on the PC it is about (1.4 wrote "measured +10% FPS"
-    /// into every report).
+    /// What the game settings the tool offers (AnimationQuality 0, hidden hotkey HUD icons) do. Tunes never measure them
+    /// (the benchmark scene does not), so no gain is claimed: wherever they are offered or listed, they say what they do
+    /// and that the tune did not measure them (1.4 wrote "measured +10% FPS" into every report).
     /// </summary>
-    public const string AnimationQualityGain = "+10% FPS and +7% 1% lows on the reference PC";
-    public const string HotkeyIconsGain = "+4.6% FPS on the reference PC";
+    public const string AnimationQualityGain = "simpler animation of other players, less CPU work";
+    public const string HotkeyIconsGain = "fewer HUD updates";
 
     public const string PrefixBool = "00";
     public const string PrefixFloat = "06";

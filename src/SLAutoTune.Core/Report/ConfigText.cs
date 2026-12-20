@@ -372,10 +372,11 @@ public static class ConfigText
         return $"{what}: the two rounds disagree ({avg} avg); one more round decides";
     }
 
-    /// <summary>What the spec knows about DirectX 12 on the reference PC (spec section 10).</summary>
-    public const string Dx12Caveat =
-        "On the reference PC DirectX 12 once won the benchmark by 6% but felt worse in real matches. Play a few rounds " +
-        "with it and compare a match recording (menu 6, 'scpsl-auto-tune record') with one on your old API before you keep it.";
+    /// <summary>What users' tunes showed about DirectX 12.</summary>
+    public static readonly string Dx12Caveat =
+        $"DirectX 12 was slower than DirectX 11 in {Config.PriorRules.Evidence.Dx12Slower} of {Config.PriorRules.Evidence.Dx12VsDx11Tunes} " +
+        "tunes users sent in, and a benchmark win does not always feel the same in real matches. Play a few rounds with it and compare " +
+        "a match recording (menu 6, 'scpsl-auto-tune record') with one on your old API before you keep it.";
 
     public static string Pct(double v) => DecisionRule.Fmt(v);
 }

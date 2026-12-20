@@ -23,6 +23,7 @@ public static class ParamsCommand
         try { if (game != null) keys = UnityKeyScanner.Scan(game, app.Tool); } catch { }
 
         ui.Title("what gets tested", "SCPSL Auto-Tune " + App.Version);
+        ui.Line(S("  " + ui.G.Ok + " ", Good), S(PriorRules.Evidence.Slogan + ": every rule below comes from them.", Accent));
 
         // ---- 1. the settings a tune changes -----------------------------------------------------------------
         ui.Heading("What a tune changes");

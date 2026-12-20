@@ -86,10 +86,29 @@ public sealed class BenchSession
 
     public static bool RefuseIfClientRunning(App app, GameInstall game)
     {
+        // SLPerf Bench (a separate tool that measures server plugins) launches the game too: never both at once.
+        if (OtherBenchToolRunning())
+        {
+            app.Ui.Error("SLPerf Bench is running a test (it starts the game too). Let it finish or stop it first.");
+            return true;
+        }
         var clients = GameProcesses.Clients(game, new[] { AppPaths.ServerRoot, app.Tool.ServerDir });
         if (clients.Count == 0) return false;
         app.Ui.Error($"SCP:SL is running (pid {string.Join(", ", clients.Select(c => c.Pid))}). Close the game first: its files can only be edited while it is closed.");
         return true;
+    }
+
+    /// <summary>SLPerf Bench holds this mutex while it runs (see AppPaths.OtherToolMutex).</summary>
+    public static bool OtherBenchToolRunning()
+    {
+        try
+        {
+            if (!Mutex.TryOpenExisting(AppPaths.OtherToolMutex, out var m)) return false;
+            m.Dispose();
+            return true;
+        }
+        catch (UnauthorizedAccessException) { return true; }   // it exists, owned by another account
+        catch (Exception) { return false; }
     }
 
     /// <summary>

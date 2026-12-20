@@ -80,7 +80,7 @@ public abstract class Fix
 {
     public abstract string Id { get; }
     public abstract string Title { get; }
-    /// <summary>Measured effect on the reference PC.</summary>
+    /// <summary>Effect measured on one PC (not in users' tunes): shown as that, never as a promise.</summary>
     public abstract string Effect { get; }
     public abstract string Explain { get; }
     public abstract FixKind Kind { get; }
@@ -101,7 +101,7 @@ public sealed class RamExpoFix : Fix
     public override string Id => "ram-expo";
     public override string Title => "RAM at its rated EXPO/XMP speed";
     public override string Effect => "+12.7% FPS (DDR5-4800 -> 6000), +5.3% more for 6000 -> 6200 1:1";
-    public override string Explain => "Set in the BIOS: enable EXPO (AMD) or XMP (Intel) profile 1. The tool never writes BIOS settings (scripted writes caused boot hangs and failed memory training on the reference board).";
+    public override string Explain => "Set in the BIOS: enable EXPO (AMD) or XMP (Intel) profile 1. The tool never writes BIOS settings (scripted writes can cause boot hangs and failed memory training).";
     public override FixKind Kind => FixKind.Guidance;
 
     public override FixStatus Detect(SystemProfile p)
@@ -364,7 +364,7 @@ public static class FixCatalog
         new PowerPlanFix(),
     };
 
-    /// <summary>Measured useless or harmful on the reference PC: shown, never offered as gains.</summary>
+    /// <summary>Measured useless or harmful on one PC (not in users' tunes): shown, never offered as gains.</summary>
     public static readonly (string What, string Measured)[] NotOffered =
     {
         ("CPU affinity / pinning", "-3...-4% there; the tunes and the CPU affinity and priority test measure it on yours"),

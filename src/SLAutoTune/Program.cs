@@ -358,7 +358,8 @@ internal static class Entry
     internal static void DrawMenu(App app, TuneState? unfinished)
     {
         var ui = app.Ui;
-        ui.Banner($"finds the fastest settings for SCP: Secret Laboratory on your PC {ui.G.Dot} v{App.Version}", "credits", App.Credits);
+        ui.Banner($"finds the fastest settings for SCP: Secret Laboratory on your PC {ui.G.Dot} v{App.Version}", "credits", App.Credits,
+            SLAutoTune.Core.Config.PriorRules.Evidence.Slogan);
         ui.WindowIdle();
         ui.Rule();
         MenuStatus(app);

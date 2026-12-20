@@ -307,7 +307,7 @@ public static class SettingsCommand
         ui.Line(ConsoleUi.S("    " + "Shadows, AO, bloom, AA".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("off", ConsoleUi.Text),
             ConsoleUi.S("   small gains (also lights and decals)", ConsoleUi.Dim));
         ui.Line();
-        ui.Wrapped("    ", "Gains measured on the reference PC; yours may differ. 'scpsl-auto-tune restore' undoes what the tool set.", ConsoleUi.Dim);
+        ui.Wrapped("    ", "Tunes do not measure these settings; they change what you see in game. 'scpsl-auto-tune restore' undoes what the tool set.", ConsoleUi.Dim);
 
         if (!known)
         {

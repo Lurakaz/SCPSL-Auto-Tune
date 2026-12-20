@@ -268,7 +268,7 @@ public static class TuneSummary
 
     /// <summary>
     /// A change line of <see cref="TuneState.AppliedChanges"/> as reports show it. Sessions from 1.4 and earlier said
-    /// "measured" about the game settings' gains, which were measured on the reference PC and never in the tune, and
+    /// "measured" about the game settings' gains, which were never measured in the tune, and
     /// listed a graphics API that did not change as "1 -> 1": shown the way 1.5 writes them.
     /// </summary>
     public static string ChangeLine(string line)

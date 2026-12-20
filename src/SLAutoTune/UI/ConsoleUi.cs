@@ -331,7 +331,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     // ---- headers -----------------------------------------------------------------------------------------
 
     /// <summary>The logo (brand gradient, the bottom row a shade darker), credits beside it, and the tagline.</summary>
-    public void Banner(string subtitle, string? creditsLabel = null, IReadOnlyList<string>? credits = null)
+    public void Banner(string subtitle, string? creditsLabel = null, IReadOnlyList<string>? credits = null, string? tagline = null)
     {
         Line();
         var logo = G.Logo;
@@ -362,6 +362,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             Line(spans.ToArray());
         }
         Line(S("  " + subtitle, Dim));
+        if (!string.IsNullOrEmpty(tagline)) Line(S("  " + G.Ok + " ", Good), S(tagline, Accent));
     }
 
     /// <summary>A thin rule across the console in the brand gradient, darkened.</summary>

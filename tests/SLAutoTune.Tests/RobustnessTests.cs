@@ -224,9 +224,9 @@ public static class RobustnessTests
 
         T.Run("reports of older sessions: game-setting gains are not called measured; an unchanged API is not a change", () =>
         {
-            T.Eq("hotkey HUD icons: 5 of 5 hidden (+4.6% FPS on the reference PC, not measured in the tune; hotkeys keep working)",
+            T.Eq("hotkey HUD icons: 5 of 5 hidden (fewer HUD updates, not measured in the tune; hotkeys keep working)",
                 TuneSummary.ChangeLine("hotkey HUD icons: 5 of 5 hidden (measured +4.6% FPS; hotkeys keep working)"), "hotkey icons");
-            T.Eq("AnimationQuality: 4 -> 0 (+10% FPS and +7% 1% lows on the reference PC; not measured in the tune)",
+            T.Eq("AnimationQuality: 4 -> 0 (simpler animation of other players, less CPU work; not measured in the tune)",
                 TuneSummary.ChangeLine("AnimationQuality: 4 -> 0 (measured +10% FPS, +7% lows)"), "animation quality");
             T.Eq("registry.txt graphics API: 3 (Vulkan, as before)", TuneSummary.ChangeLine("registry.txt graphics API: 3 -> 3 (Vulkan)"), "unchanged API");
             T.Eq("registry.txt graphics API: 2 -> 1 (DirectX 11)", TuneSummary.ChangeLine("registry.txt graphics API: 2 -> 1 (DirectX 11)"), "a real change stays");
@@ -251,8 +251,8 @@ public static class RobustnessTests
                    left.Details.Contains("background workers", StringComparison.Ordinal) && left.Details.Contains("DX11 flip model", StringComparison.Ordinal),
                 "the checks left out: one row, and how to run them (" + left.Details + ")");
             T.True(!rows.Any(r => r.Step == "Background workers"), "not a row each");
-            T.True(GameSettingsKeys.AnimationQualityGain.Contains("reference PC", StringComparison.Ordinal) &&
-                   GameSettingsKeys.HotkeyIconsGain.Contains("reference PC", StringComparison.Ordinal), "where the game settings' gains come from");
+            T.True(!GameSettingsKeys.AnimationQualityGain.Contains('%') && !GameSettingsKeys.HotkeyIconsGain.Contains('%'),
+                "the game settings claim no measured gain (tunes never measure them)");
         });
     }
 }

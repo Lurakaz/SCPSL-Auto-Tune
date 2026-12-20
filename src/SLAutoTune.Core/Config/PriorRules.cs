@@ -6,7 +6,7 @@ namespace SLAutoTune.Core.Config;
 public sealed record PriorResult(TuneConfig Config, IReadOnlyList<string> Reasons);
 
 /// <summary>
-/// Rule-based priors from spec section 3 (measured on the reference PC).
+/// Rule-based priors: the starting config, from what measured best in the tunes users sent in (see <see cref="Evidence"/>).
 /// </summary>
 public static class PriorRules
 {
@@ -29,8 +29,9 @@ public static class PriorRules
         if (api.IsModern())
         {
             workers = Math.Max(MinWorkers, sizing - 2);
-            workersWhy = $"the {sizingText} minus 2 (at least {MinWorkers}) on {api.DisplayName()}. Best on the reference PC (6 cores: 4), where " +
-                         "Unity's automatic count was 5% slower.";
+            workersWhy = $"the {sizingText} minus 2 (at least {MinWorkers}) on {api.DisplayName()}. In the {Evidence.WorkerChecks} worker " +
+                         "comparisons of the tunes users sent in, a count next to the start was faster only on one PC" +
+                         (api == GraphicsApi.Vulkan ? " (on Vulkan the rule also comes from the PC the tool was built on, where Vulkan won)." : ".");
         }
         else if (cpu.SizingThreads > sizing)
         {
@@ -86,7 +87,7 @@ public static class PriorRules
                     : "gfx-threading-mode 3 (legacy graphics jobs): the only graphics-jobs mode DirectX 11 runs (it turns 6 into 3).");
         }
 
-        // gfx-jobs-sync after-script-late-update was the DirectX 11 start (+1.9% on the reference PC) until 1.5. In the tunes
+        // gfx-jobs-sync after-script-late-update was the DirectX 11 start until 1.5. In the tunes
         // users sent in it was never faster (see Evidence), and twice Unity's default was (DirectX 11 on a Ryzen 7 7800X3D:
         // +3.6%; DirectX 12 on a Ryzen 7 7700: late-update 1.9% slower), so the start writes no key; --extras all checks it.
         bool syncSupported = supportedKeys == null || supportedKeys.Contains(ManagedKeys.GfxJobsSync);
@@ -137,6 +138,8 @@ public static class PriorRules
     {
         /// <summary>Finished tunes and the PCs they ran on.</summary>
         public const int Tunes = 23, Pcs = 15;
+        /// <summary>The tool's slogan (menu, What gets tested, README, GitHub): where its rules come from.</summary>
+        public static string Slogan => $"Player-tested: built on {Tunes} tunes from {Pcs} players' PCs";
         /// <summary>Finished tunes in which the result beat Northwood's stock config clearly, and by how much (average FPS).</summary>
         public const int BeatStock = 19;
         public const string BeatStockRange = "1.7% to 14.6%";
@@ -180,7 +183,7 @@ public static class PriorRules
         if (p.Ram.IsDdr5 && p.Ram.ConfiguredSpeed > 0 && p.Ram.ConfiguredSpeed <= 4800)
         {
             w.Add($"RAM runs at DDR5-{p.Ram.ConfiguredSpeed}. That usually means EXPO/XMP is off or memory training failed and the board loaded defaults. " +
-                  "On the reference PC DDR5-4800 -> 6000 EXPO was +12.7% FPS (6000 -> 6200 1:1 another +5.3%). Enable EXPO/XMP in the BIOS.");
+                  "This game's frame rate depends on memory speed: enable EXPO/XMP in the BIOS.");
         }
         else if (p.Ram.PartNumberSpeed > 0 && p.Ram.ConfiguredSpeed > 0 && p.Ram.ConfiguredSpeed < p.Ram.PartNumberSpeed - 100)
         {
@@ -196,7 +199,7 @@ public static class PriorRules
                       : $"Keeping the game on one {word} (CPU affinity) must be done when it starts: boot.config cannot do it."));
         }
         if (p.Os.HvciRunning == true)
-            w.Add("Memory Integrity (HVCI) is on: measured -4.5% FPS / -9% 1% low on the reference PC. It is a security trade-off; see 'scpsl-auto-tune windows scan'.");
+            w.Add("Memory Integrity (HVCI) is on: it costs CPU time in games like this one. It is a security trade-off; see 'scpsl-auto-tune windows scan'.");
         return w;
     }
 }

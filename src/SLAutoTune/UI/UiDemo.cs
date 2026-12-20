@@ -234,7 +234,7 @@ public static class UiDemo
         public void Save(TuneState state) { }
     }
 
-    /// <summary>A rough model of the reference PC with 1% noise per run.</summary>
+    /// <summary>A rough model of a PC with 1% noise per run.</summary>
     private sealed class DemoExecutor : IRunExecutor
     {
         private readonly int _delayMs;

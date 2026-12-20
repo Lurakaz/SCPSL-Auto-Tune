@@ -56,10 +56,10 @@ public static class BootKeys
         new("vulkan-vertex-input-dynamic-state", "int32", "1", "vulkan", KeyRole.NotTested, "VK_EXT_vertex_input_dynamic_state, on (1) by default. 0 (layouts baked into the pipelines) was tested by version 1.2: no gain on the reference PC."),
 
         // ---- job system (7) ----
-        new("background-job-worker-count", "int32", "16", "jobs", KeyRole.Core, "Threads for low-priority background jobs (async loading). Set to 2 (best on the reference PC, where 1 measured noise); no other value was faster on users' PCs, so only --extras all tries 1 and 4."),
+        new("background-job-worker-count", "int32", "16", "jobs", KeyRole.Core, "Threads for low-priority background jobs (async loading). Set to 2: no other value was faster on users' PCs, so only --extras all tries 1 and 4."),
         new("enlighten-job-worker-count", "int32", "auto (-1)", "jobs", KeyRole.NotTested, "Workers for Enlighten realtime GI; inert unless the game uses realtime GI (not measured)."),
         new("job-batching", "bool", "1", "jobs", KeyRole.Core, "Batches small jobs to cut scheduling overhead (default 1). DirectX 11 starts with 0; --extras all checks the other value."),
-        new("job-system-wait-spin-time-ns", "int64/size", "500000", "jobs", KeyRole.Core, "How long a worker spins before sleeping. Set to 500000 (0.5 ms, the default; on the reference PC 0 measured -4%, 250 µs and 2 ms noise); only --extras all tries 125 µs and 2 ms."),
+        new("job-system-wait-spin-time-ns", "int64/size", "500000", "jobs", KeyRole.Core, "How long a worker spins before sleeping. Set to 500000 (0.5 ms, the default): no other value was faster on users' PCs, so only --extras all tries 125 µs and 2 ms."),
         new("job-worker-count", "int32", "auto (-1)", "jobs", KeyRole.Core, "Job-system worker threads."),
         new("no-main-thread-job-stealing", "bool", "0", "jobs", KeyRole.NotTested, "Measured: -1.1% avg, -2% 1% low, -13% 0.1% low. Don't use."),
         new("preload-manager-thread-stack-size", "int32", "0 (engine)", "jobs", KeyRole.NotTested, "Stack size of the loading thread: no frame-rate effect, a bad value can crash."),

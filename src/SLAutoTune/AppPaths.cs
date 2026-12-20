@@ -70,6 +70,8 @@ public static class AppPaths
     /// and this one never run sessions at the same time.
     /// </summary>
     public const string InstanceMutex = @"Global\SLAutoTune-Instance";
+    /// <summary>SLPerf Bench's instance mutex: the two tools never launch the game at the same time.</summary>
+    public const string OtherToolMutex = @"Global\SLPerfBench-Instance";
 
     public static string Backups => Path.Combine(Root, "backups");
     public static string OriginalBackup => Path.Combine(Backups, "original");

@@ -107,11 +107,11 @@ public static class WindowsCommand
             }
             ui.Line();
             ui.Line(ConsoleUi.S("    " + mark + " ", color), ConsoleUi.S(f.Title, ConsoleUi.Strong), ConsoleUi.S("  " + status, color), ConsoleUi.S($"  [{f.Id}]", ConsoleUi.Dim));
-            ui.Wrapped("      ", $"now: {st.State}{(st.Detail.Length > 0 ? $" ({st.Detail})" : "")}  {ui.G.Dot}  measured: {f.Effect}", ConsoleUi.Dim);
+            ui.Wrapped("      ", $"now: {st.State}{(st.Detail.Length > 0 ? $" ({st.Detail})" : "")}  {ui.G.Dot}  on one PC (not in users' tunes): {f.Effect}", ConsoleUi.Dim);
             json.Add(new { id = f.Id, title = f.Title, state = st.State, detail = st.Detail, effect = f.Effect, applicable = st.Applicable, kind = f.Kind.ToString(), applied });
         }
         ui.Heading("Not offered");
-        ui.Wrapped("    ", "Measured useless or harmful on the reference PC: " +
+        ui.Wrapped("    ", "Measured useless or harmful on one PC (not in users' tunes): " +
                            string.Join("; ", FixCatalog.NotOffered.Select(x => $"{x.Item1} ({x.Item2})")) + ".", ConsoleUi.Dim);
         ui.Heading("Next");
         ui.Bullet("Apply: scpsl-auto-tune windows apply [id ...]  (asks before each fix)");
@@ -133,7 +133,7 @@ public static class WindowsCommand
         foreach (var f in selected)
         {
             var st = f.Detect(p);
-            ui.Phase(f.Title, $"now: {st.State}{(st.Detail.Length > 0 ? " (" + st.Detail + ")" : "")}; measured on the reference PC: {f.Effect}");
+            ui.Phase(f.Title, $"now: {st.State}{(st.Detail.Length > 0 ? " (" + st.Detail + ")" : "")}; measured on one PC (not in users' tunes): {f.Effect}");
             if (!st.Applicable) { ui.Ok("nothing to do"); continue; }
             ui.Wrapped("    ", f.Explain, ConsoleUi.Text);
             if (f.Kind == FixKind.Guidance) continue;
