@@ -5,7 +5,7 @@ namespace SLAutoTune.Core.Config;
 /// thread (priority) boost on: Windows then runs the game's threads before those of programs at normal priority, its
 /// disk reads go first, and its graphics work goes before other programs' on a busy GPU. Not a boot.config setting:
 /// the tool sets it when it starts the game for a run (<see cref="TuneConfig.HighPriority"/>), and Game priority (a
-/// background task, menu 7) sets it each time the game starts when you play.
+/// background task, menu 8) sets it each time the game starts when you play.
 /// </summary>
 public static class GamePriority
 {

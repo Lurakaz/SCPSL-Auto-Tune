@@ -24,6 +24,8 @@ public sealed class BenchContext
     /// <summary>Keeps personal details out of the session's files (shared with the server's log, see <see cref="PersonalData"/>).</summary>
     public PersonalData Privacy { get; init; } = new(Environment.UserName, Environment.MachineName);
     public bool RemoveHarmfulKeys { get; set; }
+    /// <summary>The game was seen on another GPU than the PC's fastest (said once a session).</summary>
+    public bool OtherGpuNoted { get; set; }
     /// <summary>Extra keys an earlier apply left in the snapshot, mapped to the user's own value (see ExtraLedger).</summary>
     public IReadOnlyDictionary<string, string?> ExtrasRevert { get; init; } = new Dictionary<string, string?>();
     /// <summary>

@@ -54,11 +54,14 @@ public static class GamePriorityOffer
     /// <summary>What Keep boot.config does, before it is asked.</summary>
     public static void KeepText(ConsoleUi ui)
     {
-        ui.Wrapped("    ", "Keep boot.config: every SCP:SL update (and Steam's Verify integrity of game files) puts the game's own boot.config back, " +
-                           "which loses your tuned settings until you tune or apply again. With this on, the background task sets the tuned lines " +
-                           "again within seconds, and checks them each time the game starts; every other line stays as the game ships it. After " +
-                           "an update to a new Unity version it stops (the lines were measured on the old one) until you tune again.", Text);
-        ui.Wrapped("    ", "Restore (menu 11) turns it off and puts back your original files; Game priority (menu 7) turns it on or off.", Dim);
+        ui.Line();
+        ui.Line(S("    " + ui.G.Arrow + " ", Accent), S("Keep boot.config", Strong));
+        ui.Term("The problem", "Every SCP:SL update (and Steam's Verify integrity of game files) puts the game's own boot.config back, " +
+                               "and your tuned settings are lost until you tune or apply again.");
+        ui.Term("What it does", "The background task sets your tuned lines again within seconds, and checks them each time the game " +
+                                "starts. Every other line stays as the game ships it.");
+        ui.Term("When it stops", "After an update to a new Unity version (the lines were measured on the old one), until you tune again.");
+        ui.Term("Turn it off", "Game priority (menu 8), or Restore (menu 13), which also puts back your original files.", Dim);
     }
 
     /// <summary>"Keep the game on ... (CPUs 12-15)": with the job workers measured with the set, and what happens to them.</summary>
@@ -90,21 +93,21 @@ public static class GamePriorityOffer
         bool offerKeep = s.Applied && current is not { KeepsBootConfig: true } && !a.Has("no-keep-boot-config");
 
         bool slower = measured?.Outcome == AffinityOutcome.Slower;
-        string measuredText = measured != null ? "Measured on this PC: " + measured.Words() + "."
-            : "Not measured on this PC yet: every tune checks it, and the CPU affinity and priority test (menu 4) measures it with more rounds.";
+        string measuredText = measured != null ? "On this PC: " + measured.Words() + "."
+            : "Not on this PC yet: every tune checks it, and the CPU affinity and priority test (menu 5) measures it with more rounds.";
 
         Plan plan;
         if (current == null)
         {
             ui.Section("Game priority", "high priority whenever you play" + (cpusMask != 0 ? ", the CPUs that measured faster" : "") +
                                         (offerKeep ? ", your tuned boot.config kept" : ""));
-            ui.Wrapped("    ", $"Runs SCP:SL at {GamePriority.Title} each time it starts: {GamePriority.Words}. {GamePriority.Why}. " +
-                               "It matters most when other programs (Discord, a browser, OBS) are busy while you play; programs beside the game then " +
-                               "get less CPU time when the game needs all of it.", Text);
-            ui.Wrapped("    ", measuredText, slower ? Neutral : Dim);
-            ui.Wrapped("    ", $"How: a scheduled task ({Core.Util.GamePriorityTask.Name}) starts with Windows as SYSTEM, from a copy of SCPSL Auto-Tune in " +
-                               $"{GamePriorityService.InstallDir}, and sets them when the game starts (it leaves the dedicated server and SCPSL Auto-Tune's " +
-                               "own benchmark runs alone). Turn it off in Game priority (menu 7) or with Restore (menu 11).", Dim);
+            ui.Term("What it does", $"Runs SCP:SL at {GamePriority.Title} each time it starts: {GamePriority.Words}.");
+            ui.Term("Why", $"{GamePriority.Why}. It matters most when other programs (Discord, a browser, OBS) are busy while you play.");
+            ui.Term("Measured", measuredText, slower ? Neutral : null);
+            ui.Term("When", $"Each time the game starts, a scheduled task ({Core.Util.GamePriorityTask.Name}) sets it. The task starts with Windows " +
+                            $"(as SYSTEM) and runs a copy of SCPSL Auto-Tune kept in {GamePriorityService.InstallDir}.", Dim);
+            ui.Term("Left alone", "The dedicated server and SCPSL Auto-Tune's own benchmark runs.", Dim);
+            ui.Term("Turn it off", "Game priority (menu 8), or Restore (menu 13).", Dim);
             bool high = Ask("Turn on Game priority (run the game at high priority whenever you play)?", !slower, forcePriority);
             ulong mask = 0;
             int? workers = null;
@@ -122,7 +125,7 @@ public static class GamePriorityOffer
             }
             if (!high && mask == 0 && !keep)
             {
-                ui.Info("  Game priority stays off. Turn it on any time in Game priority (menu 7).");
+                ui.Info("  Game priority stays off. Turn it on any time in Game priority (menu 8).");
                 return;
             }
             plan = new Plan(high, mask, workers, keep, false);
@@ -298,7 +301,7 @@ public static class GamePriorityOffer
         ui.Heading("Settings that conflict with Game priority");
         foreach (var c in conflicts)
         {
-            ui.Bullet($"{Cap(c.Source)}: {c.What}.");
+            Commands.PriorityCommand.Conflict(ui, c, null);
             if (c.Override.Length == 0) continue;
             switch (c.Kind)
             {
@@ -342,7 +345,7 @@ public static class GamePriorityOffer
         var settings = state.Settings;
         if (settings == null) return;
         string running = state.AgentRunning ? "its background task runs" : state.TaskExists ? "its background task is not running now (it starts with Windows)"
-            : "its scheduled task is missing: turn Game priority on again (menu 7)";
+            : "its scheduled task is missing: turn Game priority on again (menu 8)";
         ui.Ok($"Game priority is on: {settings.Words}{(settings.Insist ? ", set again whenever another program changes them" : "")}; {running}.");
         if (state.Status?.LastGame is { } g)
         {

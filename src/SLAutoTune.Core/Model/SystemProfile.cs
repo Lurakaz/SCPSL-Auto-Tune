@@ -178,6 +178,8 @@ public sealed class GameInfo
     public string UnityVersion { get; set; } = "";
     public GraphicsApi? RegistryApi { get; set; }
     public string LastLogApi { get; set; } = "";
+    /// <summary>The GPU the game rendered on when it last ran (Player.log), or "".</summary>
+    public string LastLogRenderer { get; set; } = "";
     public TuneConfig? CurrentConfig { get; set; }
     public List<string> HarmfulKeysPresent { get; set; } = new();
     /// <summary>Keys in boot.config that this game build does not read and that the tool removes when it writes the file.</summary>
@@ -191,6 +193,8 @@ public sealed class SystemProfile
     public CpuInfo Cpu { get; set; } = new();
     public RamInfo Ram { get; set; } = new();
     public GpuInfo Gpu { get; set; } = new();
+    /// <summary>Every GPU Windows has (the fastest first, as <see cref="Gpu"/>); more than one on laptops with two GPUs.</summary>
+    public List<GpuInfo> Gpus { get; set; } = new();
     public OsInfo Os { get; set; } = new();
     public GameInfo? Game { get; set; }
     public List<string> Warnings { get; set; } = new();

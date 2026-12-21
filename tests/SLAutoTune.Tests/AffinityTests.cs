@@ -143,7 +143,7 @@ public static class AffinityTests
 
             // Cores all of one kind: tunes measure nothing by default (never faster so far), --affinity-check every core but the first.
             T.True(CpuAffinity.Plan(ProfileTests.Ryzen7600X().Cpu, false, out var uniform) == null && uniform.Contains("all of one kind", StringComparison.Ordinal) &&
-                   uniform.Contains("menu 4", StringComparison.Ordinal), "7600X: nothing in a tune (" + uniform + ")");
+                   uniform.Contains("menu 5", StringComparison.Ordinal), "7600X: nothing in a tune (" + uniform + ")");
             var r = CpuAffinity.Plan(ProfileTests.Ryzen7600X().Cpu, true, out _)!;
             T.True(r.Kind == CpuAffinity.KindReserve && r.Mask == 0xFFC && r.Cpus == "2-11" && r.Hex == "FFC", "7600X, --affinity-check: every core but the first");
             T.Eq(@"C:\Windows\System32\cmd.exe /c start """" /affinity FFC %command%", r.LaunchOption, "launch option");
@@ -466,7 +466,7 @@ public static class AffinityTests
             string text = ReportBuilder.Text(state);
             string flatText = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
             T.True(text.Contains("CPU affinity", StringComparison.Ordinal) && text.Split('\n').Any(l => l.Trim() == @"C:\Windows\System32\cmd.exe /c start """" /affinity FFFF %command%") &&
-                   flatText.Contains("Launch Options", StringComparison.Ordinal) && flatText.Contains("Game priority (menu 7) keeps the game on these CPUs", StringComparison.Ordinal),
+                   flatText.Contains("Launch Options", StringComparison.Ordinal) && flatText.Contains("Game priority (menu 8) keeps the game on these CPUs", StringComparison.Ordinal),
                 "text report: the launch option and where it goes, and Game priority");
             T.True(text.Contains("CPU affinity (quick check)", StringComparison.Ordinal), "text report: the comparisons");
             string html = ReportBuilder.Html(state);
@@ -492,7 +492,7 @@ public static class AffinityTests
                 Run(Opts(TuneMode.Quick, AffinityCheck.On), state, e);
                 var row = TuneSummary.Steps(state).Single(r => r.Step == "CPU affinity");
                 T.True(state.Affinity!.Kind == CpuAffinity.KindReserve, "every core but the first");
-                if (row.Details.Contains("the CPU affinity and priority test (menu 4)", StringComparison.Ordinal)) hinted++;
+                if (row.Details.Contains("the CPU affinity and priority test (menu 5)", StringComparison.Ordinal)) hinted++;
                 if (state.Affinity!.ConfirmLow01Pct is not null) T.True(row.Details.Contains("0.1% lows", StringComparison.Ordinal), "the 0.1% lows are in the numbers");
             }
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        smoother on CPUs 2-15, avg unchanged: pointed to the test in {hinted}/{n} tunes"));
@@ -624,7 +624,7 @@ public static class AffinityTests
             // Wrapped lines joined again (the launch option itself is never wrapped: it has a line of its own).
             string flat = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
             foreach (var part in new[] { "CPU affinity test report", "Every CPU (as Windows schedules the game)", "2. CPUs 4-15 <- recommended",
-                                         "Match recording, menu 6" })
+                                         "Match recording, menu 7" })
                 T.True(flat.Contains(part, StringComparison.Ordinal), "text report: " + part);
             T.True(text.Split('\n').Any(l => l.Trim() == @"C:\Windows\System32\cmd.exe /c start """" /affinity FFF0 %command%"), "text report: the launch option on a line of its own");
             T.True(!text.Contains("WHAT WAS TESTED", StringComparison.Ordinal) && !text.Contains("boot.config KEYS AFTER", StringComparison.Ordinal), "no tune sections");

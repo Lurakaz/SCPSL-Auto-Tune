@@ -7,7 +7,7 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// params (menu 10, "What gets tested"): how a tune decides, the settings each tune measures, what is checked after
+/// params (menu 12, "What gets tested"): how a tune decides, the settings each tune measures, what is checked after
 /// it, the other tests and the fine-tuning checks, in short. With --all: the fine-tuning checks in full and every
 /// boot.config key this game build reads, with what the tool does with each.
 /// </summary>
@@ -23,28 +23,28 @@ public static class ParamsCommand
         try { if (game != null) keys = UnityKeyScanner.Scan(game, app.Tool); } catch { }
 
         ui.Title("what gets tested", "SCPSL Auto-Tune " + App.Version);
-        ui.Line(S("  " + ui.G.Ok + " ", Good), S(PriorRules.Evidence.Slogan + ": every rule below comes from them.", Accent));
+        ui.Line(S("  " + ui.G.Ok + " ", Good), S(PriorRules.Evidence.Slogan + ". Every rule below comes from them.", Accent));
 
         // ---- 1. the settings a tune changes -----------------------------------------------------------------
         ui.Heading("What a tune changes");
-        ui.Table(new[] { "setting", "quick tune", "full tune" }, new List<IReadOnlyList<Span>>
+        ui.Table(new[] { "Setting", "Quick tune", "Full tune" }, new List<IReadOnlyList<Span>>
         {
-            Setting("Graphics API", "yours, or yours vs DX11", "Vulkan, DX12 and DX11"),
-            Setting("Job workers", "1 more and 1 fewer", "also 2 more and 2 fewer"),
+            Setting("Graphics API", "Yours, or yours vs DX11", "Vulkan, DX12 and DX11"),
+            Setting("Job workers", "1 more and 1 fewer", "Also 2 more and 2 fewer"),
             Setting("Threading mode", "3 vs 6 (Vulkan, DX12)", "3, 6 and 2 (Vulkan, DX12)"),
         });
-        Term(ui, "Graphics API", $"how the game draws. DirectX 11 was the fastest or tied in {PriorRules.Evidence.ApiDx11FastestOrTied} of " +
+        Term(ui, "Graphics API", $"How the game draws. DirectX 11 was the fastest or tied in {PriorRules.Evidence.ApiDx11FastestOrTied} of " +
                                  $"{PriorRules.Evidence.ApiTunes} tunes users sent in, but not on every PC, so it is measured.");
-        Term(ui, "Job workers", "threads for Unity's jobs (physics, animation). Too few and work waits; too many take cores from the game.");
-        Term(ui, "Threading mode", "how drawing is spread over threads (Vulkan and DirectX 12 only).");
+        Term(ui, "Job workers", "Threads for Unity's jobs (physics, animation). Too few and work waits; too many take cores from the game.");
+        Term(ui, "Threading mode", "How drawing is spread over threads (Vulkan and DirectX 12 only).");
 
         // ---- 2. after the search -----------------------------------------------------------------------------
-        ui.Heading("Then");
-        Term(ui, "Final check", "the result vs Northwood's stock settings, and vs yours if you had your own. Yours stay unless the result " +
-                                "is clearly faster.");
-        Term(ui, "High priority", $"one quick round (faster on {PriorityPcsText()}). Game priority (menu 7) sets it when you play.");
-        Term(ui, "CPU cores", "on CPUs with P- and E-cores or two CCDs: one quick round of the game kept on its best cores. If that is " +
-                              "faster, the result says how to keep it there. Other CPUs: the CPU affinity test (menu 4).");
+        ui.Heading("After the search");
+        Term(ui, "Final check", "The result vs Northwood's stock settings, and vs yours if you had your own. Yours stay unless the " +
+                                "result is clearly faster.");
+        Term(ui, "High priority", $"One quick round (faster on {PriorityPcsText()}). Game priority (menu 8) sets it when you play.");
+        Term(ui, "CPU cores", "On CPUs with P- and E-cores or two CCDs: one quick round with the game kept on its best cores. If that " +
+                              "is faster, the result says how to keep it there. Other CPUs: the CPU affinity test (menu 5).");
 
         // ---- 3. how a setting wins ---------------------------------------------------------------------------
         ui.Heading("How a setting wins");
@@ -58,12 +58,20 @@ public static class ParamsCommand
         // ---- 4. left out -------------------------------------------------------------------------------------
         var leftOut = ExtraParameters.All.Where(p => p.Tier == ExtraTier.All).Select(p => p.Title).ToList();
         ui.Heading("Left out");
-        ui.Wrapped("    ", Cap(string.Join(", ", leftOut)) + ": none was ever faster in the tunes users sent in. " +
-                           "'--extras all' tests them too.", Text);
+        Term(ui, "Settings", Cap(string.Join(", ", leftOut)) + ".");
+        Term(ui, "Why", "None was ever faster in the tunes users sent in.");
+        Term(ui, "To test them", "scpsl-auto-tune tune --extras all");
+
+        // ---- 5. the other tests and fixes ----------------------------------------------------------------------
+        ui.Heading("Other tests and fixes");
+        Term(ui, "Game settings", "Menu 4: what an in-game setting costs on your PC. You change it in the game, then your old and new " +
+                                  "settings take turns in the benchmark.");
+        Term(ui, "Windows fixes", "Menu 9: the game on the fast GPU of a PC with two, the power plan, Game DVR and more. Each asks " +
+                                  "first and can be undone.");
 
         ui.Line();
-        ui.Wrapped("  ", "Your files are restored after every run, and Restore (menu 11) undoes everything. " +
-                         (all ? "" : "'scpsl-auto-tune params --all' adds every boot.config key the game reads."), Dim);
+        ui.Wrapped("  ", "Your files are restored after every run, and Restore (menu 13) undoes everything.", Dim);
+        if (!all) ui.Wrapped("  ", "Every boot.config key the game reads: scpsl-auto-tune params --all", Dim);
 
         // ---- 6. the fine-tuning checks in full (--all) -----------------------------------------------------------
         if (all)
@@ -79,8 +87,8 @@ public static class ParamsCommand
                 bool missing = keys != null && own.Count > 0 && !keys.Contains(own[0]);
                 ui.Line(S("    " + ui.G.Arrow + " ", Accent), S(Cap(p.Title), Strong),
                     S($"   ({(p.Apis != null ? string.Join("/", p.Apis.Select(x => x.DisplayName())) + " only" : "every API")})", Dim),
-                    S(missing ? "   [not in your UnityPlayer.dll: skipped]" : "", Neutral));
-                ui.Wrapped("      ", p.What, Text);
+                    S(missing ? "   [Not in your UnityPlayer.dll: skipped]" : "", Neutral));
+                ui.Wrapped("      ", Cap(p.What), Text);
                 ui.Wrapped("      ", $"Keys: {string.Join(", ", p.Keys)}. Default: {p.Default}. Tested: {p.Tested}.", Dim);
                 ui.Wrapped("      ", "Why: " + p.Why, Dim);
             }
@@ -102,8 +110,8 @@ public static class ParamsCommand
         bool oneLine = examples.All(e => 4 + cw + e.Item2.Length <= ui.Width);
         foreach (var (cmd, what) in all ? examples : Array.Empty<(string, string)>())
         {
-            if (oneLine) ui.Line(S("    " + cmd.PadRight(cw), Strong), S(what, Dim));
-            else { ui.Line(S("    " + cmd, Strong)); ui.Line(S("      " + what, Dim)); }
+            if (oneLine) ui.Line(S("    " + cmd.PadRight(cw), Strong), S(Cap(what), Dim));
+            else { ui.Line(S("    " + cmd, Strong)); ui.Line(S("      " + Cap(what), Dim)); }
         }
 
         if (all)
@@ -115,15 +123,15 @@ public static class ParamsCommand
                 foreach (var k in g)
                 {
                     bool notFound = keys != null && !keys.Contains(k.Key);
-                    ui.Line(S("    " + k.Key.PadRight(52), Strong), S(RoleText(k.Role).PadRight(11), RoleColor(k.Role)), S($"{k.Type}, default {k.Default}", Dim));
-                    ui.Wrapped("      ", (notFound ? "(not found in your UnityPlayer.dll) " : "") + k.Note, Dim);
+                    ui.Line(S("    " + k.Key.PadRight(52), Strong), S(Cap(RoleText(k.Role)).PadRight(11), RoleColor(k.Role)), S($"{Cap(k.Type.ToString())}, default {k.Default}", Dim));
+                    ui.Wrapped("      ", (notFound ? "(Not found in your UnityPlayer.dll) " : "") + SLAutoTune.Core.Util.UiText.Cap(k.Note), Dim);
                 }
             }
-            ui.Heading("not read by this build");
+            ui.Heading("Not read by this build");
             foreach (var k in BootKeys.NoConsumer)
             {
-                ui.Line(S("    " + k.Key.PadRight(52), Strong), S(RoleText(k.Role), RoleColor(k.Role)));
-                ui.Wrapped("      ", k.Note, Dim);
+                ui.Line(S("    " + k.Key.PadRight(52), Strong), S(Cap(RoleText(k.Role)), RoleColor(k.Role)));
+                ui.Wrapped("      ", SLAutoTune.Core.Util.UiText.Cap(k.Note), Dim);
             }
         }
 
@@ -143,14 +151,7 @@ public static class ParamsCommand
     private static IReadOnlyList<Span> Setting(string name, string quick, string full)
         => new[] { S(name, Strong), S(quick, Good), S(full, Good) };
 
-    /// <summary>"    Job workers     threads that ...": the term in bold, its text wrapped beside it.</summary>
-    private static void Term(ConsoleUi ui, string term, string text)
-    {
-        const int width = 18;
-        var lines = ReportBuilder.Wrap(text, Math.Max(20, ui.Width - 4 - width));
-        for (int i = 0; i < lines.Count; i++)
-            ui.Line(S("    " + (i == 0 ? term : "").PadRight(width), Strong), S(lines[i], Text));
-    }
+    private static void Term(ConsoleUi ui, string term, string text) => ui.Term(term, text);
 
     /// <summary>"2 of the 10 PCs that measured it" from the tunes users sent in.</summary>
     private static string PriorityPcsText() => $"{PriorRules.Evidence.PriorityFaster} of the {PriorRules.Evidence.PriorityPcs} PCs that measured it";

@@ -10,7 +10,7 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// Every saved report (menu 9 and 'reports'): tunes, graphics API tests, CPU affinity tests, A/B tests and match
+/// Every saved report (menu 11 and 'reports'): tunes, graphics API tests, CPU affinity tests, A/B tests and match
 /// recordings, grouped and newest first. Pick one to see it; 0 goes back.
 /// </summary>
 public static class ReportsCommand
@@ -204,7 +204,7 @@ public static class ReportsCommand
             }
             ShowPage(ui, entries, page * perPage, perPage, withoutRuns);
             if (pages > 1)
-                ui.Line(S($"     page {page + 1} of {pages}:  ", Dim), Chip(" N ", Theme.Cyan), S(" next  ", Text), Chip(" P ", Theme.Cyan), S(" previous", Text));
+                ui.Line(S($"     Page {page + 1} of {pages}:  ", Dim), Chip(" N ", Theme.Cyan), S(" Next  ", Text), Chip(" P ", Theme.Cyan), S(" Previous", Text));
             ui.Line(S("     "), Chip(" 0 ", Theme.Shade(Theme.Of(Dim), 0.9)), S("  " + (ui.InMenu ? "Back to the menu" : "Exit"), Strong));
             ui.Line();
             string? choice = ui.AskLine($"   {ui.G.Arrow} Show report number: ")?.Trim().ToLowerInvariant();
@@ -252,15 +252,15 @@ public static class ReportsCommand
             int kw = entries.Count >= 100 ? 3 : entries.Count >= 10 ? 2 : 1;
             string key = " " + (i + 1).ToString(CultureInfo.InvariantCulture).PadLeft(kw) + " ";
             string when = When(e.CreatedUtc).PadRight(14);
-            string title = Fit(e.Title, titleWidth - 2).PadRight(titleWidth);
+            string title = Fit(UiText.Cap(e.Title), titleWidth - 2).PadRight(titleWidth);
             string version = e.Version.Length > 0 && !e.Version.StartsWith(current + ".", StringComparison.Ordinal) && e.Version != current
                 ? "v" + string.Join('.', e.Version.Split('.').Take(2)) : "";
-            string tail = e.Status.Length > 0 ? "  " + e.Status : "";
+            string tail = e.Status.Length > 0 ? "  " + UiText.Cap(e.Status) : "";
             string ver = version.Length > 0 ? "  " + version : "";
             int room = ui.Width - 5 - key.Length - 2 - when.Length - title.Length - tail.Length - ver.Length;
             // The number as a chip, tinted along the brand gradient down the list.
             var tint = Theme.BrandAt(entries.Count <= 1 ? 0 : (double)i / (entries.Count - 1));
-            ui.Line(S("     "), Chip(key, tint), S("  " + when, Dim), S(title, Strong), S(Fit(e.Headline, room), ToneColor(e.Tone)),
+            ui.Line(S("     "), Chip(key, tint), S("  " + when, Dim), S(title, Strong), S(Fit(UiText.Cap(e.Headline), room), ToneColor(e.Tone)),
                 S(tail, ToneColor(e.StatusTone)), S(ver, Dim));
         }
         ui.Line();

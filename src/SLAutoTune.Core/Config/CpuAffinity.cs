@@ -329,7 +329,7 @@ public static class CpuAffinity
         bool kinds = cpu.IsHybrid || cpu.IsMultiCcd || PCores(cpu, MinCoresForTest) != null || Ccd(cpu, MinCoresForTest) != null;
         if (!closer && !kinds)
         {
-            skip = "this CPU's cores are all of one kind, and keeping the game off the first core never measured faster on users' PCs (menu 4 " +
+            skip = "this CPU's cores are all of one kind, and keeping the game off the first core never measured faster on users' PCs (menu 5 " +
                    "measures it, or --affinity-check)";
             return null;
         }

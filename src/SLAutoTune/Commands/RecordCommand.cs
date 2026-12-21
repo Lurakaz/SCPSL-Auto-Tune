@@ -12,7 +12,7 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// Match recording (menu 6, 'record'; spec section 10): measures the frame rate of a real match on a server the
+/// Match recording (menu 7, 'record'; spec section 10): measures the frame rate of a real match on a server the
 /// player joins. It starts when the player joins a server or at the next round restart, and stops at the end of the
 /// round or when the player stops it. Only match time counts: loading screens and menus (read from the game's
 /// Player.log as they happen), the first seconds after a map loads, and time the game is not focused are left out.
@@ -379,10 +379,10 @@ public static class RecordCommand
             return $"{wait} ({where})   Enter stops";
         }
         string fpsText = fps > 0 ? string.Create(CultureInfo.InvariantCulture, $"{fps:0} FPS") : "";
-        string what = !focused ? "game not focused: left out"
-            : session.State != MatchState.InGame || settling ? where + ": left out"
-            : $"in a match  {fpsText}";
-        return $"Recording {Clock(now - t0)}   {what}   counted {Clock(counted)}   Enter stops";
+        string what = !focused ? "Game not focused: left out"
+            : session.State != MatchState.InGame || settling ? UiText.Cap(where) + ": left out"
+            : $"In a match  {fpsText}";
+        return $"Recording {Clock(now - t0)}   {what}   Counted {Clock(counted)}   Enter stops";
     }
 
     internal static void ShowSummary(ConsoleUi ui, RecordAnalysis.Summary s, string api, string config, string dir, string cpus = "", string priority = "")
@@ -407,7 +407,7 @@ public static class RecordCommand
             new[] { S(string.Create(ci, $"{s.IncludedMinutes:0.0} min of play counted"), Strong), S(string.Create(ci, $" ({s.Minutes:0.0} recorded, {api}{(config.Length > 0 ? ", " + config : "")})"), Dim) },
             new[] { S("FPS      ", Dim), S(string.Create(ci, $"avg {st.AvgFps:0.0}   1% low {st.Low1Fps:0.0}   0.1% low {st.Low01Fps:0.0}   worst frame {st.MaxMs:0} ms"), Text) },
             new[] { S("Hitches  ", Dim), S(string.Create(ci, $"{s.HitchesOver50Per10Min:0.0} over 50 ms and {s.HitchesOver100Per10Min:0.0} over 100 ms per 10 minutes"), ToneColor(good)) },
-            new[] { S("Left out ", Dim), S(left + $"; {s.RoundRestarts} round restart(s)", Dim) },
+            new[] { S("Left out ", Dim), S(left + $"; {s.RoundRestarts} round restart{(s.RoundRestarts == 1 ? "" : "s")}", Dim) },
             new[] { S("Started  ", Dim), S($"{s.Start}; stopped because {s.StoppedBy}", Dim) },
         };
         // The CPUs the game ran on: a CPU affinity launch option shows here, to compare recordings with and without it.
@@ -419,7 +419,7 @@ public static class RecordCommand
         if (s.Rounds.Count > 1)
         {
             foreach (var r in s.Rounds)
-                rows.Add(new[] { S(string.Create(ci, $"Round {r.Round,-3}  "), Dim),
+                rows.Add(new[] { S(string.Create(ci, $"Round {r.Round,-2} "), Dim),
                     S(string.Create(ci, $"{r.IncludedMinutes:0.0} min, avg {r.AvgFps:0.0}, 1% low {r.Low1Fps:0.0}, {r.HitchesOver100Per10Min:0.0} hitches over 100 ms per 10 min{(r.Complete ? "" : " (part of the round)")}"), Text) });
         }
         ui.Card("Recording result", good, rows);
@@ -441,11 +441,13 @@ public static class RecordCommand
                 }
                 catch { }
                 string prevSetup = string.Join(", ", new[] { prevApi, prevCpus }.Where(x => x.Length > 0));
-                ui.Line(S("    previous recording ", Dim), S(Path.GetFileName(prev) + (prevSetup.Length > 0 ? $" ({prevSetup})" : ""), Text),
+                ui.Line(S("    Previous recording ", Dim), S(Path.GetFileName(prev) + (prevSetup.Length > 0 ? $" ({prevSetup})" : ""), Text),
                     S(string.Create(ci, $": {p.HitchesOver50Per10Min:0.0} / {p.HitchesOver100Per10Min:0.0} hitches per 10 min, avg {p.Stats.AvgFps:0.0} FPS"), Dim));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
-        ui.Wrapped("    ", "Player count and map events change the average a lot: compare hitches per 10 minutes between recordings. Saved to " + dir, Dim);
+        ui.Line();
+        ui.Term("Comparing", "Player count and map events change the average a lot: compare hitches per 10 minutes between recordings.", Dim);
+        ui.Term("Saved to", dir, Dim);
     }
 }

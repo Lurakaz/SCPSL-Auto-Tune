@@ -47,7 +47,15 @@ public sealed class BenchRunner : IRunExecutor
         // A run must measure what it says: refuse a file the game would read differently (a line without '=').
         if (UnityBootReader.Problem(boot) is string problem) throw new InvalidDataException(problem);
         _c.Files.WriteBoot(boot);
-        _c.Files.WriteRegistry(GameFiles.WithApi(RestoreGuard.SnapshotRegistry(_c.Guard), cfg.Api));
+        var registry = GameFiles.WithApi(RestoreGuard.SnapshotRegistry(_c.Guard), cfg.Api);
+        if (!string.IsNullOrEmpty(cfg.GameSettings))
+        {
+            // The game settings test: the run's video settings (values the game itself wrote) on top of the snapshot.
+            var reg = RegistryTxtDocument.Parse(registry);
+            GameVideoSettings.ApplyTo(reg, cfg.GameSettings);
+            registry = reg.ToBytes();
+        }
+        _c.Files.WriteRegistry(registry);
         return boot;
     }
 
@@ -242,6 +250,17 @@ public sealed class BenchRunner : IRunExecutor
             var startLog = PlayerLogParser.ParseFile(playerLog, completeLinesOnly: true);
             o.GameVersion = startLog.GameVersion;
             o.UnityVersion = startLog.UnityVersion;
+            if (GpuChoice.OtherGpuUsed(_c.Profile, startLog.Renderer) is string otherGpu)
+            {
+                // Every run is on that GPU, so the comparison still holds; but the game is far slower than it can be.
+                o.Notes.Add(otherGpu);
+                if (!_c.OtherGpuNoted)
+                {
+                    _c.OtherGpuNoted = true;
+                    _c.Ui.Warn(otherGpu + ". Windows chooses the GPU for each program: after this session, set SCPSL.exe to 'High performance' " +
+                               "(Windows fixes, menu 9) and the game uses the faster one.");
+                }
+            }
             if (CheckRequested(cfg, appliedDoc, startLog, o) is string early)
                 return Reject(o, early);
             if (CpusProblem(cfg, client, o, atStart: true) is string cpus)

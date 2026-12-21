@@ -206,12 +206,12 @@ public static class UiDemo
         Commands.PriorityCommand.StatusCard(ui, state, exe, measured, cpus);
         Commands.PriorityCommand.Conflicts(ui, new List<Priority.GamePriorityConflicts.Conflict>
         {
-            new(Priority.GamePriorityConflicts.Kind.ProcessLasso, "Process Lasso (running now)",
-                "rules for SCPSL.exe: CPU priority normal; CPU affinity 0,0-15. Process Lasso sets them when the game starts, and both programs would set the game's priority",
-                "set Game priority's settings again each time Process Lasso changes them back (better: remove the SCPSL.exe rules in Process Lasso)"),
-            new(Priority.GamePriorityConflicts.Kind.LaunchOptionCpus, "your Steam launch options",
-                "start the game on CPUs 0-15 (start /affinity FFFF), and Game priority would keep it on CPUs 2-15",
-                "move the game to CPUs 2-15 a second after it starts (better: remove '/affinity FFFF' from the launch option)"),
+            Priority.GamePriorityConflicts.LassoConflict(new[]
+            {
+                new Core.Util.ForeignPriorityRules.Rule("CPU priority", "DefaultPriorities", "normal", true, false),
+                new Core.Util.ForeignPriorityRules.Rule("CPU affinity", "DefaultAffinitiesEx", "0,0-15", false, true),
+            }, running: true),
+            Priority.GamePriorityConflicts.LaunchCpusConflict("", 0xFFFF, 0xFFFC),
         });
         return 0;
     }

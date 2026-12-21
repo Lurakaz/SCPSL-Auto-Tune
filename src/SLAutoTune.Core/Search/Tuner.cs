@@ -659,14 +659,14 @@ public sealed class Tuner
         {
             res.Outcome = AffinityOutcome.NotMeasured;
             res.Note = $"not measured: another program kept setting the game's priority ({left.PriorityLeft}), so the runs measured the game " +
-                       "the way it sets it; close that program and run the CPU affinity & priority test (menu 4) to measure high priority";
+                       "the way it sets it; close that program and run the CPU affinity & priority test (menu 5) to measure high priority";
             _ui.Phase("High priority", "skipped: " + res.Note[14..]);
             Save();
             return;
         }
         Save();
         _ui.Phase("High priority", $"The result at normal vs at high priority ({GamePriority.Words}). One quick round; a full comparison " +
-                                   "only if it looks faster or smoother. It changes nothing by itself: Game priority (menu 7) sets it when you play.");
+                                   "only if it looks faster or smoother. It changes nothing by itself: Game priority (menu 8) sets it when you play.");
         var ids = new List<string>();
         string title = "the result at normal vs at high priority";
         try
@@ -686,7 +686,7 @@ public sealed class Tuner
         _ui.Outcome(res.Outcome switch
         {
             AffinityOutcome.Faster => $"the game at high priority: {res.Note}. The boot.config result stays as it is; Game priority (offered with the " +
-                                      "result, menu 7) sets high priority when you play",
+                                      "result, menu 8) sets high priority when you play",
             AffinityOutcome.Failed or AffinityOutcome.NotMeasured => res.Note,
             _ => $"no clear gain at high priority: {res.Note}",
         });

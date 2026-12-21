@@ -40,7 +40,7 @@ public static class WarmupCommand
             return 0;
         }
 
-        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game) || BenchSession.RefuseIf15(app, game)) return 1;
         if (BenchSession.RefuseIfOtherAccount(app)) return 1;
         var files = new GameFiles(game);
         var api = files.CurrentApi() ?? GraphicsApi.DX11;
@@ -65,7 +65,7 @@ public static class WarmupCommand
             new[] { ConsoleUi.S("What      ", ConsoleUi.Dim), ConsoleUi.S("one pass over every room, role, item and effect, so the driver caches every shader the game needs", ConsoleUi.Text) },
             new[] { ConsoleUi.S("Time      ", ConsoleUi.Dim), ConsoleUi.S("about 8 minutes; don't touch the mouse or keyboard meanwhile", ConsoleUi.Text) },
             new[] { ConsoleUi.S("When      ", ConsoleUi.Dim), ConsoleUi.S("after GPU driver or game updates (the cache is per driver and per game build)", ConsoleUi.Text) },
-            new[] { ConsoleUi.S("Your game ", ConsoleUi.Dim), ConsoleUi.S("boot.config and registry.txt are restored afterwards", ConsoleUi.Text) },
+            new[] { ConsoleUi.S("Files     ", ConsoleUi.Dim), ConsoleUi.S("Your boot.config and registry.txt are restored afterwards", ConsoleUi.Text) },
         });
         ui.ConfirmStart("start the shader warm-up");
         app.ClosedForSession = HookCheck.BeforeSession(app, game);

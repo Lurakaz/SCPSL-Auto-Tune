@@ -58,11 +58,15 @@ public static class TuneSummary
 
     public static string Title(TuneState s) => KindOf(s) switch
     {
-        "bench" => "A/B test",
+        "bench" => IsSettingsTest(s) ? "game settings test" : "A/B test",
         "apitest" => "graphics API test",
         "affinity" => s.Priority != null ? "CPU affinity and priority test" : "CPU affinity test",
         _ => $"{s.Mode.ToString().ToLowerInvariant()} tune",
     };
+
+    /// <summary>An A/B test of in-game video settings (the game settings test): its B sets registry.txt settings.</summary>
+    public static bool IsSettingsTest(TuneState s) =>
+        s.Comparisons.Any(c => c.Phase == "bench" && c.Candidates.Any(x => !string.IsNullOrEmpty(x.Config.GameSettings)));
 
     // ---- CPU clock ------------------------------------------------------------------------------------
 
@@ -400,8 +404,8 @@ public static class TuneSummary
             var parts = new List<string>();
             foreach (var c in confirm.Candidates)
             {
-                string who = c.Config.IsStock ? "vs stock" : c.Config.IsCurrent ? "vs your settings" : "vs rule-based";
-                parts.Add(c.FailReason != null ? $"{who}: failed" : $"{who} {Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows");
+                string who = c.Config.IsStock ? "Against stock" : c.Config.IsCurrent ? "Against your settings" : "Against the rule-based config";
+                parts.Add(c.FailReason != null ? $"{who}: failed" : $"{who}: {Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows");
             }
             bool tunedStays = s.Final != null && confirm.Baseline.Hash == s.Final.Hash;
             string result = s.KeptCurrent ? "your settings kept"
@@ -439,14 +443,14 @@ public static class TuneSummary
         string reason = full != null && cand is { FailReason: null } ? ConfigText.Reason(full, cand) : "";
         string details = p.Outcome switch
         {
-            AffinityOutcome.Faster => string.Join("; ", nums) + ". Game priority (menu 7) sets it when you play",
+            AffinityOutcome.Faster => string.Join("; ", nums) + ". Game priority (menu 8) sets it when you play",
             AffinityOutcome.Failed or AffinityOutcome.NotMeasured or AffinityOutcome.Skipped or AffinityOutcome.Pending => p.Note,
             _ when nums.Count == 0 => p.Note,
             _ => (reason.Length > 0 ? reason + ": " : "") + string.Join("; ", nums),
         };
         if (p.Outcome != AffinityOutcome.Faster && cand != null && SmootherHint(cand))
             details += $". The 1% and 0.1% lows were better in every round ({Pct(cand.Decision.MeanLow01Pct)} 0.1% lows): fewer stutters, " +
-                       "perhaps; the CPU affinity and priority test (menu 4) measures it with more rounds";
+                       "perhaps; the CPU affinity and priority test (menu 5) measures it with more rounds";
         return new StepRow("High priority", "normal vs high priority", result, tone, details);
     }
 
@@ -484,7 +488,7 @@ public static class TuneSummary
         };
         if (a.Outcome != AffinityOutcome.Faster && cand != null && SmootherHint(cand))
             details += $". The 1% and 0.1% lows were better in every round ({Pct(cand.Decision.MeanLow01Pct)} 0.1% lows): fewer stutters, " +
-                       "perhaps; the CPU affinity and priority test (menu 4) measures it with more rounds";
+                       "perhaps; the CPU affinity and priority test (menu 5) measures it with more rounds";
         return new StepRow("CPU affinity", tried, result, tone, details);
     }
 

@@ -175,7 +175,7 @@ public static class GamePriorityService
         }
         else if (problem != null && File.Exists(LegacySettingsPath) && !File.Exists(SettingsPath))
         {
-            ui.Warn($"Game priority from an earlier version was removed ({problem}): turn it on again in menu 7 if you want it.");
+            ui.Warn($"Game priority from an earlier version was removed ({problem}): turn it on again in menu 8 if you want it.");
         }
         RemoveLegacy(legacyTask);
     }

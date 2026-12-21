@@ -149,6 +149,8 @@ internal static class Entry
             "affinity" => "CPU affinity & priority test",
             "warmup" => "Shader warm-up",
             "bench" => "A/B test",
+            "settingstest" => SettingsTestCommand.Title,
+            "windows" => "Windows fixes",
             _ => null,
         };
         try
@@ -175,6 +177,7 @@ internal static class Entry
             "apply" => ApplyCommand.Run(app),
             "restore" => RestoreCommand.Run(app),
             "bench" => await BenchCommand.RunAsync(app, ct),
+            "settingstest" => await SettingsTestCommand.RunAsync(app, ct),
             "apitest" => await ApiTestCommand.RunAsync(app, ct),
             "affinity" => await AffinityCommand.RunAsync(app, ct),
             "priority" => PriorityCommand.Run(app),
@@ -205,16 +208,18 @@ internal static class Entry
         ("1", "tune", new[] { "--quick" }, "Quick tune", QuickTime, "start here: tunes the graphics API you choose", "TUNE"),
         ("2", "tune", new[] { "--full" }, "Full tune", FullTime, "also compares Vulkan, DX12 and DX11", "TUNE"),
         ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~15-40 min", "which graphics API is fastest on your PC", "TEST"),
-        ("4", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h", "which CPU cores and priority are fastest", "TEST"),
-        ("5", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min", "removes Vulkan stutter after updates", "TEST"),
-        ("6", "record", Array.Empty<string>(), "Match recording", "", "your FPS in a real match on any server", "TEST"),
-        ("7", "priority", Array.Empty<string>(), "Game priority", "", "high priority (and faster cores) when you play", "PLAY"),
-        ("8", "detect", Array.Empty<string>(), "Detect my PC", "", "hardware, game files and the starting settings", "INFO"),
-        ("9", "reports", Array.Empty<string>(), "Reports", "", "every tune, test and recording so far", "INFO"),
-        ("10", "params", Array.Empty<string>(), "What gets tested", "", "the settings a tune changes, and how", "INFO"),
-        ("11", "restore", Array.Empty<string>(), "Restore original files", "", "undoes everything the tool changed", "MORE"),
-        ("12", "buildname", Array.Empty<string>(), "Build name", "", "your name in colour on the game's debug panel", "MORE"),
-        ("13", "crashes", Array.Empty<string>(), "Game crashes", "", "when SCP:SL crashed, and in which file", "MORE"),
+        ("4", "settingstest", Array.Empty<string>(), "Game settings test", "~15-20 min", "what an in-game setting costs in FPS", "TEST"),
+        ("5", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h", "which CPU cores and priority are fastest", "TEST"),
+        ("6", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min", "removes Vulkan stutter after updates", "TEST"),
+        ("7", "record", Array.Empty<string>(), "Match recording", "", "your FPS in a real match on any server", "TEST"),
+        ("8", "priority", Array.Empty<string>(), "Game priority", "", "high priority (and faster cores) when you play", "PLAY"),
+        ("9", "windows", Array.Empty<string>(), "Windows fixes", "", "the fast GPU, power plan, Game DVR and more", "PLAY"),
+        ("10", "detect", Array.Empty<string>(), "Detect my PC", "", "hardware, game files and the starting settings", "INFO"),
+        ("11", "reports", Array.Empty<string>(), "Reports", "", "every tune, test and recording so far", "INFO"),
+        ("12", "params", Array.Empty<string>(), "What gets tested", "", "the settings a tune changes, and how", "INFO"),
+        ("13", "restore", Array.Empty<string>(), "Restore original files", "", "undoes everything the tool changed", "MORE"),
+        ("14", "buildname", Array.Empty<string>(), "Build name", "", "your name in colour on the game's debug panel", "MORE"),
+        ("15", "crashes", Array.Empty<string>(), "Game crashes", "", "when SCP:SL crashed, and in which file", "MORE"),
         ("G", "gamedir", Array.Empty<string>(), "Game folder", "", "", "MORE"),
     };
 
@@ -293,8 +298,10 @@ internal static class Entry
                 string bootText = cfg.IsStock ? "Northwood's stock settings" : BootSummary(doc);
                 string apiText = (api ?? GraphicsApi.DX11).DisplayName() + (api == null ? " (default)" : "");
                 string mark = changed ? "  (changed by the tool)" : "";
-                bootText = Fit(bootText, ui.Width - 10 - apiText.Length - 17 - mark.Length);
-                ui.Line(S("   GAME   ", Dim), S(apiText, Strong), S($"  {ui.G.Dot}  boot.config: ", Dim), S(bootText, Text), S(mark, Dim));
+                // The 15.0 public beta: the tests refuse it, so say so up front.
+                string lineText = game.Line == SLAutoTune.Core.Util.GameLine.L15 ? $"SCP:SL 15.0 beta, not supported yet  {ui.G.Dot}  " : "";
+                bootText = Fit(bootText, ui.Width - 10 - lineText.Length - apiText.Length - 17 - mark.Length);
+                ui.Line(S("   GAME   ", Dim), S(lineText, Neutral), S(apiText, Strong), S($"  {ui.G.Dot}  boot.config: ", Dim), S(bootText, Text), S(mark, Dim));
                 // A build name (build-guid that isn't a GUID), drawn the way the game draws it.
                 string guid = UnityBootReader.Get(boot, "build-guid") ?? "";
                 if (guid.Length > 0 && !UnityRichText.LooksLikeGuid(guid))
@@ -324,7 +331,7 @@ internal static class Entry
             if (s != null && (s.Finished || (s.Aborted && s.Runs.Any(r => r.Counted))))
             {
                 var (text, tone) = TuneSummary.Headline(s);
-                string head = $"{TuneSummary.Title(s)}, {Day(s.CreatedUtc)}: ";
+                string head = $"{SLAutoTune.Core.Util.UiText.Cap(TuneSummary.Title(s))}, {Day(s.CreatedUtc)}: ";
                 string mark = s.Applied ? "  (applied)" : "";
                 ui.Line(S("   LAST   ", Dim), S(head, Text), S(Fit(text, ui.Width - 10 - head.Length - mark.Length), ToneColor(tone)), S(mark, Dim));
             }
@@ -332,7 +339,7 @@ internal static class Entry
         catch (Exception) { }
         if (app.Tool.LastApiMeasurement is { } m)
         {
-            string result = m.Recommended is { } r ? $"{r.DisplayName()} fastest" : "no API clearly faster";
+            string result = m.Recommended is { } r ? $"{r.DisplayName()} fastest" : "No API clearly faster";
             ui.Line(S("   APIS   ", Dim), S(result, Strong), S($"  (your {m.Source}, {m.When})", Dim));
         }
         try
@@ -345,7 +352,7 @@ internal static class Entry
                 if (settings.CpuMask != 0) parts.Add(CpuAffinity.Words(settings.CpuMask));
                 if (settings.KeepsBootConfig) parts.Add("boot.config kept");
                 ui.Line(S("   PRIO   ", Dim), S("Game priority on", Good),
-                    S($"  ({string.Join(", ", parts)}{(gp.AgentRunning ? "" : "; its task is not running now")}, menu 7)", Dim));
+                    S($"  ({string.Join(", ", parts)}{(gp.AgentRunning ? "" : "; its task is not running now")}, menu 8)", Dim));
                 // Keep boot.config stopped (the game's engine changed, the file is a link...): worth seeing at a glance.
                 if (settings.KeepsBootConfig && gp.Status?.BootConfigNote is string note)
                     ui.Line(S("          ", Dim), S(Fit("Keep boot.config: " + note, ui.Width - 10), Neutral));
@@ -358,7 +365,7 @@ internal static class Entry
     internal static void DrawMenu(App app, TuneState? unfinished)
     {
         var ui = app.Ui;
-        ui.Banner($"finds the fastest settings for SCP: Secret Laboratory on your PC {ui.G.Dot} v{App.Version}", "credits", App.Credits,
+        ui.Banner($"Finds the fastest settings for SCP: Secret Laboratory on your PC {ui.G.Dot} v{App.Version}", "Credits", App.Credits,
             SLAutoTune.Core.Config.PriorRules.Evidence.Slogan);
         ui.WindowIdle();
         ui.Rule();
@@ -499,7 +506,7 @@ internal static class Entry
     /// <summary>A menu row: the key as a chip, the title, how long it takes (a column of its own), and the note.</summary>
     private static void MenuRow(ConsoleUi ui, string key, string title, string time, Span note, Rgb tint)
         => ui.Line(S("     "), Chip($" {key,2} ", tint), S("  " + title.PadRight(25), Strong), S(time.PadRight(MenuTimeWidth), Text),
-            note with { Text = Fit(note.Text, ui.Width - (5 + 4 + 2 + 25 + MenuTimeWidth)) });
+            note with { Text = Fit(SLAutoTune.Core.Util.UiText.Cap(note.Text), ui.Width - (5 + 4 + 2 + 25 + MenuTimeWidth)) });
 
     /// <summary>True while the menu waits for a key: nothing runs, so Ctrl+C closes the tool.</summary>
     private static volatile bool _atMenuPrompt;
@@ -558,29 +565,33 @@ Tuning
        [--resume|--fresh] [--no-apply] [--no-priority-check] [--affinity-check|--no-affinity-check]
        [--game-priority|--no-game-priority] [--keep-boot-config] [--skip-shader-warmup] [--rounds N]
   apitest [--rounds N]         Vulkan, DX12 and DX11 compared, each with the settings that suit it (menu 3).
-  affinity [cpus ...]          Which CPU cores and priority are fastest (menu 4), or the sets you name:
+  affinity [cpus ...]          Which CPU cores and priority are fastest (menu 5), or the sets you name:
        [--no-priority]         "affinity 2-15 4-15" (CPU numbers as Task Manager shows them). Changes nothing
        [--priority-only]       by itself; offers Game priority.
   bench <configA> <configB>    A/B test (A B A B A). Configs like "vulkan,w4,m6", "dx11,w2,m3", "stock,vulkan",
                                "current", "current,nobatch", key=value pairs, "cpus=2-11", "prio=high".
+  settingstest [--rounds N]    What in-game video settings cost in FPS (menu 4): the game starts, you change
+       [--keep-a|--keep-b]     settings in it and quit, then your old (A) and new (B) settings are measured in
+                               turns. Afterwards you choose which to keep.
 
 Playing
-  priority [status|on|off]     Game priority (menu 7): high CPU, GPU and I/O priority and the faster CPU cores
+  priority [status|on|off]     Game priority (menu 8): high CPU, GPU and I/O priority and the faster CPU cores
        [--cpus <set>]          each time the game starts, from a scheduled task. --keep-boot-config also sets
        [--keep-boot-config]    your tuned boot.config lines again after a game update.
-  warmup                       Vulkan shader warm-up (~8 min, menu 5).
-  record [--minutes N]         Your FPS in a real match on any server (menu 6).
+  warmup                       Vulkan shader warm-up (~8 min, menu 6).
+  record [--minutes N]         Your FPS in a real match on any server (menu 7).
   apply --from <session|last>  Apply the result of a finished tune.
-  restore [--exact]            Undo everything the tool changed, Game priority included (menu 11).
+  restore [--exact]            Undo everything the tool changed, Game priority included (menu 13).
 
 Information
-  detect                       Your hardware, game files and the starting settings (menu 8).
-  reports                      Every saved report (menu 9); 'report' shows the last one again.
-  params [--all]               What a tune tests (menu 10); --all: every boot.config key the game reads.
-  crashes [--days N]           When the game crashed, and in which file (menu 13). No admin rights needed.
+  detect                       Your hardware, game files and the starting settings (menu 10).
+  reports                      Every saved report (menu 11); 'report' shows the last one again.
+  params [--all]               What a tune tests (menu 12); --all: every boot.config key the game reads.
+  crashes [--days N]           When the game crashed, and in which file (menu 15). No admin rights needed.
   gamedir [<folder>|auto]      The game folder the tool uses (menu G); 'auto' goes back to Steam's.
-  buildname [--name <text>]    Your name in colour on the game's debug panel (menu 12); --reset undoes it.
-  windows scan|apply|undo      Optional Windows fixes (reversible).
+  buildname [--name <text>]    Your name in colour on the game's debug panel (menu 14); --reset undoes it.
+  windows scan|apply|undo      Optional Windows fixes (menu 9, reversible): SCP:SL on the fast GPU of a PC with
+                               two, the power plan, Game DVR, NVIDIA's shader cache and more.
 
 Options
   --yes              answer yes to questions        --json            print the result as JSON
@@ -596,7 +607,7 @@ More options
   warmup     --backup-cache|--restore-cache (NVIDIA's shader cache)
   report     --session <dir>  --full-text
   buildname  --color <c>  --color2 <c>  --style solid|gradient|rainbow|plain  --bold  --italic
-  settings   the measured game-settings gains (--game-settings applies them)
+  settings   the game settings the tool can set (AnimationQuality on 14.x, hotkey icons); --game-settings sets them
   windows    resume [ids]
   every one  --server-dir <dir>  --port <n> (7790)  --rounds <n> (2)  --verbose
 

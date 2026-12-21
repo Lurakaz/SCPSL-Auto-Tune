@@ -289,12 +289,12 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     }
 
     /// <summary>A note inside a step: "    · message", dim, wrapped.</summary>
-    public void Note(string message) => Wrapped("    " + G.Dot + " ", "      ", message, Dim);
+    public void Note(string message) => Wrapped("    " + G.Dot + " ", "      ", UiText.Cap(message), Dim);
 
     /// <summary>The conclusion of a step: "    ► message".</summary>
     public void Outcome(string message)
     {
-        var lines = ReportBuilder.Wrap(message, Math.Max(20, Width - 6));
+        var lines = ReportBuilder.Wrap(UiText.Cap(message), Math.Max(20, Width - 6));
         for (int i = 0; i < lines.Count; i++)
             Line(S(i == 0 ? "    " + G.Arrow + " " : "      ", Accent), S(lines[i], Strong));
     }
@@ -312,7 +312,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     private void Marked(string mark, string message, ConsoleColor color)
     {
         string head = "  " + mark + " ";
-        var lines = ReportBuilder.Wrap(message, Math.Max(20, Width - head.Length));
+        var lines = ReportBuilder.Wrap(UiText.Cap(message), Math.Max(20, Width - head.Length));
         for (int i = 0; i < lines.Count; i++)
             Line(S(i == 0 ? head : new string(' ', head.Length), color), S(lines[i], color));
     }
@@ -322,8 +322,8 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     /// <summary>"  key          value", the value wrapped under itself when it is long.</summary>
     public void KeyValue(string key, string value, ConsoleColor? valueColor = null, int width = 24)
     {
-        string head = "  " + key.PadRight(Math.Max(width, key.Length + 2));
-        var lines = ReportBuilder.Wrap(value, Math.Max(20, Width - head.Length));
+        string head = "  " + UiText.Cap(key).PadRight(Math.Max(width, key.Length + 2));
+        var lines = ReportBuilder.Wrap(UiText.Cap(value), Math.Max(20, Width - head.Length));
         for (int i = 0; i < Math.Max(1, lines.Count); i++)
             Line(S(i == 0 ? head : new string(' ', head.Length), Dim), S(lines.Count == 0 ? "" : lines[i], valueColor ?? Text));
     }
@@ -406,7 +406,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         var spans = new List<Span> { S("  "), Chip(step, Theme.Cyan), new Span(head, Strong, null, null, true) };
         spans.AddRange(Fade(fill, Theme.Shade(Theme.Periwinkle, 0.75), Theme.Track, AccentDim));
         Line(spans.ToArray());
-        if (detail.Length > 0) Wrapped("    ", detail, Text);
+        if (detail.Length > 0) Wrapped("    ", UiText.Cap(detail), Text);
     }
 
     /// <summary>A smaller step inside a main step.</summary>
@@ -414,7 +414,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     {
         Line();
         Line(S("    " + G.Arrow + " ", Accent), S(title, Strong));
-        if (detail.Length > 0) Wrapped("      ", detail, Dim);
+        if (detail.Length > 0) Wrapped("      ", UiText.Cap(detail), Dim);
     }
 
     /// <summary>A plain heading for result sections ("WHAT WAS TESTED").</summary>
@@ -437,8 +437,21 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             Line(S((i == 0 ? first : rest) + lines[i], color));
     }
 
+    /// <summary>
+    /// "    Term              its text, wrapped beside it": a labelled line of an explanation, the term in bold and the
+    /// text beginning with a capital.
+    /// </summary>
+    public void Term(string term, string text, ConsoleColor? textColor = null, int width = 18, int indent = 4)
+    {
+        int w = Math.Max(width, term.Length + 2);
+        var lines = ReportBuilder.Wrap(UiText.Cap(text), Math.Max(20, Width - indent - w));
+        string pad = new(' ', indent);
+        for (int i = 0; i < lines.Count; i++)
+            Line(S(pad + (i == 0 ? term : "").PadRight(w), Strong), S(lines[i], textColor ?? Text));
+    }
+
     /// <summary>A bullet point with wrapped continuation lines.</summary>
-    public void Bullet(string text, ConsoleColor? color = null) => Wrapped("    " + G.Bullet + " ", "      ", text, color ?? Text);
+    public void Bullet(string text, ConsoleColor? color = null) => Wrapped("    " + G.Bullet + " ", "      ", UiText.Cap(text), color ?? Text);
 
     // ---- cards -------------------------------------------------------------------------------------------
 
@@ -468,8 +481,9 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         string chip = " " + title.ToUpperInvariant() + " ";
         Line();
         Line(S("  "), B(G.TL + G.H), Chip(chip, Theme.Of(color)), B(new string(G.H[0], Math.Max(1, w - 3 - chip.Length)) + G.TR));
-        foreach (var r in rows)
+        foreach (var row in rows)
         {
+            var r = CapRow(row);
             int len = r.Sum(x => x.Text.Length);
             var spans = new List<Span> { S("  "), B(G.V + " ") };
             if (len > w - 4)
@@ -496,9 +510,28 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         Line(S("  "), B(G.BL + new string(G.H[0], w - 2) + G.BR));
     }
 
+    /// <summary>
+    /// A card row with its text beginning in a capital: a sentence on its own, or the text after a label ("Config   "
+    /// then "vulkan w4 m6" stays: a config's name; "Applied  " then "no" becomes "No").
+    /// </summary>
+    private static Span[] CapRow(Span[] r)
+    {
+        if (r.Length == 1) return new[] { r[0] with { Text = UiText.Cap(r[0].Text) } };
+        if (r.Length >= 2 && r[0].Text.EndsWith(' ') && r[0].Text.Trim().Length > 0)
+        {
+            var c = (Span[])r.Clone();
+            c[1] = c[1] with { Text = UiText.Cap(c[1].Text) };
+            return c;
+        }
+        return r;
+    }
+
     /// <summary>A table with a header row and box lines. Cells wider than the space left are cut with "…".</summary>
     public void Table(IReadOnlyList<string> headers, IReadOnlyList<IReadOnlyList<Span>> rows, IReadOnlyList<bool>? rightAlign = null)
     {
+        // Headers and cells begin with a capital ("verdict" → "Verdict"; a config's name like "vulkan w4 m6" stays).
+        headers = headers.Select(UiText.Cap).ToList();
+        rows = rows.Select(r => (IReadOnlyList<Span>)r.Select(c => c with { Text = UiText.Cap(c.Text) }).ToList()).ToList();
         int n = headers.Count;
         var widths = new int[n];
         for (int i = 0; i < n; i++)
@@ -608,7 +641,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     private (string Mark, string Tail) RunParts(string mark, RunProgress p)
     {
         int w = WhatWidth;
-        string what = What(p);
+        string what = UiText.Cap(What(p));
         if (p.Attempt > 1) what += " (retry)";
         if (what.Length > w) what = what[..Math.Max(0, w - G.Ellipsis.Length)] + G.Ellipsis;
         string index = p.Role is "warmup" or "control" ? new string(' ', 5) : $"{p.IndexInBlock,2}/{p.BlockTotal,-2}";
@@ -769,14 +802,14 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
                 // Measured fine, but slowed down by something outside the game: shown, not counted.
                 var (dm, dr) = RunParts(G.Hollow, p);
                 spans.Add(S(dm + dr, Neutral));
-                spans.Add(S(string.Create(Ci, $"  {o.Stats.AvgFps,6:0.0} FPS  not counted"), Neutral));
+                spans.Add(S(string.Create(Ci, $"  {o.Stats.AvgFps,6:0.0} FPS  Not counted"), Neutral));
             }
             else if (!o.Ok && (o.FocusLost || o.Disturbed))
             {
                 // Not the setting's doing (someone used the PC, another program): measured again, never held against it.
                 var (dm, dr) = RunParts(G.Hollow, p);
                 spans.Add(S(dm + dr, Neutral));
-                spans.Add(S("  not counted: " + (o.FocusLost ? "the game window lost focus" + (o.FocusLostTo is string to ? " to " + to : "") : o.FailReason), Neutral));
+                spans.Add(S("  Not counted: " + (o.FocusLost ? "the game window lost focus" + (o.FocusLostTo is string to ? " to " + to : "") : o.FailReason), Neutral));
             }
             else if (!o.Ok)
             {
@@ -789,7 +822,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
                 var st = o.Stats;
                 var (mark, rest) = RunParts(G.Hollow, p);
                 spans.Add(S(mark + rest, Dim));
-                if (st != null) spans.Add(S(string.Create(Ci, $"  {st.AvgFps,6:0.0} FPS  not counted"), Dim));
+                if (st != null) spans.Add(S(string.Create(Ci, $"  {st.AvgFps,6:0.0} FPS  Not counted"), Dim));
             }
             else
             {
@@ -821,13 +854,13 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     public void ComparisonDone(ComparisonRecord c)
     {
         if (c.Candidates.Count == 0) return;
-        Line(S("    " + G.BL + G.H + " ", Dim), S("result", Dim));
+        Line(S("    " + G.BL + G.H + " ", Dim), S("Result", Dim));
         int labelWidth = Math.Min(34, Math.Max(12, c.Candidates.Max(x => Label(c, x).Length)));
         foreach (var cand in c.Candidates)
         {
             var (word, tone) = ConfigText.Verdict(c, cand);
             var color = ToneColor(tone);
-            string label = Label(c, cand);
+            string label = UiText.Cap(Label(c, cand));
             if (label.Length > labelWidth) label = label[..(labelWidth - G.Ellipsis.Length)] + G.Ellipsis;
             var spans = new List<Span> { S("      " + ToneMark(tone) + " ", color), S(label.PadRight(labelWidth), Strong) };
             if (cand.FailReason == null && cand.Rounds.Count > 0)
@@ -840,7 +873,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             }
             spans.Add(S("  " + word, color));
             Line(spans.ToArray());
-            Wrapped("          ", ConfigText.Reason(c, cand), Dim);
+            Wrapped("          ", UiText.Cap(ConfigText.Reason(c, cand)), Dim);
         }
         string outcome = c.Phase switch
         {
@@ -855,15 +888,15 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         if (outcome.Length > 0)
         {
             bool changed = c.Winner != null && c.Winner.Hash != c.Baseline.Hash && c.Phase is not ("confirm" or "extras-check");
-            Line(S("      " + G.Arrow + " ", Accent), S(outcome, changed ? Good : Strong));
+            Line(S("      " + G.Arrow + " ", Accent), S(UiText.Cap(outcome), changed ? Good : Strong));
         }
     }
 
     private static string Label(ComparisonRecord c, CandidateResult cand)
     {
         if (!cand.DecisionIsInverted) return ConfigText.Change(c.Baseline, cand.Config, brief: true);
-        if (cand.Config.IsStock) return "vs Northwood stock";
-        return c.Phase == "extras-check" ? "vs without fine-tuning" : "vs rule-based config";
+        if (cand.Config.IsStock) return "Tuned vs Northwood stock";
+        return c.Phase == "extras-check" ? "With vs without fine-tuning" : "Tuned vs rule-based config";
     }
 
     // ---- progress without runs (shader warm-up) -------------------------------------------------------------
@@ -1087,7 +1120,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         {
             bool d = i == defaultIndex;
             string key = " " + (i + 1).ToString(Ci).PadLeft(kw) + " ";
-            Line(S("     "), d ? Chip(key, Theme.Cyan) : S(key, Dim), S("  " + options[i].Label.PadRight(lw + 2), d ? Strong : Text), S(options[i].Note, Dim));
+            Line(S("     "), d ? Chip(key, Theme.Cyan) : S(key, Dim), S("  " + options[i].Label.PadRight(lw + 2), d ? Strong : Text), S(UiText.Cap(options[i].Note), Dim));
         }
         if (back) Line(S("     "), S(" " + "0".PadLeft(kw) + " ", Dim), S("  Back to the menu", Text));
         if (AssumeYes || Console.IsInputRedirected)

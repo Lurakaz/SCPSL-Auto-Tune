@@ -105,7 +105,7 @@ public static class TuneCommand
         var a = app.Args;
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
-        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game) || BenchSession.RefuseIf15(app, game)) return 1;
         if (BenchSession.RefuseIfOtherAccount(app)) return 1;
 
         var mode = a.Has("full") ? TuneMode.Full : TuneMode.Quick;
@@ -544,7 +544,7 @@ public static class TuneCommand
         };
         if (shaderWarmup)
             rows.Add(new[] { S("Shaders   ", Dim), S(cacheWarm ? "Vulkan's shader cache is already warm: no warm-up" : "a Vulkan shader warm-up first (about 8 minutes)", Text) });
-        rows.Add(new[] { S("Your game ", Dim), S("its files are restored after every run; the result is applied at the end (menu 11 undoes it)", Text) });
+        rows.Add(new[] { S("Files     ", Dim), S("Your files are restored after every run; the result is applied at the end (menu 13 undoes it)", Text) });
         rows.Add(new[] { S("Leave it  ", Dim), S("the game opens and closes by itself; using the PC only makes a run be measured again", Text) });
         rows.Add(new[] { S("Stop      ", Dim), S("Ctrl+C restores your files; resume later with R in the menu", Text) });
         ui.Card("Plan", Tone.Info, rows);
@@ -563,7 +563,7 @@ public static class BenchCommand
         }
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
-        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game) || BenchSession.RefuseIf15(app, game)) return 1;
         if (BenchSession.RefuseIfOtherAccount(app)) return 1;
         var profile = Detector.Detect(game, app.Tool);
         var files = new GameFiles(game);

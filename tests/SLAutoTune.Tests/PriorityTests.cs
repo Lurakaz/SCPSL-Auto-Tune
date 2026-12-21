@@ -202,12 +202,12 @@ public static class PriorityTests
             Run(Opts(), state, new SimExecutor(WithPriority(1.06), SimulationTests.Gauss1, 5400));
             T.Eq(AffinityOutcome.Faster, state.Priority!.Outcome, "faster");
             var row = TuneSummary.Steps(state).Single(r => r.Step == "High priority");
-            T.True(row.Tone == Tone.Good && row.Result.StartsWith("faster at high priority", StringComparison.Ordinal) && row.Details.Contains("Game priority (menu 7)", StringComparison.Ordinal),
+            T.True(row.Tone == Tone.Good && row.Result.StartsWith("faster at high priority", StringComparison.Ordinal) && row.Details.Contains("Game priority (menu 8)", StringComparison.Ordinal),
                 $"step row: {row.Result} / {row.Details}");
             string text = ReportBuilder.Text(state);
             string flat = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
             T.True(flat.Contains("Priority The game at high priority (CPU, GPU and I/O priority High, priority boost on): faster", StringComparison.Ordinal) &&
-                   flat.Contains("Game priority (menu 7) sets it each time the game starts", StringComparison.Ordinal), "text report: the finding and Game priority");
+                   flat.Contains("Game priority (menu 8) sets it each time the game starts", StringComparison.Ordinal), "text report: the finding and Game priority");
             T.True(text.Contains("High priority (quick check)", StringComparison.Ordinal), "text report: the comparisons");
             T.True(ReportBuilder.Html(state).Contains("<div>Priority</div>", StringComparison.Ordinal), "html report");
             var back = Json.Deserialize<TuneState>(Json.Serialize(state))!;
@@ -383,6 +383,12 @@ public static class PriorityTests
             T.Eq(5, rules.Count, "comments and other keys ignored");
             T.True(ForeignPriorityRules.ProcessLasso("DefaultPriorities=scpsl-launcher.exe,high,*.exe,normal").Single() is { Value: "normal" }, "*.exe matches, a longer name does not");
             T.True(ForeignPriorityRules.Matches(@"C:\Games\SCPSL.exe", "scpsl.exe") && !ForeignPriorityRules.Matches("scp?l.ex", "scpsl.exe"), "paths and wildcards");
+            // In words, as Game priority's conflicts show them.
+            T.Eq("CPU priority Above normal", ForeignPriorityRules.Words(rules.First(r => r.Setting == "CPU priority")), "words: CPU priority");
+            T.Eq("I/O priority High", ForeignPriorityRules.Words(rules.First(r => r.Setting == "I/O priority")), "words: I/O priority 3 is High");
+            T.Eq("CPUs 1-7", ForeignPriorityRules.Words(rules.First(r => r.Setting == "CPU affinity")), "words: group 0 left out");
+            T.Eq("CPUs 1-7 (group 1)", ForeignPriorityRules.Words(new ForeignPriorityRules.Rule("CPU affinity", "k", "1,1-7", false, true)), "words: another group named");
+            T.Eq("priority boost 1", ForeignPriorityRules.Words(rules.First(r => r.Setting == "priority boost")), "words: other settings as they are");
 
             // Rules that set what Game priority sets do not conflict.
             ForeignPriorityRules.Rule R(string setting, string value) => new(setting, "k", value, setting != "CPU affinity", setting == "CPU affinity");

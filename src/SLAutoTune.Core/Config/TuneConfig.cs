@@ -165,6 +165,14 @@ public sealed record TuneConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool HighPriority { get; init; }
 
+    /// <summary>
+    /// In-game video settings written into registry.txt for the run (the game settings test), in the form of
+    /// <see cref="GameVideoSettings.Encode"/>: values the game itself wrote. Null: registry.txt as the session started
+    /// (apart from the graphics API). Not a boot.config key.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GameSettings { get; init; }
+
     public static TuneConfig Stock(GraphicsApi api) => new()
     {
         Api = api,
@@ -227,7 +235,8 @@ public sealed record TuneConfig
                         $"api={Api.Id()};mode={ThreadingMode};w={Workers};bg={BackgroundWorkers};sync={JobsSync ?? "-"};gfxjobs={GfxJobs};spin={SpinTimeNs};batch={JobBatching}");
             string text = Extras.Length == 0 ? core : core + ";x=" + Extras;
             if (AffinityMask != 0) text += ";aff=" + CpuAffinity.Hex(AffinityMask);
-            return HighPriority ? text + ";" + GamePriority.Token : text;
+            if (HighPriority) text += ";" + GamePriority.Token;
+            return string.IsNullOrEmpty(GameSettings) ? text : text + ";gs=" + GameSettings;
         }
     }
 
@@ -264,6 +273,7 @@ public sealed record TuneConfig
             foreach (var t in ExtraTokens.Encode(ExtraSettings)) sb.Append(' ').Append(t);
             if (AffinityMask != 0) sb.Append(" aff=").Append(CpuAffinity.Hex(AffinityMask));
             if (HighPriority) sb.Append(' ').Append(GamePriority.Token);
+            if (!string.IsNullOrEmpty(GameSettings)) sb.Append(" +").Append(GameVideoSettings.Short(GameSettings));
             return sb.ToString();
         }
     }

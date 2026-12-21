@@ -30,10 +30,12 @@ public static class GamePriorityConflicts
     }
 
     /// <summary>
-    /// One conflict: where it comes from (<see cref="Source"/>), what it sets (<see cref="What"/>), and what overriding
-    /// it does, as a verb phrase ("remove these values ..."; <see cref="Override"/>, empty when there is nothing to choose).
+    /// One conflict: where it comes from (<see cref="Source"/>), what it sets (<see cref="Sets"/>), why that clashes
+    /// with Game priority (<see cref="Why"/>), what overriding it does, as a verb phrase ("remove these values";
+    /// <see cref="Override"/>, empty when there is nothing to choose), and the better fix, if any (<see cref="Better"/>).
     /// </summary>
-    public sealed record Conflict(Kind Kind, string Source, string What, string Override, List<SavedValue>? IfeoValues = null);
+    public sealed record Conflict(Kind Kind, string Source, string Sets, string Why, string Override, string Better = "",
+                                  List<SavedValue>? IfeoValues = null);
 
     private const string IfeoKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\SCPSL.exe";
 
@@ -54,44 +56,59 @@ public static class GamePriorityConflicts
                 _ => false,
             }).ToList();
             if (against.Count > 0 && lowering.Count > 0)
-                list.Add(new Conflict(Kind.Ifeo, "Windows' Image File Execution Options for SCPSL.exe (set by you, or by a tool such as Process Lasso's " +
-                                                 "'enforce by registry')",
-                    $"start the game (and the dedicated server, also SCPSL.exe) at {string.Join(", ", against)}",
-                    "remove these values (SCPSL Auto-Tune keeps them, and Restore puts them back)", lowering));
+                list.Add(new Conflict(Kind.Ifeo, "Windows' Image File Execution Options for SCPSL.exe",
+                    $"{AndList(against)} for SCPSL.exe as it starts (the game, and the dedicated server, also SCPSL.exe).",
+                    "Set by you, or by a tool such as Process Lasso's 'enforce by registry'. Windows applies them before Game priority can.",
+                    "remove these values (SCPSL Auto-Tune keeps them, and Restore puts them back)", IfeoValues: lowering));
         }
 
         var lasso = ProcessLassoRules().Where(r => ((r.Priority && wanted.HighPriority) || (r.Cpus && wanted.CpuMask != 0)) &&
                                                   ForeignPriorityRules.Differs(r, wanted.HighPriority, wanted.CpuMask)).ToList();
         if (lasso.Count > 0)
         {
-            bool running = Running("ProcessLasso", "ProcessGovernor");
-            list.Add(new Conflict(Kind.ProcessLasso, "Process Lasso" + (running ? " (running now)" : " (not running now, but its rules apply whenever it runs)"),
-                "rules for SCPSL.exe: " + string.Join("; ", lasso.Select(r => $"{r.Setting} {r.Value}".Trim())) + ". Process Lasso sets them when " +
-                "the game starts, and both programs would set the game's priority",
-                "set Game priority's settings again each time Process Lasso changes them back (better: remove the SCPSL.exe rules in Process Lasso)"));
+            list.Add(LassoConflict(lasso, Running("ProcessLasso", "ProcessGovernor")));
         }
 
         foreach (var (who, option) in SteamLaunchOptions())
         {
             var start = ForeignPriorityRules.LaunchOption(option);
             if (start.AffinityMask is ulong m && wanted.CpuMask != 0 && m != wanted.CpuMask)
-                list.Add(new Conflict(Kind.LaunchOptionCpus, $"your Steam launch options{who}",
-                    $"start the game on {CpuAffinity.Words(m)} (start /affinity {CpuAffinity.Hex(m)}), and Game priority would keep it on {CpuAffinity.Words(wanted.CpuMask)}",
-                    $"move the game to {CpuAffinity.Words(wanted.CpuMask)} a second after it starts (better: remove '/affinity " +
-                    $"{CpuAffinity.Hex(m)}' from the launch option)"));
+                list.Add(LaunchCpusConflict(who, m, wanted.CpuMask));
             if (start.Priority is string pr && pr != "high" && wanted.HighPriority)
                 list.Add(new Conflict(Kind.LaunchOptionPriority, $"your Steam launch options{who}",
-                    $"start the game at CPU priority {ForeignPriorityRules.StartPriorityName(pr)} (start /{pr})",
-                    $"set high priority a second after the game starts (better: remove '/{pr}' from the launch option)"));
+                    $"CPU priority {ForeignPriorityRules.StartPriorityName(pr)} for the game as it starts (start /{pr}).",
+                    "Game priority would run it at high priority.",
+                    "set high priority a second after the game starts",
+                    $"Remove '/{pr}' from the launch option."));
         }
 
         foreach (var (process, program) in PriorityPrograms)
             if (Running(process))
                 list.Add(new Conflict(Kind.OtherProgram, program + " (running now)",
-                    "can change programs' priorities and CPUs by rules SCPSL Auto-Tune cannot read; Game priority's status (menu 7) shows it when " +
-                    "something changed the game's after Game priority set them", ""));
+                    "Programs' priorities and CPUs, by rules SCPSL Auto-Tune cannot read.",
+                    "If it changes the game's after Game priority set them, Game priority's status (menu 8) shows it.", ""));
         return list;
     }
+
+    /// <summary>Process Lasso's <paramref name="rules"/> for the game, which differ from Game priority's.</summary>
+    public static Conflict LassoConflict(IEnumerable<ForeignPriorityRules.Rule> rules, bool running) =>
+        new(Kind.ProcessLasso, "Process Lasso" + (running ? " (running now)" : " (not running now, but its rules apply whenever it runs)"),
+            AndList(rules.Select(ForeignPriorityRules.Words).ToList()) + " for SCPSL.exe, each time the game starts.",
+            "Both programs would set the game's priority, and the last one wins.",
+            "set Game priority's settings again each time Process Lasso changes them back",
+            "Remove the SCPSL.exe rules in Process Lasso.");
+
+    /// <summary>A Steam launch option (<paramref name="who"/>: whose, or empty) that starts the game on other CPUs.</summary>
+    public static Conflict LaunchCpusConflict(string who, ulong launchMask, ulong wantedMask) =>
+        new(Kind.LaunchOptionCpus, $"your Steam launch options{who}",
+            $"{CpuAffinity.Words(launchMask)} for the game as it starts (start /affinity {CpuAffinity.Hex(launchMask)}).",
+            $"Game priority would keep it on {CpuAffinity.Words(wantedMask)}.",
+            $"move the game to {CpuAffinity.Words(wantedMask)} a second after it starts",
+            $"Remove '/affinity {CpuAffinity.Hex(launchMask)}' from the launch option.");
+
+    /// <summary>"a", "a and b", "a, b and c".</summary>
+    private static string AndList(IReadOnlyList<string> items) =>
+        items.Count <= 1 ? string.Join("", items) : string.Join(", ", items.Take(items.Count - 1)) + " and " + items[^1];
 
     /// <summary>Programs that change programs' priorities or CPUs while they run (process name, display name).</summary>
     private static readonly (string Process, string Program)[] PriorityPrograms =
@@ -115,9 +132,9 @@ public static class GamePriorityConflicts
         {
             var gp = GamePriorityService.Read(checkTask: false);
             if (gp.Status?.LastGame?.Pid == pid)
-                who.Add("Game priority's background task (menu 7), which should leave benchmark runs alone: please report this");
+                who.Add("Game priority's background task (menu 8), which should leave benchmark runs alone: please report this");
             else if (gp.On && gp.AgentRunning)
-                who.Add("perhaps Game priority's background task (menu 7, on now)");
+                who.Add("perhaps Game priority's background task (menu 8, on now)");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
         if (Running("ProcessGovernor", "ProcessLasso")) who.Add("Process Lasso (running)");

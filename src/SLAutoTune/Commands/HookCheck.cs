@@ -88,8 +88,9 @@ public static class HookCheck
             ui.Bullet($"{d} in the game's folder: the game loads it instead of Windows' own (ReShade or a mod loader). If runs crash, move it out of " +
                       "the folder for the session.");
         if (running.Count == 0) return closed;
-        ui.Wrapped("    ", "Programs that hook into the game are a common cause of crashed runs, and they add work to every frame. Closing them for the " +
-                           "session makes the runs safer and the results closer to the game alone; start them again afterwards.", Dim);
+        ui.Line();
+        ui.Term("Why close them", "They are a common cause of crashed runs, and they add work to every frame.", Dim);
+        ui.Term("For this session", "Closed, the runs are safer and closer to the game alone. Start them again afterwards.", Dim);
 
         bool canAsk = !ui.AssumeYes && !Console.IsInputRedirected && !app.Args.Has("json");
         if (!canAsk)

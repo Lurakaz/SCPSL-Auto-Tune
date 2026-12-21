@@ -21,7 +21,7 @@ public static class ApiTestCommand
         var a = app.Args;
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
-        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game) || BenchSession.RefuseIf15(app, game)) return 1;
         if (BenchSession.RefuseIfOtherAccount(app)) return 1;
 
         var profile = Detector.Detect(game, app.Tool);
@@ -56,7 +56,7 @@ public static class ApiTestCommand
                                              "an API that is clearly slower after the first round gets no more)", Text) },
             new[] { S("Baseline  ", Dim), S($"{configs[0].Api.DisplayName()} ({(current == null ? "the game's default, which it uses now" : "the API you play with now")}): " +
                                              "every other API is compared with it, and a tie keeps it", Text) },
-            new[] { S("Your game ", Dim), S("boot.config and the API setting are restored after the test; nothing changes unless you say so at the end", Text) },
+            new[] { S("Files     ", Dim), S("Your boot.config and API setting are restored after the test; nothing changes unless you say so at the end", Text) },
         });
 
         ui.ConfirmStart("start the graphics API test");

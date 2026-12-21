@@ -60,14 +60,14 @@ public static class ReportBuilder
         "each set, so slow drift cancels out.",
         "The benchmark runs with nothing else open. In real play Discord, a browser, voice chat and overlays need CPU time " +
         "too, and keeping the game off some cores can matter more there than here. To check it in real matches, record a " +
-        "few with the setting and a few without it (Match recording, menu 6) and compare their hitches.",
+        "few with the setting and a few without it (Match recording, menu 7) and compare their hitches.",
     };
 
     /// <summary>What the benchmark cannot show about high priority (for sessions that measured it).</summary>
     public const string PriorityHow =
         "High priority (" + GamePriority.Words + ") matters most when other programs want the CPU, the disk or the GPU at " +
         "the same time as the game; the benchmark runs with nothing else open, so it can show less than real play does. " +
-        "Game priority (menu 7) sets it each time the game starts.";
+        "Game priority (menu 8) sets it each time the game starts.";
 
     /// <summary>The lines of <see cref="AffinityTestHow"/>, and <see cref="PriorityHow"/> when the session measured high priority.</summary>
     public static IEnumerable<string> AffinityTestHowFor(TuneState s)
@@ -78,7 +78,7 @@ public static class ReportBuilder
     /// Steam launch option (which follows on a line of its own).
     /// </summary>
     public const string KeepCpusHow =
-        "boot.config cannot set this. Game priority (menu 7) keeps the game on these CPUs each time it starts; or, without it, use a " +
+        "boot.config cannot set this. Game priority (menu 8) keeps the game on these CPUs each time it starts; or, without it, use a " +
         "Steam launch option.";
 
     /// <summary>How the API test session ran (shader warm-up only when it actually ran).</summary>
@@ -227,7 +227,7 @@ public static class ReportBuilder
         if (s.Affinity is { Outcome: AffinityOutcome.Faster } fa)
             AppendLaunchOption(sb, "  CPU affinity ", AffinityFinding(fa) + " " + KeepCpusHow, fa.LaunchOption);
         if (s.Priority is { Outcome: AffinityOutcome.Faster } fp)
-            AppendWrapped(sb, "  Priority     ", "               ", PriorityFinding(fp) + " Game priority (menu 7) sets it each time the game starts.", 100);
+            AppendWrapped(sb, "  Priority     ", "               ", PriorityFinding(fp) + " Game priority (menu 8) sets it each time the game starts.", 100);
         sb.AppendLine(s.Applied
             ? $"  Applied      yes (see the changes below). Undo: {UndoCommand}"
             : $"  Applied      no. Apply with: scpsl-auto-tune apply --from \"{SessionName(s)}\"");
@@ -270,7 +270,7 @@ public static class ReportBuilder
     /// </summary>
     public static string? AffinityAdvice(TuneState s)
         => s.Affinity is { Outcome: AffinityOutcome.Faster } a
-            ? AffinityFinding(a) + " boot.config cannot set this. Game priority (menu 7) keeps the game on these CPUs each time it starts; or, " +
+            ? AffinityFinding(a) + " boot.config cannot set this. Game priority (menu 8) keeps the game on these CPUs each time it starts; or, " +
               "without it: " + CpuAffinity.SteamHowTo(a.LaunchOption)
             : null;
 
@@ -348,7 +348,7 @@ public static class ReportBuilder
         if (s.Priority is { Outcome: AffinityOutcome.Faster })
         {
             sb.AppendLine();
-            AppendWrapped(sb, "  High priority: ", "                 ", "Game priority (menu 7) sets it each time the game starts.", 100);
+            AppendWrapped(sb, "  High priority: ", "                 ", "Game priority (menu 8) sets it each time the game starts.", 100);
         }
         sb.AppendLine();
         foreach (var line in AffinityTestHowFor(s)) AppendWrapped(sb, "  ", "  ", line, 100);
@@ -534,7 +534,7 @@ public static class ReportBuilder
             if (s.Affinity is { Outcome: AffinityOutcome.Faster } aff)
                 sb.Append("<div>CPU affinity</div><div>").Append(E(AffinityFinding(aff))).Append(' ').Append(KeepCpusHtml(aff.LaunchOption)).Append("</div>");
             if (s.Priority is { Outcome: AffinityOutcome.Faster } prio)
-                sb.Append("<div>Priority</div><div>").Append(E(PriorityFinding(prio))).Append(" Game priority (menu 7) sets it each time the game starts.</div>");
+                sb.Append("<div>Priority</div><div>").Append(E(PriorityFinding(prio))).Append(" Game priority (menu 8) sets it each time the game starts.</div>");
             sb.Append("<div>Applied</div><div>").Append(s.Applied ? "yes &middot; undo with <code>" + UndoCommand + "</code>" : "no &middot; apply with <code>scpsl-auto-tune apply --from \"" + E(SessionName(s)) + "\"</code>").Append("</div></div>");
         }
         else if (kind == "tune" && s.Aborted)
@@ -702,14 +702,14 @@ public static class ReportBuilder
         if (rows.FirstOrDefault(r => r.Result.Best) is { } best)
             sb.Append("<p><b>To use it:</b> ").Append(KeepCpusHtml(best.Result.LaunchOption)).Append("</p>");
         if (s.Priority is { Outcome: AffinityOutcome.Faster })
-            sb.Append("<p><b>High priority:</b> Game priority (menu 7) sets it each time the game starts.</p>");
+            sb.Append("<p><b>High priority:</b> Game priority (menu 8) sets it each time the game starts.</p>");
         foreach (var line in AffinityTestHowFor(s)) sb.Append("<div class=\"dim\">").Append(E(line)).Append("</div>");
         sb.Append("</div>");
     }
 
     /// <summary>How to keep the game on some CPUs when you play (HTML): Game priority, or the Steam launch option.</summary>
     private static string KeepCpusHtml(string launchOption)
-        => "boot.config cannot set this. Game priority (menu 7) keeps the game on these CPUs each time it starts; or, without it, in Steam, " +
+        => "boot.config cannot set this. Game priority (menu 8) keeps the game on these CPUs each time it starts; or, without it, in Steam, " +
            "right-click SCP: Secret Laboratory &gt; Properties &gt; General &gt; Launch Options and enter <code>" + E(launchOption) +
            "</code> (keep any options you already use after <code>%command%</code>). A console window may flash when the game starts. Clear " +
            "the launch option to undo it, if the game no longer starts, and before you change the CPU or turn SMT/Hyper-Threading on or off.";

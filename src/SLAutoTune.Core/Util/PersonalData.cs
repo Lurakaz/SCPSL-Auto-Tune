@@ -98,7 +98,7 @@ public sealed partial class PersonalData
 
     /// <summary>
     /// Player.log's "Build: ..." and "Build GUID: ..." lines: the game prints boot.config's build-guid there, which holds a
-    /// build name instead of the game's GUID when you set one (Build name, menu 12).
+    /// build name instead of the game's GUID when you set one (Build name, menu 14).
     /// </summary>
     [GeneratedRegex(@"^(Build(?: GUID)?: )(.+?)(\r?)$", RegexOptions.Multiline)]
     private static partial Regex BuildLine();

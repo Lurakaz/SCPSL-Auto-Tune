@@ -50,6 +50,18 @@ public sealed class BenchSession
     /// True (after an error message) when the game would read boot.config differently from the tool: a line without
     /// '=' hides the next line's setting, so runs would not measure what they say.
     /// </summary>
+    /// <summary>
+    /// SCP:SL 15.0 (the public beta) is not supported yet: its LabAPI 2 refuses the benchmark plugin. True, with the way
+    /// back to 14.x, when the game is on it (read from its engine build, Unity 6000.4).
+    /// </summary>
+    public static bool RefuseIf15(App app, GameInstall game)
+    {
+        if (game.Line != GameLine.L15) return false;
+        app.Ui.Error("Your game is on SCP:SL 15.0 (the public beta), which the benchmark does not support yet.");
+        app.Ui.Note("To tune or test, put the game back on the public branch: in Steam, right-click SCP: Secret Laboratory, Properties, Betas: None.");
+        return true;
+    }
+
     public static bool RefuseIfMisread(App app, GameInstall game)
     {
         string? problem;
@@ -190,8 +202,9 @@ public sealed class BenchSession
         Func<Task>? afterRestore, CancellationToken ct, ScenarioSettings? scenario = null)
     {
         var ui = App.Ui;
+        if (RefuseIf15(App, Game)) return 1;
         var files = new GameFiles(Game);
-        string serverDir = ServerManager.ResolveDir(App.Args.Get("server-dir"), App.Tool);
+        string serverDir = ServerManager.ResolveDir(App.Args.Get("server-dir"), App.Tool, Game.Line);
         int port = App.Args.GetInt("port", ServerManager.DefaultPort);
         var server = new ServerManager(serverDir, port, ui, SessionDir);
         // One filter for the server's log and the game's: a name the one prints is hidden in the other too, and the
@@ -202,7 +215,14 @@ public sealed class BenchSession
         server.Privacy = privacy;
         ClearClientLogs();
 
-        if (!await server.EnsureInstalledAsync(ct)) return 1;
+        if (!await server.EnsureInstalledAsync(Game, App.Tool, ct)) return 1;
+        if (server.Line == GameLine.L15)
+        {
+            // --server-dir on a 15.0 server: its LabAPI 2 refuses the plugin.
+            ui.Error($"The dedicated server in {serverDir} is SCP:SL 15.0, which the benchmark does not support yet. Use a 14.x server " +
+                     "(Steam: Properties, Betas: None), or leave --server-dir out.");
+            return 1;
+        }
         App.Tool.ServerDir = serverDir;
         App.Tool.Save();
         var plugin = ServerManager.EmbeddedPlugin();

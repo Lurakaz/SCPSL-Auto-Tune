@@ -20,6 +20,33 @@ public sealed class GameInstall
 
     public bool IsValid => File.Exists(ExePath) && File.Exists(BootConfigPath);
 
+    /// <summary>The game's engine build, "6000.4.11f1 (...)" (UnityPlayer.dll), or null.</summary>
+    public string? UnityVersion => Platform.GameEngine.Version(ExePath);
+
+    /// <summary>The SCP:SL line of this game (14: 14.x, 15: 15.0 and later), from its engine build; null if unknown.</summary>
+    public int? Line => Core.Util.GameLine.FromUnityVersion(UnityVersion);
+
+    /// <summary>
+    /// The Steam branch the game is on ("" = the public one, also for a folder outside Steam), from its app manifest:
+    /// the dedicated server is installed from the branch of the same name.
+    /// </summary>
+    public string Branch
+    {
+        get
+        {
+            try
+            {
+                if (LibraryDir.Length == 0) return "";
+                var acf = Path.Combine(LibraryDir, "steamapps", $"appmanifest_{AppId}.acf");
+                if (!File.Exists(acf)) return "";
+                var root = Vdf.Parse(File.ReadAllText(acf));
+                string key = (root.Get("AppState", "UserConfig", "BetaKey") ?? root.Get("AppState", "MountedConfig", "BetaKey") ?? "").Trim();
+                return key.Equals("public", StringComparison.OrdinalIgnoreCase) ? "" : key;
+            }
+            catch (Exception) { return ""; }
+        }
+    }
+
     public static string? SteamPath()
     {
         try

@@ -1,6 +1,7 @@
 using System.Globalization;
 using SLAutoTune.Core.Config;
 using SLAutoTune.Core.Report;
+using SLAutoTune.Core.Util;
 using SLAutoTune.Core.Search;
 using static SLAutoTune.UI.ConsoleUi;
 
@@ -46,7 +47,7 @@ public static class ResultView
             if (ReportBuilder.KeptSettings(s) is string keptText)
                 rows.Add(new[] { S("         ", Dim), S($"({keptText})", Text) });
             if (s.FinalVsCurrentPct is double vc && !s.KeptCurrent && s.FinalVsStockPct is double vs)
-                rows.Add(new[] { S("vs stock ", Dim), S($"{(vs >= 0 ? "+" : "")}{vs.ToString("0.0", Ci)}% average FPS vs Northwood's stock boot.config", Text) });
+                rows.Add(new[] { S("Stock    ", Dim), S($"{(vs >= 0 ? "+" : "")}{vs.ToString("0.0", Ci)}% average FPS vs Northwood's stock boot.config", Text) });
             rows.Add(new[] { S("Applied  ", Dim), s.KeptCurrent
                 ? S("nothing to change: your boot.config stays as it is", Neutral)
                 : s.Applied ? S("yes: active the next time you start SCP:SL", Good) : S("no (see Next below)", Neutral) });
@@ -82,10 +83,10 @@ public static class ResultView
             foreach (var r in steps)
             {
                 ui.Line(S("    " + ui.ToneMark(r.Tone) + " ", ToneColor(r.Tone)), S(r.Step.PadRight(24, '.') + " ", Text),
-                    S(r.Result, r.Tone == Tone.Good ? Good : r.Tone == Tone.Bad ? Bad : Strong));
-                if (r.Details.Length > 0) ui.Wrapped("        ", r.Details, Dim);
+                    S(UiText.Cap(r.Result), r.Tone == Tone.Good ? Good : r.Tone == Tone.Bad ? Bad : Strong));
+                if (r.Details.Length > 0) ui.Wrapped("        ", UiText.Cap(r.Details), Dim);
             }
-            ui.Line(S($"    {ui.G.Up} faster setting found   {ui.G.Same} kept (nothing clearly faster)   {ui.G.Fail} failed   {ui.G.Dot} not tested", Dim));
+            ui.Line(S($"    {ui.G.Up} Faster setting found   {ui.G.Same} Kept (nothing clearly faster)   {ui.G.Fail} Failed   {ui.G.Dot} Not tested", Dim));
         }
 
         if (s.Applied && s.AppliedChanges.Count > 0)
@@ -101,14 +102,14 @@ public static class ResultView
         else if (s.Final != null) next.Add(($"Apply this result: scpsl-auto-tune apply --from \"{sessionDir}\"", null));
         if (s.Affinity is { Outcome: AffinityOutcome.Faster } faster)
             next.Add(($"Optional: keep the game on {faster.Title} (CPUs {faster.Cpus}), which measured faster. boot.config cannot do that: Game priority " +
-                      "(menu 7) does it each time the game starts; or, without it, use a Steam launch option.", faster.LaunchOption));
+                      "(menu 8) does it each time the game starts; or, without it, use a Steam launch option.", faster.LaunchOption));
         if (s.Priority is { Outcome: AffinityOutcome.Faster })
-            next.Add(("Optional: run the game at high priority, which measured faster: Game priority (menu 7) sets it each time the game starts.", null));
+            next.Add(("Optional: run the game at high priority, which measured faster: Game priority (menu 8) sets it each time the game starts.", null));
         if (s.Final is { } f && f.Api.IsModern())
-            next.Add(($"{f.Api.DisplayName()} compiles shaders the first time it needs them: after GPU driver or game updates, run the shader warm-up (menu 5, 'scpsl-auto-tune warmup') so the first matches don't stutter.", null));
+            next.Add(($"{f.Api.DisplayName()} compiles shaders the first time it needs them: after GPU driver or game updates, run the shader warm-up (menu 6, 'scpsl-auto-tune warmup') so the first matches don't stutter.", null));
         if (!s.Finished && s.Runs.Any(r => r.Counted) && IsActiveSession(sessionDir))
             next.Insert(0, ("Continue this tune later: menu R, or 'scpsl-auto-tune tune --resume'. Finished comparisons are kept; the interrupted one runs again.", null));
-        next.Add(($"Undo everything: {ReportBuilder.UndoCommand} (menu 11), or Steam > Verify integrity of game files.", null));
+        next.Add(($"Undo everything: {ReportBuilder.UndoCommand} (menu 13), or Steam > Verify integrity of game files.", null));
         next.Add(($"Full report: {Path.Combine(sessionDir, "report.html")}", null));
         foreach (var (text, option) in next)
         {
@@ -153,15 +154,24 @@ public static class ResultView
             var faster = ab.Verdict == "B IS FASTER" ? ab.B : ab.Verdict == "B IS SLOWER" ? ab.A : null;
             if (faster is { AffinityMask: not 0 })
                 LaunchOption(ui, $"The faster config keeps the game on {CpuAffinity.Words(faster.AffinityMask)}, which boot.config cannot do: Game " +
-                                 "priority (menu 7) can, each time the game starts; or, without it, use a Steam launch option.",
+                                 "priority (menu 8) can, each time the game starts; or, without it, use a Steam launch option.",
                     CpuAffinity.LaunchOption(faster.AffinityMask));
             if (faster is { HighPriority: true })
-                ui.Bullet("The faster config runs the game at high priority, which boot.config cannot do: Game priority (menu 7) sets it each time the game starts.");
+                ui.Bullet("The faster config runs the game at high priority, which boot.config cannot do: Game priority (menu 8) sets it each time the game starts.");
         }
+        Footnote(ui, s, sessionDir, null);
+    }
+
+    /// <summary>The end of a test's result: what counts as noise on this PC, and where the full report is.</summary>
+    private static void Footnote(ConsoleUi ui, TuneState s, string sessionDir, string? settings)
+    {
         var n = TuneSummary.Noise(s);
-        ui.Wrapped("    ", (n != null
-            ? $"{Cap(n.Value)}, so differences under about {n.MinGainPct.ToString("0.0", Ci)}% are noise. "
-            : "Differences under about 1.5% are within run-to-run noise. ") + "Full report: " + Path.Combine(sessionDir, "report.html"), Dim);
+        ui.Line();
+        if (settings != null) ui.Term("Settings", settings, Dim);
+        ui.Term("Noise", n != null
+            ? $"{Cap(n.Value)}, so differences under about {n.MinGainPct.ToString("0.0", Ci)}% are noise."
+            : "Differences under about 1.5% are within run-to-run noise.", Dim);
+        ui.Term("Full report", Path.Combine(sessionDir, "report.html"), Dim);
     }
 
     public static void ApiTest(ConsoleUi ui, TuneState s, string sessionDir)
@@ -186,12 +196,7 @@ public static class ResultView
                 S(r.Verdict, ToneColor(r.Tone)),
             }).ToList(),
             new[] { true, false, false, true, true, true, false });
-        var noise = TuneSummary.Noise(s);
-        ui.Wrapped("    ", "Each API ran with the settings that suit it on this PC. " +
-                           (noise != null
-                               ? $"{Cap(noise.Value)}, so differences under about {noise.MinGainPct.ToString("0.0", Ci)}% are noise. "
-                               : "Differences under about 1.5% are within run-to-run noise. ") +
-                           "Full report: " + Path.Combine(sessionDir, "report.html"), Dim);
+        Footnote(ui, s, sessionDir, "Each API ran with the settings that suit it on this PC.");
         if (pick.Api == GraphicsApi.DX12) ui.Warn(ConfigText.Dx12Caveat);
     }
 
@@ -242,13 +247,13 @@ public static class ResultView
 
         ui.Heading("Next");
         if (rows.FirstOrDefault(r => r.Result.Best) is { } best)
-            LaunchOption(ui, $"Keep the game on {TuneSummary.SetWords(best.Result)}: boot.config cannot do that. Game priority (menu 7) does it each " +
+            LaunchOption(ui, $"Keep the game on {TuneSummary.SetWords(best.Result)}: boot.config cannot do that. Game priority (menu 8) does it each " +
                              "time the game starts; or, without it, use a Steam launch option.", best.Result.LaunchOption);
         if (prio?.Result.Outcome == AffinityOutcome.Faster)
-            ui.Bullet("Run the game at high priority: Game priority (menu 7) sets it each time the game starts.");
+            ui.Bullet("Run the game at high priority: Game priority (menu 8) sets it each time the game starts.");
         if (rec != null || prio != null)
             ui.Bullet("The benchmark runs with nothing else open; in real play other programs need CPU time too. To check a setting " +
-                      "in real matches, record a few with it and a few without (Match recording, menu 6) and compare their hitches.");
+                      "in real matches, record a few with it and a few without (Match recording, menu 7) and compare their hitches.");
         ui.Bullet($"Full report: {Path.Combine(sessionDir, "report.html")}");
     }
 

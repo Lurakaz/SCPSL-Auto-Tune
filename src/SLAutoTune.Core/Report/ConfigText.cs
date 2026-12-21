@@ -39,7 +39,8 @@ public static class ConfigText
     public static string Describe(TuneConfig c)
     {
         string text = c.AffinityMask == 0 ? DescribeSettings(c) : DescribeSettings(c) + ", " + AffinityWords(c.AffinityMask);
-        return c.HighPriority ? text + ", " + PriorityWords(true) : text;
+        if (c.HighPriority) text += ", " + PriorityWords(true);
+        return string.IsNullOrEmpty(c.GameSettings) ? text : text + ", game settings: " + GameVideoSettings.Words(c.GameSettings);
     }
 
     /// <summary>
@@ -97,6 +98,8 @@ public static class ConfigText
         if (settings != "same settings") parts.Add(settings);
         if (c.AffinityMask != b.AffinityMask) parts.Add(AffinityWords(c.AffinityMask, brief));
         if (c.HighPriority != b.HighPriority) parts.Add(PriorityWords(c.HighPriority, brief));
+        if ((c.GameSettings ?? "") != (b.GameSettings ?? ""))
+            parts.Add(string.IsNullOrEmpty(c.GameSettings) ? "the game settings of A" : (brief ? "" : "game settings: ") + GameVideoSettings.Words(c.GameSettings));
         return parts.Count == 0 ? "same settings" : string.Join(", ", parts);
     }
 
@@ -376,7 +379,7 @@ public static class ConfigText
     public static readonly string Dx12Caveat =
         $"DirectX 12 was slower than DirectX 11 in {Config.PriorRules.Evidence.Dx12Slower} of {Config.PriorRules.Evidence.Dx12VsDx11Tunes} " +
         "tunes users sent in, and a benchmark win does not always feel the same in real matches. Play a few rounds with it and compare " +
-        "a match recording (menu 6, 'scpsl-auto-tune record') with one on your old API before you keep it.";
+        "a match recording (menu 7, 'scpsl-auto-tune record') with one on your old API before you keep it.";
 
     public static string Pct(double v) => DecisionRule.Fmt(v);
 }

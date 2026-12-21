@@ -156,9 +156,11 @@ public sealed class GameFiles
 
     // ---- registry.txt helpers ----------------------------------------------------------------------
 
-    public GraphicsApi? CurrentApi()
+    public GraphicsApi? CurrentApi() => ApiOf(ReadRegistry());
+
+    /// <summary>The graphics API a registry.txt's bytes set (null: not set, the game's default DirectX 11).</summary>
+    public static GraphicsApi? ApiOf(byte[]? reg)
     {
-        var reg = ReadRegistry();
         if (reg == null) return null;
         try
         {

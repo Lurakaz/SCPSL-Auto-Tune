@@ -195,7 +195,7 @@ public static class PriorRules
             string word = p.Cpu.CcdWord;
             w.Add($"{p.Cpu.L3Domains.Count} {word}s, each with its own L3 cache: job workers are sized to one {word} ({p.Cpu.SizingCores} cores). " +
                   (ccd?.Kind == CpuAffinity.KindCcd
-                      ? $"A tune ends by measuring the game kept on {ccd.Title} (CPU affinity); Game priority (menu 7) can keep it there."
+                      ? $"A tune ends by measuring the game kept on {ccd.Title} (CPU affinity); Game priority (menu 8) can keep it there."
                       : $"Keeping the game on one {word} (CPU affinity) must be done when it starts: boot.config cannot do it."));
         }
         if (p.Os.HvciRunning == true)

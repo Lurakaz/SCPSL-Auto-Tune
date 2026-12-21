@@ -9,7 +9,7 @@ using static SLAutoTune.UI.ConsoleUi;
 namespace SLAutoTune.Commands;
 
 /// <summary>
-/// priority [status|on|off] (menu 7): Game priority, which runs SCP:SL at high priority (CPU, GPU and I/O priority
+/// priority [status|on|off] (menu 8): Game priority, which runs SCP:SL at high priority (CPU, GPU and I/O priority
 /// High, priority boost on) and optionally on some CPUs each time it starts, and keeps the tuned boot.config after game
 /// updates (Keep boot.config), through a background task. Shows its state, what it did the last time the game started,
 /// the latest measurements and conflicting settings; turns it on (asking before it overrides a conflicting setting) or off.
@@ -224,7 +224,18 @@ public static class PriorityCommand
     {
         if (conflicts.Count == 0) return;
         ui.Heading("Settings that conflict with Game priority");
-        foreach (var c in conflicts) ui.Bullet($"{Cap(c.Source)}: {c.What}." + (c.Override.Length > 0 ? $" Turning Game priority on asks whether to {c.Override}." : ""));
+        foreach (var c in conflicts)
+            Conflict(ui, c, c.Override.Length > 0 ? $"Asks whether to {c.Override}." : null);
+    }
+
+    /// <summary>One conflict: where it comes from, then what it sets, why it clashes and what to do, one per line.</summary>
+    public static void Conflict(ConsoleUi ui, GamePriorityConflicts.Conflict c, string? whenOn)
+    {
+        ui.Line(S("    " + ui.G.Bullet + " ", Dim), S(Cap(c.Source), Strong));
+        ui.Term("Sets", c.Sets, null, 12, 6);
+        if (c.Why.Length > 0) ui.Term("Conflict", c.Why, null, 12, 6);
+        if (whenOn != null) ui.Term("Turning on", whenOn, Dim, 12, 6);
+        if (c.Better.Length > 0) ui.Term("Better", c.Better, null, 12, 6);
     }
 
     /// <summary>Game priority's card: on or off, what it sets, the last game start, the latest measurements.</summary>
@@ -241,13 +252,13 @@ public static class PriorityCommand
             {
                 var st = state.Status;
                 if (st?.BootConfigNote is string note)
-                    rows.Add(new[] { S("Kept      ", Dim), S("boot.config " + note + (st.BootConfigNoteUtc is DateTime nu ? $" ({Day(nu)})" : ""), Neutral) });
+                    rows.Add(new[] { S("Kept      ", Dim), S("Your boot.config " + note + (st.BootConfigNoteUtc is DateTime nu ? $" ({Day(nu)})" : ""), Neutral) });
                 else if (st?.BootConfigSetUtc is DateTime set)
-                    rows.Add(new[] { S("Kept      ", Dim), S($"boot.config: tuned lines set again {Day(set)} ({st.BootConfigChanges?.Count ?? 0} line" +
+                    rows.Add(new[] { S("Kept      ", Dim), S($"Your tuned boot.config lines, set again {Day(set)} ({st.BootConfigChanges?.Count ?? 0} line" +
                                                                 (st.BootConfigChanges?.Count == 1 ? "" : "s") + ")" +
                                                                 (st.BootConfigAfterStart ? ", after the game had started: they counted from its next start" : ""), Text) });
                 else
-                    rows.Add(new[] { S("Kept      ", Dim), S("boot.config: no game update has reset it since", Dim) });
+                    rows.Add(new[] { S("Kept      ", Dim), S("Your tuned boot.config: no game update has reset it since", Dim) });
             }
             if (!GamePrioritySettings.SamePath(s.GameExe, gameExe))
                 rows.Add(new[] { S("Game      ", Dim), S($"set up for {s.GameExe}, but the game is now in {gameExe}: turn it on again", Bad) });
@@ -274,14 +285,23 @@ public static class PriorityCommand
         if (state.Problem != null) rows.Add(new[] { S("Problem   ", Dim), S(state.Problem, Bad) });
         if (state.Status?.Problem is string ap) rows.Add(new[] { S("Problem   ", Dim), S(ap, Bad) });
         rows.Add(new[] { S("Measured  ", Dim), S(measured is { } m ? "high priority " + m.Words()
-            : "high priority not measured yet (every tune checks it; menu 4 measures it with more rounds)", Text) });
+            : "high priority not measured yet (every tune checks it; menu 5 measures it with more rounds)", Text) });
         if (cpus is { } cm)
             rows.Add(new[] { S("          ", Dim), S(cm.Faster ? $"CPUs: the game was faster kept on {cm.Title} (CPUs {cm.Cpus}) ({cm.Source})"
                 : $"CPUs: no set of CPUs was clearly faster ({cm.Source})", Text) });
         ui.Card("Game priority", state.On ? Tone.Good : Tone.Info, rows);
-        ui.Wrapped("    ", $"{Cap(GamePriority.Title)} is {GamePriority.Words}: {GamePriority.Why}. A scheduled task ({Core.Util.GamePriorityTask.Name}) " +
-                           "sets it, and the CPUs if chosen, each time the game starts; it leaves the dedicated server and SCPSL Auto-Tune's benchmark runs alone. " +
-                           "Keep boot.config sets your tuned boot.config lines again when a game update puts the game's own file back.", Dim);
+        HowItWorks(ui);
+    }
+
+    /// <summary>What Game priority does, one labelled line each: what high priority is, when it is set, what it leaves alone.</summary>
+    public static void HowItWorks(ConsoleUi ui)
+    {
+        ui.Heading("How it works");
+        ui.Term("High priority", GamePriority.Words + ".");
+        ui.Term("What it does", GamePriority.Why + ".");
+        ui.Term("When", $"Each time the game starts, a scheduled task ({Core.Util.GamePriorityTask.Name}) sets it, and the CPUs if you chose them.");
+        ui.Term("Left alone", "The dedicated server and SCPSL Auto-Tune's own benchmark runs.");
+        ui.Term("Keep boot.config", "Sets your tuned boot.config lines again when a game update puts the game's own file back.");
     }
 
     private static string Day(DateTime utc) => utc.ToLocalTime().ToString("MMM d, HH:mm", System.Globalization.CultureInfo.InvariantCulture);

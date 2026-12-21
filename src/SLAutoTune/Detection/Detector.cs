@@ -20,12 +20,13 @@ public static unsafe class Detector
 
         var cpuTask = Task.Run(() => Safe(() => DetectCpu(), new CpuInfo(), warnings, "CPU"));
         var ramTask = Task.Run(() => Safe(() => DetectRam(), new RamInfo(), warnings, "RAM"));
-        var gpuTask = Task.Run(() => Safe(() => DetectGpu(), new GpuInfo(), warnings, "GPU"));
+        var gpuTask = Task.Run(() => Safe(() => DetectGpus(), new List<GpuInfo>(), warnings, "GPU"));
         var osTask = Task.Run(() => Safe(() => DetectOs(), new OsInfo(), warnings, "OS"));
         Task.WaitAll(cpuTask, ramTask, gpuTask, osTask);
         p.Cpu = cpuTask.Result;
         p.Ram = ramTask.Result;
-        p.Gpu = gpuTask.Result;
+        p.Gpus = gpuTask.Result;
+        p.Gpu = p.Gpus.FirstOrDefault() ?? new GpuInfo { Name = "unknown" };
         p.Os = osTask.Result;
 
         if (p.Gpu.Vendor == GpuVendor.Nvidia)
@@ -37,6 +38,10 @@ public static unsafe class Detector
 
         if (includeGame && game != null)
             p.Game = Safe(() => DetectGame(game, state), null, warnings, "game");
+        if (p.Game != null && game != null && GpuChoice.OtherGpuUsed(p, p.Game.LastLogRenderer) is string other &&
+            !GpuChoice.IsHighPerformance(Safe(() => WindowsModule.GpuPreferenceFix.Current(Path.GetFullPath(game.ExePath)), null, warnings, "GPU setting")))
+            warnings.Add(other + ". Windows chooses the GPU for each program: set SCPSL.exe to 'High performance' (Windows fixes, menu 9) " +
+                         "and the game uses the faster one.");
 
         lock (warnings) p.Warnings.AddRange(warnings);
         p.Warnings.AddRange(PriorRules.ProfileWarnings(p));
@@ -94,7 +99,10 @@ public static unsafe class Detector
 
     // ---- GPU (display adapter class key) ---------------------------------------------------------
 
-    public static GpuInfo DetectGpu()
+    public static GpuInfo DetectGpu() => DetectGpus().FirstOrDefault() ?? new GpuInfo { Name = "unknown" };
+
+    /// <summary>Every GPU Windows has a driver for, the fastest first (NVIDIA, then AMD, then Intel; most memory first).</summary>
+    public static List<GpuInfo> DetectGpus()
     {
         var gpus = new List<GpuInfo>();
         using var cls = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
@@ -135,11 +143,10 @@ public static unsafe class Detector
                 catch { }
             }
         }
-        if (gpus.Count == 0) return new GpuInfo { Name = "unknown" };
         // Prefer the discrete GPU: NVIDIA, then AMD, then Intel; largest VRAM first.
         return gpus.OrderBy(g => g.Vendor switch { GpuVendor.Nvidia => 0, GpuVendor.Amd => 1, GpuVendor.Intel => 2, _ => 3 })
                    .ThenByDescending(g => g.VramMB)
-                   .First();
+                   .ToList();
     }
 
     /// <summary>"32.0.15.6201" -> "562.01".</summary>
@@ -219,6 +226,7 @@ public static unsafe class Detector
         gi.UnityVersion = log.UnityVersion;
         gi.GameVersion = log.GameVersion;
         gi.LastLogApi = log.Device;
+        gi.LastLogRenderer = log.Renderer;
         var supported = UnityKeyScanner.Scan(game, state);
         gi.SupportedManagedKeys = ManagedKeys.All.Where(supported.Contains).ToList();
         var doc = BootConfigDocument.Parse(files.ReadBoot());

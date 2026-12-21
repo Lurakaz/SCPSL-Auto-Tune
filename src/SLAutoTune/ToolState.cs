@@ -36,6 +36,10 @@ public sealed class ToolState
     public List<string> SessionHistory { get; set; } = new();
     public bool ServerConfigured { get; set; }
     public string ServerDir { get; set; } = "";
+    /// <summary>The game's Steam build when the tool's own server (SteamCMD) was last updated: a game update since means the server is updated too.</summary>
+    public string OwnServerForGameBuild { get; set; } = "";
+    /// <summary>The Steam branch the tool's own server was last installed from ("" = public).</summary>
+    public string OwnServerBranch { get; set; } = "";
     /// <summary>The SCP:SL folder set in the menu (Game folder, G) or with 'gamedir'; empty: found through Steam.</summary>
     public string GameDir { get; set; } = "";
     /// <summary>Extra-parameter keys the tool applied to boot.config (see ExtraLedger).</summary>

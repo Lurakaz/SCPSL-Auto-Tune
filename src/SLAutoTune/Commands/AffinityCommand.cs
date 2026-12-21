@@ -32,7 +32,7 @@ public static class AffinityCommand
         var a = app.Args;
         var game = BenchSession.LocateGameOrFail(app);
         if (game == null) return 1;
-        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game)) return 1;
+        if (BenchSession.RefuseIfClientRunning(app, game) || BenchSession.RefuseIfMisread(app, game) || BenchSession.RefuseIf15(app, game)) return 1;
         if (BenchSession.RefuseIfOtherAccount(app)) return 1;
 
         var profile = Detector.Detect(game, app.Tool);
@@ -249,10 +249,10 @@ public static class AffinityCommand
             : $"{runsMin} measured runs in turns: {turns}, {rounds} rounds ({Minutes(runsMin, warmup)})";
         rows.Add(new[] { S("Runs      ", Dim), S((warmup ? "Vulkan shader warm-up (~8 min), " : "") + "one unmeasured launch, then " + runsText, Text) });
         if (sets.Count > 0)
-            rows.Add(new[] { S("A winner  ", Dim), S($"set of CPUs is measured once more on fresh runs ({2 * rounds}-{2 * rounds + 1} runs, about " +
-                                                     $"{(int)Math.Round((2 * rounds + 1) * 2.2)} minutes) and counts only if it wins again", Text) });
-        rows.Add(new[] { S("Your game ", Dim), S("boot.config is restored after every run; the CPUs and priorities are only set for the test's runs. If " +
-                                                 "something is faster, the result says how to keep it when you play", Text) });
+            rows.Add(new[] { S("Winner    ", Dim), S($"A set of CPUs that wins is measured once more on fresh runs ({2 * rounds}-{2 * rounds + 1} runs, " +
+                                                     $"about {(int)Math.Round((2 * rounds + 1) * 2.2)} minutes) and counts only if it wins again", Text) });
+        rows.Add(new[] { S("Files     ", Dim), S("Your boot.config is restored after every run; the CPUs and priorities are only set for the test's " +
+                                                 "runs. If something is faster, the result says how to keep it when you play", Text) });
         ui.Card("Plan", Tone.Info, rows);
         if (!named && sets.Count > 0)
         {

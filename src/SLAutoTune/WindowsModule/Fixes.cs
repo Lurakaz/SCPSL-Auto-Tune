@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Win32;
 using SLAutoTune.Core.Model;
+using SLAutoTune.Core.Util;
 using SLAutoTune.Platform;
 
 namespace SLAutoTune.WindowsModule;
@@ -252,7 +253,7 @@ public sealed class GameDvrFix : Fix
 {
     public override string Id => "game-dvr-off";
     public override string Title => "Game DVR / background recording off";
-    public override string Effect => "hygiene";
+    public override string Effect => "Housekeeping: no FPS gain measured, nothing records in the background";
     public override string Explain => "Turns off Xbox Game Bar capture and background recording for the current user (HKCU). Undo restores the previous values.";
     public override FixKind Kind => FixKind.Hygiene;
 
@@ -291,8 +292,8 @@ public sealed class PowerPlanFix : Fix
     private static readonly Guid CpMinCores = new("0cc5b647-c1df-4637-891a-dec35c318583");
 
     public override string Id => "power-plan";
-    public override string Title => "High-performance power plan, core parking off";
-    public override string Effect => "hygiene";
+    public override string Title => "High-performance power plan";
+    public override string Effect => "Housekeeping: no FPS gain measured, the CPU stays ready";
     public override string Explain => "Switches from Balanced/Power saver to High performance and sets minimum unparked cores to 100%. Vendor or custom plans (AMD, Bitsum, OEM tools) are left alone. Undo restores the previous plan and value.";
     public override FixKind Kind => FixKind.Hygiene;
 
@@ -351,34 +352,73 @@ public sealed class PowerPlanFix : Fix
     }
 }
 
+/// <summary>
+/// Windows' per-program GPU setting for SCPSL.exe ("High performance", as Settings, System, Display, Graphics sets it),
+/// on PCs with more than one GPU: a game Windows puts on the integrated GPU runs several times slower.
+/// </summary>
+public sealed class GpuPreferenceFix : Fix
+{
+    private readonly string _gameExe;
+
+    public GpuPreferenceFix(string? gameExe) => _gameExe = string.IsNullOrEmpty(gameExe) ? "" : Path.GetFullPath(gameExe);
+
+    public override string Id => "gpu-preference";
+    public override string Title => "SCP:SL on the fast GPU";
+    public override string Effect => "on PCs with two GPUs: the game on the dedicated GPU instead of the integrated one (often several times the FPS)";
+    public override string Explain => "Sets SCPSL.exe to 'High performance' in Windows' graphics settings (Settings, System, Display, Graphics): " +
+                                      "Windows then starts it on the faster GPU. Only for your Windows account; undo puts the setting back as it was.";
+    public override FixKind Kind => FixKind.Gain;
+
+    /// <summary>What Windows has set for SCPSL.exe now (null: nothing, Windows decides).</summary>
+    public static string? Current(string gameExe)
+    {
+        if (gameExe.Length == 0) return null;
+        using var k = Registry.CurrentUser.OpenSubKey(GpuChoice.PreferencesKey);
+        return k?.GetValue(gameExe) as string;
+    }
+
+    public override FixStatus Detect(SystemProfile p)
+    {
+        if (_gameExe.Length == 0) return new FixStatus(false, "unknown (SCP:SL not found)");
+        int gpus = p.Gpus.Count;
+        if (gpus < 2) return new FixStatus(false, gpus == 1 ? $"one GPU ({p.Gpu.Name})" : "unknown");
+        string? now = Current(_gameExe);
+        if (GpuChoice.IsHighPerformance(now)) return new FixStatus(false, "High performance", $"{gpus} GPUs");
+        string renderer = p.Game?.LastLogRenderer ?? "";
+        if (GpuChoice.OtherGpuUsed(p, renderer) is string other)
+            return new FixStatus(true, now == null ? "Windows decides" : now.TrimEnd(';'), other);
+        if (renderer.Length > 0 && GpuChoice.Same(renderer, p.Gpu.Name))
+            return new FixStatus(false, now == null ? "Windows decides" : now.TrimEnd(';'), $"SCP:SL ran on {p.Gpu.Name} last time");
+        // Not known which GPU the game used: setting it is still worth it (and changes nothing when Windows already picks the fast one).
+        return new FixStatus(true, now == null ? "Windows decides" : now.TrimEnd(';'), $"{gpus} GPUs; which one the game used last is not known");
+    }
+
+    public override UndoRecord Apply(SystemProfile p)
+    {
+        if (_gameExe.Length == 0) throw new InvalidOperationException("SCP:SL was not found");
+        var r = new UndoRecord { FixId = Id, AppliedUtc = DateTime.UtcNow };
+        var saved = SavedValue.Read("HKCU", GpuChoice.PreferencesKey, _gameExe);
+        r.Registry.Add(saved);
+        using var k = Registry.CurrentUser.CreateSubKey(GpuChoice.PreferencesKey, writable: true);
+        k.SetValue(_gameExe, GpuChoice.WithHighPerformance(saved.Existed ? saved.Data : null), RegistryValueKind.String);
+        r.Extra["warning"] = "Takes effect the next time the game starts.";
+        return r;
+    }
+
+    public override bool Verify(SystemProfile p) => GpuChoice.IsHighPerformance(Current(_gameExe));
+}
+
 public static class FixCatalog
 {
-    public static List<Fix> All(ToolState tool, string gameBuild, string pipelineKey = "") => new()
+    public static List<Fix> All(ToolState tool, string gameBuild, string pipelineKey = "", string? gameExe = null) => new()
     {
         new RamExpoFix(),
+        new GpuPreferenceFix(gameExe),
         new HvciFix(),
         new PrioritySeparationFix(),
         new NvShaderCacheFix(),
         new ShaderWarmupFix(tool, gameBuild, pipelineKey),
         new GameDvrFix(),
         new PowerPlanFix(),
-    };
-
-    /// <summary>Measured useless or harmful on one PC (not in users' tunes): shown, never offered as gains.</summary>
-    public static readonly (string What, string Measured)[] NotOffered =
-    {
-        ("CPU affinity / pinning", "-3...-4% there; the tunes and the CPU affinity and priority test measure it on yours"),
-        ("High process priority", "-2% there; the tunes and the CPU affinity and priority test measure it on yours, Game priority sets it"),
-        ("Main-thread pinning", "-1...-3%"),
-        ("Game Mode off", "no gain"),
-        ("Timer-resolution tools", "no gain"),
-        ("C-states off", "-1%, lower boost"),
-        ("EPP 0", "-1.4%"),
-        ("HAGS on/off", "no gain"),
-        ("Resizable BAR on/off", "no gain"),
-        ("Interrupt (MSI) affinity moves", "no gain"),
-        ("Removing NVIDIA 'RM...' registry flags", "no gain"),
-        ("FSO compatibility layers", "no gain"),
-        ("Vulkan overlay layer env vars", "no gain"),
     };
 }

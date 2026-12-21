@@ -53,12 +53,12 @@ public static class GameFolderCommand
         ui.Line();
         if (shown.Length == 0)
         {
-            ui.Line(S("    Now     ", Dim), S("not found: Steam has no SCP: Secret Laboratory install this tool can see", Neutral));
+            ui.Line(S("    Now     ", Dim), S("Not found: Steam has no SCP: Secret Laboratory install this tool can see", Neutral));
             return;
         }
         ui.Line(S("    Now     ", Dim), S(shown, Strong), S($"   ({from})", Dim));
         if (game == null)
-            ui.Line(S("            ", Dim), S("not usable: " + (GameInstall.Problem(shown) ?? "the game was not found there"), Neutral));
+            ui.Line(S("            ", Dim), S("Not usable: " + (GameInstall.Problem(shown) ?? "the game was not found there"), Neutral));
         else if (game.BuildId.Length > 0)
             ui.Line(S("            ", Dim), S($"Steam build {game.BuildId}", Dim));
         if ((chosen || cmdLine) && steam != null && !GamePrioritySettings.SamePath(steam, shown))
@@ -110,7 +110,7 @@ public static class GameFolderCommand
             var gp = Priority.GamePriorityService.Read(checkTask: false);
             var game = app.LocateGame();
             if (gp.Installed && gp.Settings is { GameExe.Length: > 0 } s && game != null && !GamePrioritySettings.SamePath(s.GameExe, game.ExePath))
-                app.Ui.Warn($"Game priority (menu 7) still works on {s.GameExe}. Turn it on again there to move it to this folder.");
+                app.Ui.Warn($"Game priority (menu 8) still works on {s.GameExe}. Turn it on again there to move it to this folder.");
         }
         catch (Exception) { }
     }

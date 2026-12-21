@@ -49,7 +49,8 @@ public static class WindowsCommand
         string sub = app.Args.Positionals.FirstOrDefault()?.ToLowerInvariant() ?? "scan";
         var ids = app.Args.Positionals.Skip(1).Select(s => s.ToLowerInvariant()).ToList();
         var game = app.LocateGame();
-        var profile = Detector.Detect(game, app.Tool, includeGame: false);
+        // The game part too: which GPU the game last ran on (the GPU fix).
+        var profile = Detector.Detect(game, app.Tool, includeGame: game != null);
         string pipelineKey = "";
         try
         {
@@ -57,7 +58,7 @@ public static class WindowsCommand
                 pipelineKey = Core.Config.ExtraKeys.PipelineKey(Core.Config.BootConfigDocument.Parse(new Game.GameFiles(game).ReadBoot()));
         }
         catch { }
-        var fixes = FixCatalog.All(app.Tool, game?.BuildId ?? "", pipelineKey);
+        var fixes = FixCatalog.All(app.Tool, game?.BuildId ?? "", pipelineKey, game?.ExePath);
         int rc = sub switch
         {
             "scan" => Scan(app, profile, fixes),
@@ -78,47 +79,72 @@ public static class WindowsCommand
     private static int Scan(App app, SystemProfile p, List<Fix> fixes)
     {
         var ui = app.Ui;
-        ui.Title("Windows optimization scan", "read-only");
+        ui.Title("Windows fixes", "SCPSL Auto-Tune " + App.Version);
+        ui.Info("Nothing is changed without asking, and every change can be undone.");
         var journal = LoadJournal();
         var json = new List<object>();
+        int titleWidth = Math.Clamp(fixes.Max(f => f.Title.Length) + 2, 20, Math.Max(20, ui.Width - 6 - 30 - 20));
         foreach (var f in fixes)
         {
             FixStatus st;
-            try { st = f.Detect(p); } catch (Exception ex) { st = new FixStatus(false, "error: " + ex.Message); }
+            try { st = f.Detect(p); } catch (Exception ex) { st = new FixStatus(false, "unknown: " + ex.Message); }
             bool applied = journal.Any(r => r.FixId == f.Id && !r.Undone);
             string status;
             ConsoleColor color;
             string mark;
             if (!st.Applicable && st.State.StartsWith("unknown", StringComparison.OrdinalIgnoreCase))
             {
-                (status, color, mark) = ("could not check", ConsoleUi.Dim, "?");
+                (status, color, mark) = ("Could not check", ConsoleUi.Dim, "?");
             }
             else if (!st.Applicable)
             {
-                (status, color, mark) = (applied ? "applied" : "ok", ConsoleUi.Good, ui.G.Ok);
+                (status, color, mark) = (applied ? "Applied" : "OK", ConsoleUi.Good, ui.G.Ok);
             }
             else if (f.Kind == FixKind.Guidance)
             {
-                (status, color, mark) = ("worth doing yourself (the tool can't change it)", ConsoleUi.Neutral, "!");
+                (status, color, mark) = (f.Id == "shader-warmup" ? "Menu 6 does it" : "Do it yourself", ConsoleUi.Neutral, "!");
             }
             else
             {
-                (status, color, mark) = (f.SecurityTradeoff ? "available, with a security trade-off" : "available", ConsoleUi.Accent, ui.G.Arrow);
+                (status, color, mark) = (f.SecurityTradeoff ? "Available, security trade-off" : "Available", ConsoleUi.Accent, ui.G.Arrow);
             }
             ui.Line();
-            ui.Line(ConsoleUi.S("    " + mark + " ", color), ConsoleUi.S(f.Title, ConsoleUi.Strong), ConsoleUi.S("  " + status, color), ConsoleUi.S($"  [{f.Id}]", ConsoleUi.Dim));
-            ui.Wrapped("      ", $"now: {st.State}{(st.Detail.Length > 0 ? $" ({st.Detail})" : "")}  {ui.G.Dot}  on one PC (not in users' tunes): {f.Effect}", ConsoleUi.Dim);
+            string title = f.Title.Length < titleWidth ? f.Title.PadRight(titleWidth) : f.Title + "  ";
+            // The fix's id (for 'windows apply <id>') at the end of the line when it fits, else on a line of its own.
+            bool idFits = 6 + title.Length + status.Length + 3 + f.Id.Length <= ui.Width;
+            ui.Line(ConsoleUi.S("    " + mark + " ", color), ConsoleUi.S(title, ConsoleUi.Strong), ConsoleUi.S(status, color),
+                ConsoleUi.S(idFits ? $"   {f.Id}" : "", ConsoleUi.Dim));
+            if (!idFits) ui.Wrapped("      Id       ", f.Id, ConsoleUi.Dim);
+            ui.Wrapped("      Now      ", UiText.Cap(st.State.Length > 0 ? st.State : "unknown") + (st.Detail.Length > 0 ? $" ({st.Detail})" : ""), ConsoleUi.Text);
+            // A number is a measurement, made on one PC; other effects say what the fix does.
+            bool measured = f.Effect.Length > 0 && (f.Effect[0] is '+' or '-' || char.IsDigit(f.Effect[0]));
+            ui.Wrapped("      Effect   ", UiText.Cap(f.Effect) + (measured ? " (measured on one PC, not in users' tunes)" : ""), ConsoleUi.Dim);
+            if (f.Kind == FixKind.Guidance && st.Applicable)
+                ui.Wrapped("      How      ", f.Explain, ConsoleUi.Dim);
             json.Add(new { id = f.Id, title = f.Title, state = st.State, detail = st.Detail, effect = f.Effect, applicable = st.Applicable, kind = f.Kind.ToString(), applied });
         }
-        ui.Heading("Not offered");
-        ui.Wrapped("    ", "Measured useless or harmful on one PC (not in users' tunes): " +
-                           string.Join("; ", FixCatalog.NotOffered.Select(x => $"{x.Item1} ({x.Item2})")) + ".", ConsoleUi.Dim);
+        app.JsonResult = json;
+        // From the menu: go through the fixes that can be applied now (each asks first). One with a security trade-off
+        // (memory integrity) is only applied when named on the command line.
+        var offer = fixes.Where(f => f.Kind != FixKind.Guidance && !f.SecurityTradeoff && SafeDetect(f, p) is { Applicable: true }).ToList();
+        if (ui.InMenu && offer.Count > 0)
+        {
+            ui.Line();
+            if (ui.AskYesNo($"Go through the {(offer.Count == 1 ? "fix" : offer.Count + " fixes")} available now ({string.Join(", ", offer.Select(f => f.Id))})? " +
+                            "Each one asks before it changes anything, and each can be undone.", defaultYes: true))
+                return Apply(app, p, fixes, offer.Select(f => f.Id).ToList());
+        }
         ui.Heading("Next");
-        ui.Bullet("Apply: scpsl-auto-tune windows apply [id ...]  (asks before each fix)");
+        ui.Bullet("Apply: scpsl-auto-tune windows apply [id ...] (asks before each fix)");
         ui.Bullet("Undo: scpsl-auto-tune windows undo <id|all>");
         ui.Bullet("BIOS settings are never written by this tool.");
-        app.JsonResult = json;
         return 0;
+    }
+
+    private static FixStatus? SafeDetect(Fix f, SystemProfile p)
+    {
+        try { return f.Detect(p); }
+        catch (Exception) { return null; }
     }
 
     private static int Apply(App app, SystemProfile p, List<Fix> fixes, List<string> ids)
@@ -129,11 +155,14 @@ public static class WindowsCommand
         var selected = ids.Count == 0 ? fixes.Where(f => !f.SecurityTradeoff).ToList() : fixes.Where(f => ids.Contains(f.Id)).ToList();
         foreach (var id in ids.Where(id => fixes.All(f => f.Id != id))) ui.Warn($"unknown fix id '{id}'");
         bool rebootNeeded = false;
-        ui.Title("Windows optimizations", "every change asks first; undo: scpsl-auto-tune windows undo");
+        ui.Title("Windows fixes", "SCPSL Auto-Tune " + App.Version);
+        ui.Info("Every change asks first. Undo: scpsl-auto-tune windows undo <id|all>");
         foreach (var f in selected)
         {
             var st = f.Detect(p);
-            ui.Phase(f.Title, $"now: {st.State}{(st.Detail.Length > 0 ? " (" + st.Detail + ")" : "")}; measured on one PC (not in users' tunes): {f.Effect}");
+            bool measured = f.Effect.Length > 0 && (f.Effect[0] is '+' or '-' || char.IsDigit(f.Effect[0]));
+            ui.Phase(f.Title, $"Now: {st.State}{(st.Detail.Length > 0 ? " (" + st.Detail + ")" : "")}. Effect: {UiText.Cap(f.Effect)}" +
+                              (measured ? " (measured on one PC, not in users' tunes)" : ""));
             if (!st.Applicable) { ui.Ok("nothing to do"); continue; }
             ui.Wrapped("    ", f.Explain, ConsoleUi.Text);
             if (f.Kind == FixKind.Guidance) continue;

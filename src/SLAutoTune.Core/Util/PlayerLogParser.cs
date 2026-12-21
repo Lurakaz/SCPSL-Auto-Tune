@@ -17,6 +17,8 @@ public sealed record PlayerLogInfo
     public int RoundRestarts { get; init; }
     /// <summary>How far the client got towards joining the benchmark server.</summary>
     public JoinStage Stage { get; init; }
+    /// <summary>The GPU the game rendered on, as Unity names it ("Renderer: NVIDIA GeForce RTX 4070 (ID=0x2786)"), or "".</summary>
+    public string Renderer { get; init; } = "";
 
     public GraphicsApi? Api => Device switch
     {
@@ -237,7 +239,7 @@ public static partial class PlayerLogParser
 
     public static PlayerLogInfo Parse(IEnumerable<string> lines)
     {
-        string device = "", mode = "", unity = "", game = "";
+        string device = "", mode = "", unity = "", game = "", renderer = "";
         string d3dFallback = "";
         bool vulkanSeen = false, joined = false, modeFromDevice = false;
         int restarts = 0;
@@ -299,6 +301,8 @@ public static partial class PlayerLogParser
             }
             if (!vulkanSeen && (line.Contains("[Vulkan init]", StringComparison.OrdinalIgnoreCase) || line.Contains("Vulkan API version", StringComparison.OrdinalIgnoreCase)))
                 vulkanSeen = true;
+            if (renderer.Length == 0 && RendererOf(line) is string r)
+                renderer = r;
             if (line.Contains(RoundRestartMarker, StringComparison.Ordinal))
                 restarts++;
             if (!joined && (line.Contains("Connected to server", StringComparison.OrdinalIgnoreCase) || line.Contains("Client connected", StringComparison.OrdinalIgnoreCase)))
@@ -317,7 +321,22 @@ public static partial class PlayerLogParser
             JoinedServer = joined,
             RoundRestarts = restarts,
             Stage = stage,
+            Renderer = renderer,
         };
+    }
+
+    /// <summary>
+    /// The GPU name of Unity's device block ("    Renderer: NVIDIA GeForce RTX 4070 (ID=0x2786)", printed for Direct3D and
+    /// Vulkan alike), or null for any other line.
+    /// </summary>
+    public static string? RendererOf(string line)
+    {
+        var t = line.Trim();
+        if (!t.StartsWith("Renderer:", StringComparison.Ordinal)) return null;
+        t = t["Renderer:".Length..].Trim();
+        int id = t.IndexOf(" (ID=", StringComparison.Ordinal);
+        if (id > 0) t = t[..id].TrimEnd();
+        return t.Length is > 0 and <= 120 ? t : null;
     }
 
     /// <summary>

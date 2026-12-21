@@ -66,7 +66,7 @@ public static class ApplyService
                     "or the first matches will have shader-compile stutters.");
         ui.Info($"Backup of the previous files: {backup}");
         ui.Info(Priority.GamePriorityService.Read(checkTask: false).Settings is { KeepsBootConfig: true }
-            ? "Undo: scpsl-auto-tune restore (menu 11). Steam's Verify integrity alone does not undo it while Keep boot.config is on."
+            ? "Undo: scpsl-auto-tune restore (menu 13). Steam's Verify integrity alone does not undo it while Keep boot.config is on."
             : "Undo: scpsl-auto-tune restore   (or Steam -> Verify integrity of game files)");
         return new ApplyResult(changes, backup);
     }

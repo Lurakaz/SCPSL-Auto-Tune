@@ -47,6 +47,32 @@ public static class ForeignPriorityRules
         return rules;
     }
 
+    /// <summary>A rule in words: "CPU priority Normal", "I/O priority Low", "CPUs 0-15".</summary>
+    public static string Words(Rule rule)
+    {
+        string v = rule.Value.Trim();
+        switch (rule.Setting)
+        {
+            case "CPU affinity":
+            {
+                // "group,CPUs" (DefaultAffinitiesEx) or just the CPUs.
+                var parts = v.Split(',', StringSplitOptions.TrimEntries);
+                if (parts.Length == 2 && int.TryParse(parts[0], out int group) && parts[1].Length > 0)
+                    return group == 0 ? $"CPUs {parts[1]}" : $"CPUs {parts[1]} (group {group})";
+                return parts.Length == 1 && v.Length > 0 ? $"CPUs {v}" : $"CPU affinity {v}".Trim();
+            }
+            case "I/O priority":
+                // Windows' numbers: 0 very low, 1 low, 2 normal, 3 high.
+                return "I/O priority " + (v switch { "0" => "Very low", "1" => "Low", "2" => "Normal", "3" => "High", _ => UiText.Cap(v) });
+            case "CPU priority":
+            case "GPU priority":
+            case "memory priority":
+                return $"{rule.Setting} {UiText.Cap(v)}".Trim();
+            default:
+                return $"{rule.Setting} {v}".Trim();
+        }
+    }
+
     private static (string Setting, bool Priority, bool Cpus)? Kind(string key)
     {
         string k = key.ToLowerInvariant();

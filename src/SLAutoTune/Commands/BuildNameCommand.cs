@@ -28,9 +28,9 @@ public static class BuildNameCommand
         var rec = app.Tool.BuildName;
         bool ours = rec != null && current == rec.Value;
 
-        ui.Wrapped("  ", "SCP:SL shows boot.config's build-guid as the \"Build:\" line of its debug info panel and in the " +
-                         "console's buildinfo command. You can put a name there instead, in Unity rich-text colours. Only that " +
-                         "line of boot.config changes, and restore puts the game's own value back.", Text);
+        ui.Term("Where", "The \"Build:\" line of the game's debug info panel, and the console's buildinfo command, show boot.config's build-guid.");
+        ui.Term("Your name", "Put a name there instead, in Unity rich-text colours.");
+        ui.Term("What changes", "Only that line of boot.config. Restore puts the game's own value back.", ConsoleUi.Dim);
         ui.Line();
         ShowValue(ui, "Now", current, ours ? "your build name"
             : UnityRichText.LooksLikeGuid(current) ? "the game's own build GUID"
@@ -228,7 +228,7 @@ public static class BuildNameCommand
         ui.Note("It shows the next time SCP:SL starts. Nothing else in boot.config changed; the tune results don't depend on it.");
         ui.Note("SCP:SL's own code only displays this value. Unity also puts it in crash reports. The anti-cheat can't be inspected: if anything odd happens online, restore the GUID.");
         ui.Note($"Backup of the previous file: {backup}");
-        ui.Note("Undo: Build name (menu 12), Restore the build GUID; or 'scpsl-auto-tune restore'; or Steam's Verify integrity of game files.");
+        ui.Note("Undo: Build name (menu 14), Restore the build GUID; or 'scpsl-auto-tune restore'; or Steam's Verify integrity of game files.");
         app.JsonResult = new { buildGuid = value, replaced = original, backup };
         return 0;
     }

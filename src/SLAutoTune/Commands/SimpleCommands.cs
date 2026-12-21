@@ -76,7 +76,7 @@ public static class ApplyCommand
         if (Priority.GamePriorityService.Read(checkTask: false).Settings is { CpusWorkers: int cw, CpuMask: not 0 } gp &&
             Priority.GamePriorityOffer.WorkersNow(game) != cw.ToString(System.Globalization.CultureInfo.InvariantCulture))
             app.Ui.Warn($"Game priority keeps the game on {Core.Config.CpuAffinity.Words(gp.CpuMask)} with {cw} job workers, as they were measured; this " +
-                        "result sets its own count, measured on every CPU. Game priority (menu 7): keep those CPUs (it sets their count again) or " +
+                        "result sets its own count, measured on every CPU. Game priority (menu 8): keep those CPUs (it sets their count again) or " +
                         "leave the CPUs to Windows.");
         app.JsonResult = new { applied = s.Final, changes = res.Changes, backup = res.BackupDir, undo = ReportBuilder.UndoCommand };
         return 0;
@@ -288,7 +288,7 @@ public static class SettingsCommand
     public static int Run(App app)
     {
         var ui = app.Ui;
-        ui.Title("game settings with measured gains", "SCPSL Auto-Tune " + App.Version);
+        ui.Title("game settings the tool can set", "SCPSL Auto-Tune " + App.Version);
         var game = app.LocateGame();
         var gs = game == null ? null : ApplyService.ReadGameSettings(game);
         bool known = gs is { RegistryFound: true };
@@ -302,10 +302,10 @@ public static class SettingsCommand
         Row(ui, "AnimationQuality", aqNow, "0", aqDone, GameSettingsKeys.AnimationQualityGain);
         Row(ui, "Hotkey HUD icons", hkNow, "hidden", hkDone, hkNone ? "nothing to hide" : GameSettingsKeys.HotkeyIconsGain + "; the hotkeys keep working");
         ui.Heading("Set these yourself in the game's settings");
-        ui.Line(ConsoleUi.S("    " + "VSync and FPS limiter".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("off", ConsoleUi.Text),
-            ConsoleUi.S("   needed for uncapped FPS; a tune stops if the frame rate is capped", ConsoleUi.Dim));
-        ui.Line(ConsoleUi.S("    " + "Shadows, AO, bloom, AA".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("off", ConsoleUi.Text),
-            ConsoleUi.S("   small gains (also lights and decals)", ConsoleUi.Dim));
+        ui.Line(ConsoleUi.S("    " + "VSync and FPS limiter".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("Off", ConsoleUi.Text),
+            ConsoleUi.S("   Needed for uncapped FPS; a tune stops if the frame rate is capped", ConsoleUi.Dim));
+        ui.Line(ConsoleUi.S("    " + "Shadows, AO, bloom, AA".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("Your choice", ConsoleUi.Text),
+            ConsoleUi.S("   The Game settings test (menu 4) measures what each costs on your PC", ConsoleUi.Dim));
         ui.Line();
         ui.Wrapped("    ", "Tunes do not measure these settings; they change what you see in game. 'scpsl-auto-tune restore' undoes what the tool set.", ConsoleUi.Dim);
 
@@ -342,7 +342,7 @@ public static class SettingsCommand
 
     private static void Row(ConsoleUi ui, string name, string now, string best, bool done, string gain)
         => ui.Line(ConsoleUi.S("    " + name.PadRight(26), ConsoleUi.Strong),
-            ConsoleUi.S("now ", ConsoleUi.Dim), ConsoleUi.S(now.PadRight(20), done ? ConsoleUi.Good : ConsoleUi.Text),
-            ConsoleUi.S("best ", ConsoleUi.Dim), ConsoleUi.S(best.PadRight(9), ConsoleUi.Text),
-            ConsoleUi.S(done ? "set" : gain, done ? ConsoleUi.Good : ConsoleUi.Dim));
+            ConsoleUi.S("Now ", ConsoleUi.Dim), ConsoleUi.S(UiText.Cap(now).PadRight(20), done ? ConsoleUi.Good : ConsoleUi.Text),
+            ConsoleUi.S("Best ", ConsoleUi.Dim), ConsoleUi.S(UiText.Cap(best).PadRight(9), ConsoleUi.Text),
+            ConsoleUi.S(done ? "Set" : UiText.Cap(gain), done ? ConsoleUi.Good : ConsoleUi.Dim));
 }

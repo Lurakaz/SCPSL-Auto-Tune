@@ -72,7 +72,7 @@ public static class MiscTests
             var bomReg = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes("13nickname::-%(|::Robin\n")).ToArray();
             T.Eq("\uFEFF13nickname::-%(|::[name]\n", System.Text.Encoding.UTF8.GetString(PersonalData.Registry(bomReg)), "a byte order mark is kept, the first line read");
 
-            // boot.config copies: a build name (Build name, menu 12, or another program's) hidden, the game's GUID kept.
+            // boot.config copies: a build name (Build name, menu 14, or another program's) hidden, the game's GUID kept.
             string Boot(string text) => System.Text.Encoding.UTF8.GetString(PersonalData.BootConfig(System.Text.Encoding.UTF8.GetBytes(text)));
             T.Eq("gfx-enable-gfx-jobs=1\r\nbuild-guid=[name]\r\njob-worker-count=3\r\n",
                 Boot("gfx-enable-gfx-jobs=1\r\nbuild-guid=<color=#1A6FBF><b>Lunarium</b></color>\r\njob-worker-count=3\r\n"), "a build name");

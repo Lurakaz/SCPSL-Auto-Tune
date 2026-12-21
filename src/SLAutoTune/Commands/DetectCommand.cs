@@ -1,6 +1,7 @@
 using System.Globalization;
 using SLAutoTune.Core.Config;
 using SLAutoTune.Core.Model;
+using SLAutoTune.Core.Util;
 using SLAutoTune.Detection;
 using SLAutoTune.Game;
 using SLAutoTune.UI;
@@ -33,7 +34,7 @@ public static class DetectCommand
         foreach (var (key, value) in prior.Config.ManagedValues())
             ui.KeyValue("  " + key, value ?? "(absent)", width: kw);
         ui.KeyValue("  registry.txt API", $"{(int)prior.Config.Api} ({prior.Config.Api.DisplayName()})", width: kw);
-        foreach (var r in prior.Reasons) ui.Wrapped("    " + ui.G.Bullet + " ", r, ConsoleUi.Text);
+        foreach (var r in prior.Reasons) ui.Wrapped("    " + ui.G.Bullet + " ", UiText.Cap(r), ConsoleUi.Text);
         if (api != GraphicsApi.DX11)
             ui.Wrapped("    " + ui.G.Bullet + " ", $"DX11 alternative: {dx.Config.ShortName}", ConsoleUi.Text);
         ui.Line();
@@ -44,7 +45,7 @@ public static class DetectCommand
 
     public static void Print(ConsoleUi ui, SystemProfile p, GameInstall? game)
     {
-        ui.Title("system profile", "SCPSL Auto-Tune " + App.Version);
+        ui.Title("Detect my PC", "SCPSL Auto-Tune " + App.Version);
         ui.Heading("Processor and memory");
         var c = p.Cpu;
         ui.KeyValue("CPU", $"{c.Name} ({c.Vendor})");
@@ -56,7 +57,7 @@ public static class DetectCommand
         var plan = CpuAffinity.Plan(c, closer: false, out string skip);
         int sets = CpuAffinity.TestOptions(c, out _).Count;
         ui.KeyValue("CPU affinity", (plan != null ? $"tunes measure the game kept on {plan.Label}" : "not measured by tunes: " + skip) +
-                                    (sets > 0 ? $"; the CPU affinity and priority test (menu 4) measures {sets} set{(sets == 1 ? "" : "s")} of CPUs" : ""));
+                                    (sets > 0 ? $"; the CPU affinity and priority test (menu 5) measures {sets} set{(sets == 1 ? "" : "s")} of CPUs" : ""));
         ui.KeyValue("core types", CpuAffinity.CoreTypesWords(c));
         var r = p.Ram;
         if (r.Modules.Count > 0)
@@ -69,6 +70,7 @@ public static class DetectCommand
         else ui.KeyValue("RAM", "unknown");
         ui.Heading("Graphics and Windows");
         ui.KeyValue("GPU", $"{p.Gpu.Name} ({p.Gpu.Vendor})" + (p.Gpu.DriverDisplay.Length > 0 ? $", driver {p.Gpu.DriverDisplay}" : "") + (p.Gpu.VramMB > 0 ? $", {p.Gpu.VramMB / 1024} GB" : ""));
+        if (p.Gpus.Count > 1) ui.KeyValue("other GPUs", string.Join(", ", p.Gpus.Skip(1).Select(x => x.Name)));
         var o = p.Os;
         ui.KeyValue("Windows", $"{o.Name}{(o.DisplayVersion.Length > 0 ? " " + o.DisplayVersion : "")} build {o.Build}.{o.Ubr}");
         ui.KeyValue("Memory Integrity", o.HvciRunning switch { true => "ON (running)", false => "off", _ => "unknown" } + (o.HvciConfigured is bool hc ? $", configured {(hc ? "on" : "off")}" : ""),
@@ -86,17 +88,28 @@ public static class DetectCommand
             var gp = Priority.GamePriorityService.Read(checkTask: false);
             ui.KeyValue("Game priority", gp.On && gp.Settings != null
                 ? "on: " + gp.Settings.Words + (gp.AgentRunning ? "" : " (its background task is not running now)")
-                : "off (menu 7)");
+                : "off (menu 8)");
         }
         ui.Heading("Game");
         if (p.Game is { } g)
         {
-            ui.KeyValue("game", g.Directory);
+            ui.KeyValue("Folder", g.Directory);
             string build = (g.BuildId.Length > 0 ? g.BuildId : "unknown") + (g.GameVersion.Length > 0 ? $" ({g.GameVersion})" : "") + (g.UnityVersion.Length > 0 ? $", Unity {g.UnityVersion}" : "");
-            ui.KeyValue("game build", build);
+            ui.KeyValue("Build", build);
+            if (game != null)
+            {
+                // Which SCP:SL version (the benchmark supports 14.x), and the Steam branch the benchmark server comes from.
+                string branch = game.Branch;
+                ui.KeyValue("version", (game.Line is int line ? "SCP:SL " + GameLine.Name(line) : "unknown") +
+                                       (branch.Length > 0 ? $" (Steam branch {branch})" : " (Steam's public branch)") +
+                                       (game.Line == GameLine.L15 ? ": the benchmark does not support 15.0 yet" : ""),
+                            game.Line == GameLine.L15 ? ConsoleColor.Yellow : null);
+            }
+            if (g.LastLogRenderer.Length > 0)
+                ui.KeyValue("GPU (last Player.log)", g.LastLogRenderer, GpuChoice.OtherGpuUsed(p, g.LastLogRenderer) != null ? ConsoleColor.Yellow : null);
             ui.KeyValue("API (registry.txt)", g.RegistryApi?.DisplayName() ?? "not set") ;
             if (g.LastLogApi.Length > 0) ui.KeyValue("API (last Player.log)", g.LastLogApi);
-            ui.KeyValue("boot.config now", g.CurrentConfig?.IsStock == true ? "Northwood stock" : g.CurrentConfig?.ShortName ?? "?");
+            ui.KeyValue("Current boot.config", g.CurrentConfig?.IsStock == true ? "Northwood stock" : g.CurrentConfig?.ShortName ?? "?");
             if (g.HarmfulKeysPresent.Count > 0)
                 ui.KeyValue("harmful keys present", string.Join(", ", g.HarmfulKeysPresent) + " (a tune offers to remove them)", ConsoleColor.Yellow);
             if (g.InertKeysPresent.Count > 0)
@@ -105,9 +118,9 @@ public static class DetectCommand
             {
                 var bootBytes = game != null ? new GameFiles(game).ReadBoot() : Array.Empty<byte>();
                 if (UnityBootReader.Problem(bootBytes) is string problem)
-                    ui.KeyValue("boot.config problem", problem, ConsoleColor.Yellow);
+                    ui.KeyValue("Problem in boot.config", problem, ConsoleColor.Yellow);
                 if (UnityBootReader.HasBom(bootBytes))
-                    ui.KeyValue("boot.config problem", "it starts with a byte order mark (Notepad adds one), so the game misses the first line's setting. The tool writes boot.config without it on every run and apply.", ConsoleColor.Yellow);
+                    ui.KeyValue("Problem in boot.config", "it starts with a byte order mark (Notepad adds one), so the game misses the first line's setting. The tool writes boot.config without it on every run and apply.", ConsoleColor.Yellow);
             }
             catch (IOException) { }
             var missing = ManagedKeys.All.Except(g.SupportedManagedKeys).ToList();
@@ -115,7 +128,7 @@ public static class DetectCommand
         }
         else
         {
-            ui.KeyValue("game", game == null ? "not found (menu G sets its folder)" : game.Dir, ConsoleColor.Yellow);
+            ui.KeyValue("Folder", game == null ? "not found (menu G sets its folder)" : game.Dir, ConsoleColor.Yellow);
         }
         foreach (var w2 in p.Warnings) ui.Warn(w2);
     }

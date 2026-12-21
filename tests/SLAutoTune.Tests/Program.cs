@@ -111,4 +111,6 @@ ExtrasTests.All();
 AffinityTests.All();
 PriorityTests.All();
 BuildNameTests.All();
+LineTests.All();
+SettingsTestTests.All();
 return T.Summary();

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.IO.Compression;
 using System.Text;
 using SLAutoTune.Core.Util;
 using SLAutoTune.Game;
@@ -32,7 +31,7 @@ public sealed class ServerManager : IAsyncDisposable
 {
     public const int DefaultPort = 7790;
     public const string PluginFileName = "SLAutoTuneBench.dll";
-    private const string SteamCmdUrl = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip";
+    private const string ServerFolderName = "SCP Secret Laboratory Dedicated Server";
 
     private readonly ConsoleUi _ui;
     private Process? _process;
@@ -85,83 +84,147 @@ public sealed class ServerManager : IAsyncDisposable
     public string GameplayConfig => Path.Combine(ConfigDir, "config_gameplay.txt");
     public string PluginDir => Path.Combine(SlAppData, "LabAPI", "plugins", Port.ToString(CultureInfo.InvariantCulture));
 
-    /// <summary>--server-dir, then a Steam-installed dedicated server, then the tool's own SteamCMD install.</summary>
-    public static string ResolveDir(string? overrideDir, ToolState state)
+    /// <summary>True when the server is the tool's own install (SteamCMD), which the tool installs and updates itself.</summary>
+    public bool IsOwn => SamePath(ServerDir, AppPaths.ServerRoot);
+
+    /// <summary>The LabAPI major version of the server in <paramref name="serverDir"/> (1: SCP:SL 14.x, 2: 15.0), or null if it cannot be read.</summary>
+    public static int? LabApiMajorOf(string serverDir)
+    {
+        try
+        {
+            var p = Path.Combine(serverDir, "SCPSL_Data", "Managed", "LabApi.dll");
+            return File.Exists(p) ? System.Reflection.AssemblyName.GetAssemblyName(p).Version?.Major : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentException) { return null; }
+    }
+
+    /// <summary>The SCP:SL line of the server in <paramref name="serverDir"/> (14 or 15): from its LabAPI, else its engine build.</summary>
+    public static int? LineOf(string serverDir) =>
+        GameLine.FromLabApiMajor(LabApiMajorOf(serverDir)) ??
+        GameLine.FromUnityVersion(Platform.GameEngine.Version(Path.Combine(serverDir, GameInstall.ExeName)));
+
+    public int? Line => LineOf(ServerDir);
+
+    private static bool HasServer(string dir) =>
+        File.Exists(Path.Combine(dir, "LocalAdmin.exe")) && File.Exists(Path.Combine(dir, GameInstall.ExeName));
+
+    private static bool SamePath(string a, string b)
+    {
+        try { return string.Equals(Path.GetFullPath(a).TrimEnd('\\', '/'), Path.GetFullPath(b).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
+
+    /// <summary>
+    /// The dedicated server the benchmark runs on: --server-dir; else the first of the one used last, Steam's own
+    /// (Library, Tools) and the tool's own SteamCMD install that is of the game's SCP:SL line, since the game only joins
+    /// a server of its own version; else the tool's own install, which is then installed or put on the game's branch.
+    /// </summary>
+    public static string ResolveDir(string? overrideDir, ToolState state, int? gameLine)
     {
         if (!string.IsNullOrWhiteSpace(overrideDir)) return Path.GetFullPath(overrideDir);
-        if (state.ServerDir.Length > 0 && File.Exists(Path.Combine(state.ServerDir, "LocalAdmin.exe"))) return state.ServerDir;
-        var steam = GameInstall.FindApp(GameInstall.ServerAppId, "SCP Secret Laboratory Dedicated Server");
-        if (steam != null && File.Exists(Path.Combine(steam.Value.Dir, "LocalAdmin.exe"))) return steam.Value.Dir;
+        var candidates = new List<string>();
+        if (state.ServerDir.Length > 0) candidates.Add(state.ServerDir);
+        if (SteamServerDir() is string steam) candidates.Add(steam);
+        candidates.Add(AppPaths.ServerRoot);
+        foreach (var dir in candidates)
+        {
+            if (!HasServer(dir)) continue;
+            if (GameLine.Mismatch(gameLine, LineOf(dir)) == null) return dir;
+        }
         return AppPaths.ServerRoot;
+    }
+
+    /// <summary>Where Steam has the dedicated server (Library, Tools), or null.</summary>
+    public static string? SteamServerDir()
+    {
+        try
+        {
+            var found = GameInstall.FindApp(GameInstall.ServerAppId, ServerFolderName);
+            return found != null && HasServer(found.Value.Dir) && !SamePath(found.Value.Dir, AppPaths.ServerRoot) ? found.Value.Dir : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return null; }
     }
 
     // ---- install ----------------------------------------------------------------------------------
 
-    public async Task<bool> EnsureInstalledAsync(CancellationToken ct)
+    /// <summary>
+    /// Makes sure the server is there and of the game's SCP:SL line. Another folder (Steam's, --server-dir) is used as
+    /// it is. The tool's own install is installed, put on the game's branch, or brought up to date after a game update,
+    /// with SteamCMD. False when the benchmark cannot run (the reason is shown).
+    /// </summary>
+    public async Task<bool> EnsureInstalledAsync(GameInstall game, ToolState state, CancellationToken ct)
     {
-        if (IsInstalled) return true;
-        if (!string.Equals(Path.GetFullPath(ServerDir).TrimEnd('\\'), Path.GetFullPath(AppPaths.ServerRoot).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        int? gameLine = game.Line;
+        if (!IsOwn)
         {
-            _ui.Error($"No dedicated server found in {ServerDir} (LocalAdmin.exe missing).");
-            return false;
-        }
-        _ui.Info("The benchmark runs on a local SCP:SL dedicated server (Steam app 996560).");
-        if (!_ui.AskYesNo($"Download SteamCMD from Valve and install the dedicated server into {ServerDir}? (about 1-2 GB)", defaultYes: true))
-            return false;
-
-        string steamcmd = Path.Combine(AppPaths.SteamCmdDir, "steamcmd.exe");
-        if (!File.Exists(steamcmd))
-        {
-            Directory.CreateDirectory(AppPaths.SteamCmdDir);
-            _ui.Info($"Downloading {SteamCmdUrl} ...");
-            try
+            if (!IsInstalled)
             {
-                using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-                var zipPath = Path.Combine(AppPaths.SteamCmdDir, "steamcmd.zip");
-                await using (var s = await http.GetStreamAsync(SteamCmdUrl, ct))
-                await using (var f = File.Create(zipPath))
-                    await s.CopyToAsync(f, ct);
-                ZipFile.ExtractToDirectory(zipPath, AppPaths.SteamCmdDir, overwriteFiles: true);
-                File.Delete(zipPath);
-            }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException || (ex is TaskCanceledException && !ct.IsCancellationRequested))
-            {
-                _ui.Error($"Could not download SteamCMD ({ex.Message}). Check the internet connection, or install 'SCP: Secret Laboratory " +
-                          "Dedicated Server' from Steam (Library -> Tools) and pass --server-dir.");
+                _ui.Error($"No dedicated server found in {ServerDir} (LocalAdmin.exe or {GameInstall.ExeName} is missing).");
                 return false;
             }
+            if (GameLine.Mismatch(gameLine, Line) is string why)
+            {
+                _ui.Error($"The benchmark cannot use the dedicated server in {ServerDir}: {why}.");
+                _ui.Note("Put that server on the game's branch (Steam: Library, Tools, SCP: Secret Laboratory Dedicated Server, Properties, Betas), " +
+                         "or leave --server-dir out: the tool then sets up a server of the right version itself.");
+                return false;
+            }
+            return true;
         }
-        Directory.CreateDirectory(ServerDir);
-        for (int attempt = 1; attempt <= 3 && !IsInstalled; attempt++)
+
+        string branch = game.Branch;
+        bool installed = IsInstalled;
+        bool fits = installed && GameLine.Mismatch(gameLine, Line) == null;
+        bool branchChanged = installed && state.OwnServerForGameBuild.Length > 0 && !string.Equals(state.OwnServerBranch, branch, StringComparison.OrdinalIgnoreCase);
+        // A game update since the server's last update (or a server from before the tool kept track): SteamCMD checks it.
+        bool behindGame = installed && game.BuildId.Length > 0 && state.OwnServerForGameBuild != game.BuildId;
+        if (fits && !branchChanged && !behindGame) return true;
+
+        string branchText = branch.Length > 0 ? $"branch '{branch}', the same as your game" : "the public branch, the same as your game";
+        if (!installed || !fits)
         {
-            _ui.Info($"SteamCMD: installing app 996560 (attempt {attempt}) - this can take several minutes...");
-            var psi = new ProcessStartInfo(steamcmd)
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                WorkingDirectory = AppPaths.SteamCmdDir,
-            };
-            foreach (var a in new[] { "+force_install_dir", ServerDir, "+login", "anonymous", "+app_update", "996560", "validate", "+quit" })
-                psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            var reader = Task.Run(async () =>
-            {
-                string? line;
-                while ((line = await p.StandardOutput.ReadLineAsync(ct)) != null)
-                {
-                    if (line.Contains("Update state", StringComparison.OrdinalIgnoreCase) || line.Contains("Success", StringComparison.OrdinalIgnoreCase) ||
-                        line.Contains("Error", StringComparison.OrdinalIgnoreCase))
-                        _ui.Detail("steamcmd: " + line.Trim());
-                }
-            }, ct);
-            await p.WaitForExitAsync(ct);
-            await reader;
-            _ui.Detail($"steamcmd exit code {p.ExitCode}");
+            _ui.Info(!installed
+                ? "The benchmark runs on a local SCP:SL dedicated server (Steam app 996560)."
+                : $"The benchmark server in {ServerDir} is SCP:SL {GameLine.Name(Line ?? GameLine.L14)} and your game {GameLine.Name(gameLine ?? GameLine.L15)}: " +
+                  "the game only joins a server of its own version.");
+            if (SteamServerDir() is string steam && LineOf(steam) is int steamLine && gameLine is int gl && steamLine != gl)
+                _ui.Note($"Steam's dedicated server ({steam}) is SCP:SL {GameLine.Name(steamLine)}. Put it on the game's branch in Steam " +
+                         "(Library, Tools, SCP: Secret Laboratory Dedicated Server, Properties, Betas) and the tool uses it instead, with nothing to download.");
+            else if (SteamServerDir() == null)
+                _ui.Note("Instead of a download here, you can install 'SCP: Secret Laboratory Dedicated Server' in Steam (Library, Tools) on the " +
+                         "game's branch: the tool then uses Steam's copy.");
+            if (!_ui.AskYesNo($"{(installed ? "Switch" : "Install")} the dedicated server in {ServerDir} to {branchText}, with Valve's SteamCMD? " +
+                              "It is a large download and can take a while.", defaultYes: true))
+                return false;
         }
-        if (!IsInstalled) _ui.Error("Dedicated server install failed. Install 'SCP: Secret Laboratory Dedicated Server' from Steam (Library -> Tools) and pass --server-dir.");
-        return IsInstalled;
+        else
+        {
+            _ui.Info(branchChanged
+                ? $"Your game changed branch since the benchmark server was set up: putting the server on {branchText}..."
+                : "Checking the benchmark server is as up to date as your game (SteamCMD)...");
+        }
+
+        bool ok = await SteamCmd.InstallServerAsync(ServerDir, branch, () => IsInstalled, _ui, ct);
+        if (IsInstalled && GameLine.Mismatch(gameLine, Line) is string after)
+        {
+            _ui.Error($"The dedicated server is installed, but {after}." +
+                      (branch.Length > 0 ? $" The server's branch '{branch}' is not the same version as the game's branch of that name." : ""));
+            _ui.Note("Install 'SCP: Secret Laboratory Dedicated Server' in Steam (Library, Tools) and choose the game's version for it there " +
+                     "(Properties, Betas): the tool then uses Steam's copy.");
+            return false;
+        }
+        if (!IsInstalled) return false;
+        if (!ok)
+        {
+            // An update that failed: the server that is there still fits the game's line.
+            _ui.Warn("The benchmark server could not be updated: going on with the one it has. If the game does not join it, update it " +
+                     "again later (it is retried on the next session).");
+            return true;
+        }
+        state.OwnServerForGameBuild = game.BuildId;
+        state.OwnServerBranch = branch;
+        state.Save();
+        return true;
     }
 
     // ---- plugin & config --------------------------------------------------------------------------
@@ -228,8 +291,43 @@ public sealed class ServerManager : IAsyncDisposable
             onLine: l => { if (l.Event == "warn") _ui.Warn("plugin: " + l.Args); },
             abort: () => IsRunning ? null : "dedicated server exited");
         if (waiting == null)
-            throw new InvalidOperationException($"The bench plugin never reported 'waiting'. Check {Path.Combine(LogDir, "localadmin.log")} and that LabAPI loads {PluginFileName} from {PluginDir}.");
+        {
+            string log = Path.Combine(LogDir, "localadmin.log");
+            string? loader = PluginLoadProblem(log);
+            throw new InvalidOperationException("The bench plugin never reported 'waiting'." +
+                (loader != null ? " LabAPI said: " + loader : $" Check {log} and that LabAPI loads {PluginFileName} from {PluginDir}."));
+        }
         _ui.Ok($"Benchmark server ready (port {Port}).");
+    }
+
+    /// <summary>What LabAPI's loader said about the bench plugin in the server's log (a version it refuses, a load error), or null.</summary>
+    public static string? PluginLoadProblem(string logPath)
+    {
+        try
+        {
+            if (!File.Exists(logPath)) return null;
+            using var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(fs);
+            var lines = new List<string>();
+            string? line;
+            int follow = 0;
+            while ((line = reader.ReadLine()) != null)
+            {
+                // The loader's message about a plugin spans several lines: "[LOADER] ... SLAutoTuneBench ...", then e.g.
+                // "It was built for an outdated major version of LabAPI", "Current LabAPI version: ...", "Required by plugin: ...".
+                if (line.Contains("[LOADER]", StringComparison.Ordinal))
+                    follow = line.Contains("SLAutoTuneBench", StringComparison.OrdinalIgnoreCase) ? 5 : 0;
+                if (follow > 0 && line.Trim().Length > 0)
+                {
+                    lines.Add(line.Trim());
+                    follow--;
+                }
+            }
+            if (lines.Count == 0) return null;
+            string text = string.Join(" ", lines.TakeLast(5));
+            return text.Length > 400 ? text[..400] + "..." : text;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private async Task StartProcessAsync(bool passive, CancellationToken ct, ScenarioSettings? s = null)
