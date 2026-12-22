@@ -203,6 +203,10 @@ namespace SLAutoTuneBench
             return Room.Get(rn).FirstOrDefault(r => r != null && !r.IsDestroyed);
         }
 
+        /// <summary>Every elevator to its first floor (nothing happens to one that is there).</summary>
+        public static void ElevatorsToFirstFloor() =>
+            Safe.Run("elevators to the first floor", () => { foreach (var e in Elevator.List.ToList()) e.SetDestination(0, false); });
+
         public static List<Door> NonElevatorDoors() =>
             Door.List.Where(d => d != null && !d.IsDestroyed && !(d is ElevatorDoor)).ToList();
 

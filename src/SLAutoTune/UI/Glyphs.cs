@@ -40,6 +40,9 @@ public sealed record Glyphs
     /// <summary>A heavy bar before group names ("▌").</summary>
     public required string Block { get; init; }
     public required string PlusMinus { get; init; }
+    /// <summary>The interval strip: its empty cells, and a difference beyond its left end.</summary>
+    public required string Track { get; init; }
+    public required string Left { get; init; }
     public required string[] Logo { get; init; }
 
     public static readonly Glyphs Fancy = new()
@@ -47,7 +50,7 @@ public sealed record Glyphs
         H = "─", V = "│", TL = "┌", TR = "┐", BL = "└", BR = "┘", LT = "├", RT = "┤", TT = "┬", BT = "┴", X = "┼",
         DH = "═", DV = "║", DTL = "╔", DTR = "╗", DBL = "╚", DBR = "╝",
         Arrow = "►", Bullet = "•", Dot = "·", Up = "▲", Down = "▼", Same = "=", Ok = "√", Fail = "×",
-        Filled = "●", Hollow = "○", BarFull = "█", BarEmpty = "░", Ellipsis = "…", To = "→", Block = "▌", PlusMinus = "±",
+        Filled = "●", Hollow = "○", BarFull = "█", BarEmpty = "░", Ellipsis = "…", To = "→", Block = "▌", PlusMinus = "±", Track = "·", Left = "◄",
         Logo = new[]
         {
             "█▀▀ █▀▀ █▀█ █▀▀ █     █▀█ █ █ ▀█▀ █▀█    ▀█▀ █ █ █▄ █ █▀▀",
@@ -61,7 +64,7 @@ public sealed record Glyphs
         H = "-", V = "|", TL = "+", TR = "+", BL = "+", BR = "+", LT = "+", RT = "+", TT = "+", BT = "+", X = "+",
         DH = "=", DV = "|", DTL = "+", DTR = "+", DBL = "+", DBR = "+",
         Arrow = ">", Bullet = "*", Dot = "-", Up = "+", Down = "-", Same = "=", Ok = "ok", Fail = "x",
-        Filled = "*", Hollow = "o", BarFull = "#", BarEmpty = ".", Ellipsis = "...", To = "->", Block = "|", PlusMinus = "+/-",
+        Filled = "*", Hollow = "o", BarFull = "#", BarEmpty = ".", Ellipsis = "...", To = "->", Block = "|", PlusMinus = "+/-", Track = ".", Left = "<",
         Logo = new[] { "S C P S L   A U T O - T U N E" },
     };
 }

@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Metrics;
 using SLAutoTune.Core.Report;
 using SLAutoTune.Core.Search;
 using SLAutoTune.Core.Stats;
@@ -41,6 +43,9 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     private double? _inlineFrac;            // bar fill of the live line (drawn in colour)
     private string _inlineAfter = "";       // what follows the bar: percentage and time left
     private int _inlineMark;                // length of the marker ("    ► ") at the start of the line
+    private string _stage = "";             // what the run is doing (RunStage), before the timer
+    private Func<(long Count, double LastSec)>? _stageFrames;   // while it measures: its frames, for a live frame rate
+    private LiveRate _rate = new();
     private bool _inlineStatus;             // a Status line: no timer, the text in normal colour
     private string? _statusText;            // the last Status text written as its own line (no live console)
 
@@ -263,6 +268,16 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         }
     }
 
+    /// <summary>
+    /// Flashes the taskbar button, without a sound: a long task is done or needs an answer, and nobody may be watching.
+    /// (The tool never makes a sound: nothing here writes the bell character either.)
+    /// </summary>
+    public void Attention()
+    {
+        if (!Live || JsonMode) return;
+        Platform.Native.FlashConsole();
+    }
+
     // ---- basic messages --------------------------------------------------------------------------------
 
     public void Plain(string message) => Write(message);
@@ -392,8 +407,12 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         _step = 0;
     }
 
-    /// <summary>Resets the step counter (a new command in the menu).</summary>
-    public void ResetSteps() => _step = 0;
+    /// <summary>A new command in the menu: steps count from 1 again, and its first result says what the strip shows.</summary>
+    public void ResetSteps()
+    {
+        _step = 0;
+        _stripExplained = false;
+    }
 
     /// <summary>A main step: "STEP 3 · THREADING MODE ────" with a detail line.</summary>
     public void Phase(string title, string detail)
@@ -601,7 +620,34 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
 
     public static ConsoleColor DeltaColor(double pct) => pct >= 1.5 ? Good : pct <= -1.5 ? Bad : Neutral;
 
+    /// <summary>A measured difference's colour: better or worse only beyond its margin of error (<see cref="DeltaColor(double)"/> without one).</summary>
+    public static ConsoleColor DeltaColor(double pct, double? margin, ConsoleColor within = Neutral)
+        => margin is not double m || m <= 0 ? DeltaColor(pct) : pct > m ? Good : pct < -m ? Bad : within;
+
     public string DeltaText(double pct) => (pct >= 0.05 ? G.Up : pct <= -0.05 ? G.Down : G.Same) + " " + DecisionRule.Fmt(pct);
+
+    /// <summary>
+    /// A difference with its 95% margin drawn around zero, half a percent a cell: "········│··──●──·····" (right of
+    /// zero is faster). An arrow stands at an end the difference is beyond; a margin that crosses zero crosses its mark.
+    /// </summary>
+    public Span[] Strip(double pct, double? margin, ConsoleColor color, int cells)
+    {
+        const double PerCell = 0.5;
+        int zero = cells / 2;
+        int Cell(double p) => zero + (int)Math.Round(p / PerCell, MidpointRounding.AwayFromZero);
+        int at = Cell(pct), from = Cell(pct - (margin ?? 0)), to = Cell(pct + (margin ?? 0));
+        var c24 = Theme.Of(color);
+        var track = new Span(G.Track, Dim, Theme.Shade(Theme.Of(Dim), 0.6));
+        var spans = new Span[cells];
+        for (int i = 0; i < cells; i++)
+            spans[i] = i == at ? new Span(G.Filled, color, c24)
+                : i == cells - 1 && at >= cells ? new Span(G.Arrow, color, c24)
+                : i == 0 && at < 0 ? new Span(G.Left, color, c24)
+                : i >= from && i <= to ? new Span(i == zero ? G.X : G.H, color, Theme.Shade(c24, 0.72))
+                : i == zero ? new Span(G.V, Text, Theme.Of(Dim))
+                : track;
+        return spans;
+    }
 
     // ---- runs (ITunerUi) ----------------------------------------------------------------------------------
 
@@ -623,18 +669,22 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
                 "priority" or "priority-screen" => "result, normal priority",
                 "priority-test" => "your settings, normal priority",
                 "bench" => "A (baseline)",
+                Tuner.ScreenPhase => ConfigText.ScreenWords(p.Config),
                 _ => "current settings",
             };
             return what;
         }
         what = p.Phase switch
         {
-            "confirm" when !p.Config.IsStock => "rule-based starting config",
+            "confirm" when p.Config.IsStock => "Northwood's stock config",
+            "confirm" when p.Config.IsCurrent => "your settings before the tune",
+            "confirm" => "rule-based starting config",
             "extras-check" => "without the fine-tuning settings",
             "bench" => "B: " + ConfigText.Change(p.Baseline, p.Config, brief: true),
             _ => ConfigText.Change(p.Baseline, p.Config, brief: true),
         };
-        return p.Rounds > 1 ? $"{what} {G.Dot} round {p.Round}/{Math.Max(p.Rounds, p.Round)}" : what;
+        // Round 0: the run before the first round (the screen mode step begins with the candidate).
+        return p.Rounds > 1 && p.Round > 0 ? $"{what} {G.Dot} round {p.Round}/{Math.Max(p.Rounds, p.Round)}" : what;
     }
 
     /// <summary>"    ● " and " 7/9   5 job workers · round 1/2      " of a run line.</summary>
@@ -669,8 +719,8 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     private double _shownFrac;
 
     /// <summary>
-    /// Windows Terminal shows a task's progress in its tab and on the taskbar button (the "ESC ] 9 ; 4" sequence); the
-    /// classic console has no such thing, so it gets only the title.
+    /// Windows Terminal shows a task's progress in its tab and on the taskbar button (the "ESC ] 9 ; 4" sequence, ended with
+    /// "ESC \" rather than the bell character); the classic console has no such thing, so it gets only the title.
     /// </summary>
     private bool TaskbarProgress => Live && !JsonMode && VtWorks && Environment.GetEnvironmentVariable("WT_SESSION") != null;
 
@@ -681,7 +731,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         int pct = (int)Math.Round(Math.Clamp(frac, 0, 1) * 100);
         string left = Eta(eta);
         SetTitle($"{App.Name} {G.Dot} {TaskTitle ?? "running"} {G.Dot} {pct}%" + (left.Length > 0 ? $" {G.Dot} {left}" : ""));
-        if (TaskbarProgress) Out.Write(string.Create(Ci, $"\u001b]9;4;1;{pct}\u0007"));
+        if (TaskbarProgress) Out.Write(string.Create(Ci, $"\u001b]9;4;1;{pct}\u001b\\"));
     }
 
     /// <summary>The window title back to the program's name and version, and the taskbar progress gone.</summary>
@@ -692,7 +742,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         {
             _shownFrac = 0;
             SetTitle($"{App.Name} {App.Version}");
-            if (TaskbarProgress) Out.Write("\u001b]9;4;0;0\u0007");
+            if (TaskbarProgress) Out.Write("\u001b]9;4;0;0\u001b\\");
         }
     }
 
@@ -705,38 +755,85 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
 
     public void RunStarted(RunProgress p)
     {
-        double frac;
-        lock (_lock)
-        {
-            frac = Math.Max(_shownFrac, p.OverallTotal > 0 ? (double)p.OverallDone / p.OverallTotal : 0);
-            _shownFrac = frac;
-        }
-        string pct = string.Create(Ci, $"{frac * 100,3:0}%");
-        string tail = $"  {Bar(frac, 10)} {pct}  {Eta(p.Eta)}";
-        string tailShort = $"  {pct.Trim()}  {Eta(p.Eta)}";
-        string after = $" {pct}  {Eta(p.Eta)}";
         lock (_lock)
         {
             EndInline();
-            WindowProgress(frac, p.Eta);
+            _shownFrac = Math.Max(_shownFrac, p.OverallTotal > 0 ? (double)p.OverallDone / p.OverallTotal : 0);
+            _windowShown = "";
+            RunProgressText(_shownFrac, p.Eta);
             var (mark, rest) = RunParts(G.Arrow, p);
             string prefix = mark + rest;
             if (!Live)
             {
-                Out.WriteLine(prefix + "  running" + tail);
+                Out.WriteLine(prefix + "  Running" + _inlineTail);
                 return;
             }
             _inline = prefix;
             _inlineMark = mark.Length;
-            _inlineTail = tail;
-            _inlineTailShort = tailShort;
-            _inlineFrac = frac;
-            _inlineAfter = after;
+            // An unmeasured launch is not one of the runs that are counted: nothing advances during it.
+            _inlineRun = p.Role is not ("warmup" or "control") && p.Eta is { } eta && p.OverallTotal > p.OverallDone ? (p.OverallDone, p.OverallTotal, eta) : null;
             _inlineStart = DateTime.UtcNow;
             _inlineLen = 0;
+            (_stage, _stageFrames) = ("Launch", null);
             DrawInline();
             _ticker = new Timer(_ => { lock (_lock) { if (_inline != null) DrawInline(); } }, null, 1000, 1000);
         }
+    }
+
+    /// <summary>The live run's place in the whole session (runs done, runs in all, time left when it started), or null.</summary>
+    private (int Done, int Total, TimeSpan Eta)? _inlineRun;
+    private string _windowShown = "";
+
+    /// <summary>The bar, the percentage and the time left of the live run line, and the window's title when they changed.</summary>
+    private void RunProgressText(double frac, TimeSpan? eta)
+    {
+        string pct = string.Create(Ci, $"{Math.Min(99, frac * 100),3:0}%"), left = Eta(eta);
+        _inlineFrac = frac;
+        _inlineTail = $"  {Bar(frac, 10)} {pct}  {left}";
+        _inlineTailShort = $"  {pct.Trim()}  {left}";
+        _inlineAfter = $" {pct}  {left}";
+        if (_windowShown == _inlineAfter) return;
+        _windowShown = _inlineAfter;
+        WindowProgress(Math.Min(0.99, frac), eta);
+    }
+
+    /// <summary>
+    /// The bar fills and the time left goes down while a run goes on, by the time a run takes here; the run counts as
+    /// done only when it is.
+    /// </summary>
+    private void AdvanceRun(TimeSpan elapsed)
+    {
+        if (_inlineRun is not { } r) return;
+        double runSec = r.Eta.TotalSeconds / (r.Total - r.Done);
+        double part = runSec > 0 ? Math.Min(0.95, elapsed.TotalSeconds / runSec) : 0;
+        _shownFrac = Math.Max(_shownFrac, (r.Done + part) / r.Total);
+        RunProgressText(_shownFrac, r.Eta - TimeSpan.FromSeconds(runSec * part));
+    }
+
+    /// <summary>
+    /// What the run on the live line is doing, in one short word ("Joining"); with <paramref name="frames"/> (how many so
+    /// far, and when the last one was) its frame rate takes the word's place, a new figure every second.
+    /// </summary>
+    public void RunStage(string word, Func<(long Count, double LastSec)>? frames = null)
+    {
+        lock (_lock)
+        {
+            (_stage, _stageFrames, _rate) = (word, frames, new LiveRate());
+            if (_inline != null && !_inlineStatus) DrawInline();
+        }
+    }
+
+    /// <summary>The live line's stage, as wide as the longest ("Joining", "142 FPS").</summary>
+    private Span StageSpan()
+    {
+        const int Room = 7;
+        if (_stageFrames is { } read)
+        {
+            var (count, last) = read();
+            if (_rate.Add(count, last, Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency) is double fps)
+                return S(string.Create(Ci, $"{fps:0} FPS").PadLeft(Room), Strong);
+        }
+        return S(_stage.PadRight(Room), Dim);
     }
 
     private void DrawInline()
@@ -755,11 +852,13 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             return;
         }
         var el = DateTime.UtcNow - _inlineStart;
-        string clock = string.Create(Ci, $"  running {(int)el.TotalMinutes}:{el.Seconds:00}");
-        string head = _inline + clock;
+        AdvanceRun(el);
+        var stage = StageSpan();
+        string clock = string.Create(Ci, $" {(int)el.TotalMinutes}:{el.Seconds:00}");
+        string head = _inline + "  " + stage.Text + clock;
         int max = Width;
         int mark = Math.Min(_inlineMark, _inline.Length);
-        var spans = new List<Span> { C(_inline[..mark], Theme.Cyan, Accent), S(_inline[mark..], Text), S(clock, Dim) };
+        var spans = new List<Span> { C(_inline[..mark], Theme.Cyan, Accent), S(_inline[mark..], Text), S("  "), stage, S(clock, Dim) };
         int len;
         if (head.Length + _inlineTail.Length <= max && _inlineFrac is double f)
         {
@@ -785,6 +884,8 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     {
         _ticker?.Dispose();
         _ticker = null;
+        _stageFrames = null;
+        _inlineRun = null;
     }
 
     public void RunFinished(RunProgress p, RunOutcome o, double? provisionalDeltaPct)
@@ -807,9 +908,12 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             else if (!o.Ok && (o.FocusLost || o.Disturbed))
             {
                 // Not the setting's doing (someone used the PC, another program): measured again, never held against it.
+                // (The tuner says it in full under the line.)
                 var (dm, dr) = RunParts(G.Hollow, p);
                 spans.Add(S(dm + dr, Neutral));
-                spans.Add(S("  Not counted: " + (o.FocusLost ? "the game window lost focus" + (o.FocusLostTo is string to ? " to " + to : "") : o.FailReason), Neutral));
+                string why = "  Not counted: " + (o.FocusLost ? "lost focus" + (o.FocusLostTo is string to ? " to " + to : "") : o.FailReason);
+                int space = Math.Max(20, Width - dm.Length - dr.Length);
+                spans.Add(S(why.Length <= space ? why : why[..(space - G.Ellipsis.Length)] + G.Ellipsis, Neutral));
             }
             else if (!o.Ok)
             {
@@ -854,8 +958,17 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
     public void ComparisonDone(ComparisonRecord c)
     {
         if (c.Candidates.Count == 0) return;
-        Line(S("    " + G.BL + G.H + " ", Dim), S("Result", Dim));
-        int labelWidth = Math.Min(34, Math.Max(12, c.Candidates.Max(x => Label(c, x).Length)));
+        // What a row needs besides its label: the marks, the numbers and the widest verdict.
+        int others = 8 + (8 + G.PlusMinus.Length + 4 + 4 + 15) + 2 + c.Candidates.Max(x => ConfigText.Verdict(c, x).Word.Length);
+        int labelWidth = Math.Clamp(c.Candidates.Max(x => Label(c, x).Length), 12, Math.Clamp(Width - others, 12, 34));
+        // The strip where it fits beside the numbers (the widest row decides, so a comparison's strips line up).
+        int room = Width - others - labelWidth - 2;
+        int cells = c.Candidates.All(x => x.FailReason != null || x.Rounds.Count == 0) ? 0 : room >= 25 ? 25 : room >= 17 ? 17 : 0;
+        // What the strip shows, once a session.
+        string legend = cells == 0 || _stripExplained ? "" : $"   {G.V} no difference   {G.Filled} measured difference   {G.H} its margin of error   right is faster";
+        if (13 + legend.Length > Width) legend = $"   {G.V} none   {G.Filled} measured   {G.H} margin   right is faster";
+        Line(S("    " + G.BL + G.H + " ", Dim), S("Result", Dim), S(legend, Dim));
+        _stripExplained |= cells > 0;
         foreach (var cand in c.Candidates)
         {
             var (word, tone) = ConfigText.Verdict(c, cand);
@@ -865,11 +978,19 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             var spans = new List<Span> { S("      " + ToneMark(tone) + " ", color), S(label.PadRight(labelWidth), Strong) };
             if (cand.FailReason == null && cand.Rounds.Count > 0)
             {
-                spans.Add(S($"  {DecisionRule.Fmt(cand.Decision.MeanAvgPct),6}", DeltaColor(cand.Decision.MeanAvgPct)));
+                double low = cand.Decision.MeanLow1Pct;
+                var avgColor = DeltaColor(cand.Decision.MeanAvgPct, cand.MarginAvgPct);
+                var lowColor = cand.MarginLow1Pct is > 0 ? DeltaColor(low, cand.MarginLow1Pct, Text) : low >= 4 ? Good : low <= -2 ? Bad : Text;
+                if (cells > 0)
+                {
+                    spans.Add(S("  "));
+                    spans.AddRange(Strip(cand.Decision.MeanAvgPct, cand.MarginAvgPct, avgColor, cells));
+                }
+                spans.Add(S($"  {DecisionRule.Fmt(cand.Decision.MeanAvgPct),6}", avgColor));
                 // The 95% margin from the session's noise: a difference inside it can be chance.
                 spans.Add(S(cand.MarginAvgPct is double m && m > 0 ? (" " + G.PlusMinus + m.ToString("0.0", Ci)).PadRight(G.PlusMinus.Length + 4) : new string(' ', G.PlusMinus.Length + 4), Dim));
-                spans.Add(S(" avg", DeltaColor(cand.Decision.MeanAvgPct)));
-                spans.Add(S($"  {DecisionRule.Fmt(cand.Decision.MeanLow1Pct),6} 1% low", cand.Decision.MeanLow1Pct >= 4 ? Good : cand.Decision.MeanLow1Pct <= -2 ? Bad : Text));
+                spans.Add(S(" avg", avgColor));
+                spans.Add(S($"  {DecisionRule.Fmt(low),6} 1% low", lowColor));
             }
             spans.Add(S("  " + word, color));
             Line(spans.ToArray());
@@ -892,10 +1013,14 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
         }
     }
 
+    /// <summary>The first result of a session said what its strip shows (see <see cref="Strip"/>).</summary>
+    private bool _stripExplained;
+
     private static string Label(ComparisonRecord c, CandidateResult cand)
     {
         if (!cand.DecisionIsInverted) return ConfigText.Change(c.Baseline, cand.Config, brief: true);
         if (cand.Config.IsStock) return "Tuned vs Northwood stock";
+        if (cand.Config.IsCurrent) return "Tuned vs your settings";
         return c.Phase == "extras-check" ? "With vs without fine-tuning" : "Tuned vs rule-based config";
     }
 
@@ -934,6 +1059,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
                 _inlineMark = 6;
                 _inlineStart = DateTime.UtcNow;
                 _inlineLen = 0;
+                (_stage, _stageFrames) = ("Running", null);
                 _ticker = new Timer(_ => { lock (_lock) { if (_inline != null) DrawInline(); } }, null, 1000, 1000);
             }
             _inlineTail = tail;
@@ -1057,6 +1183,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             WriteSpans(new[] { S("    ", Prompt), S(after, Dim) });
             _promptOpen = true;
         }
+        Attention();
         bool? answer = null;
         try
         {

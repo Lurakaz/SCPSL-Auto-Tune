@@ -4,7 +4,7 @@ using SLAutoTune.UI;
 
 namespace SLAutoTune.Commands;
 
-/// <summary>Writes a config's managed keys in place and the API into registry.txt, with a timestamped backup.</summary>
+/// <summary>Writes a config's managed keys in place and the API (and borderless full screen) into registry.txt, with a timestamped backup.</summary>
 public static class ApplyService
 {
     public sealed record ApplyResult(List<string> Changes, string BackupDir);
@@ -45,15 +45,25 @@ public static class ApplyService
             oldApi = rd.Get(GameSettingsKeys.GraphicsApi) ?? rd.Get(GameSettingsKeys.GraphicsApiLegacy);
         }
         var regAfter = GameFiles.WithApi(regBefore, cfg.Api);
-        if (regBefore == null || !regBefore.AsSpan().SequenceEqual(regAfter))
+        bool apiChanged = regBefore == null || !regBefore.AsSpan().SequenceEqual(regAfter);
+        string? screenBefore = null, screen = null;
+        if (cfg.Borderless)
         {
-            files.WriteRegistry(regAfter);
+            var rd = RegistryTxtDocument.Parse(regAfter);
+            screen = SetBorderless(rd, out screenBefore);
+            if (screen != null) regAfter = rd.ToBytes();
+        }
+        if (apiChanged || screen != null) files.WriteRegistry(regAfter);
+        if (screen != null) RememberScreenMode(tool, screenBefore);
+        if (apiChanged)
+        {
             string target = ((int)cfg.Api).ToString(System.Globalization.CultureInfo.InvariantCulture);
             // The API was already this one (in one of its two keys): only the other key changed, nothing the game sees.
             changes.Add(oldApi?.Trim() == target
                 ? $"registry.txt graphics API: both of its keys now say {target} ({cfg.Api.DisplayName()}, as before)"
                 : $"registry.txt graphics API: {oldApi ?? "(unset)"} -> {target} ({cfg.Api.DisplayName()})");
         }
+        if (screen != null) changes.Add(screen);
 
         if (changes.Count == 0) ui.Info("Nothing to change: the game already uses this config.");
         else
@@ -69,6 +79,46 @@ public static class ApplyService
             ? "Undo: scpsl-auto-tune restore (menu 13). Steam's Verify integrity alone does not undo it while Keep boot.config is on."
             : "Undo: scpsl-auto-tune restore   (or Steam -> Verify integrity of game files)");
         return new ApplyResult(changes, backup);
+    }
+
+    /// <summary>
+    /// Sets borderless full screen in <paramref name="doc"/>. Returns the change in words, or null when the game had it
+    /// already; <paramref name="before"/> is the setting's value until then (null: none).
+    /// </summary>
+    private static string? SetBorderless(RegistryTxtDocument doc, out string? before)
+    {
+        before = doc.Get(ScreenModes.Key);
+        string was = ScreenModes.Words(ScreenModes.Of(before));
+        return ScreenModes.SetBorderless(doc) ? $"registry.txt display mode: {was} -> {ScreenModes.Words(ScreenMode.Borderless)}" : null;
+    }
+
+    /// <summary>What "restore" puts back: the display mode from before the tool first set it.</summary>
+    private static void RememberScreenMode(ToolState tool, string? before)
+    {
+        tool.ScreenModeBefore = before ?? "";
+        tool.Save();
+    }
+
+    /// <summary>
+    /// Sets borderless full screen alone (the graphics API test found DirectX 11 faster in it), with a backup first. Returns the
+    /// changes made (none when the game had it already).
+    /// </summary>
+    public static List<string> ApplyBorderless(GameInstall game, ConsoleUi ui, ToolState tool)
+    {
+        if (GameProcesses.Clients(game, new[] { AppPaths.ServerRoot, tool.ServerDir }).Count > 0)
+            throw new InvalidOperationException("SCP:SL is running. Close the game before applying (it rewrites registry.txt on exit).");
+        var files = new GameFiles(game);
+        if (files.ReadRegistry() is not { } reg) throw new InvalidOperationException("registry.txt not found; start the game once first.");
+        files.EnsureOriginalBackup();
+        var doc = RegistryTxtDocument.Parse(reg);
+        if (SetBorderless(doc, out string? before) is not { } change) return new List<string>();
+        string backup = files.CreateBackup("screen-mode");
+        files.WriteRegistry(doc.ToBytes());
+        RememberScreenMode(tool, before);
+        ui.Bullet(change.Replace(" -> ", " " + ui.G.To + " ", StringComparison.Ordinal));
+        ui.Info($"Backup of the previous files: {backup}");
+        ui.Info("Undo: scpsl-auto-tune restore (menu 13), or the game's own display mode setting");
+        return new List<string> { change };
     }
 
     /// <summary>

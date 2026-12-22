@@ -62,6 +62,34 @@ public static class HookCheck
         }
     }
 
+    /// <summary>What a program does to the game; RivaTuner's frame limit with its number when one is set.</summary>
+    private static string What(HookProgram p)
+        => p.Processes.Contains("RTSS") && RivaTunerLimit() is double fps
+            ? $"its on-screen display hooks into the game, and its frame limiter is set to {fps.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} FPS, which would cap the runs"
+            : p.What;
+
+    /// <summary>RivaTuner's frame limit for the game: its profile for SCPSL.exe, else its global one (null: off, or not readable).</summary>
+    private static double? RivaTunerLimit()
+    {
+        try
+        {
+            foreach (var process in Process.GetProcessesByName("RTSS"))
+            {
+                using (process)
+                {
+                    if (Path.GetDirectoryName(Platform.Native.ProcessImagePath(process.Id)) is not { Length: > 0 } dir) continue;
+                    foreach (var name in new[] { GameInstall.ExeName + ".cfg", "Global" })
+                    {
+                        string profile = Path.Combine(dir, "Profiles", name);
+                        if (File.Exists(profile)) return Core.Config.OutsideLimits.RivaTunerLimit(File.ReadLines(profile));
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+        return null;
+    }
+
     /// <summary>Proxy DLLs in the game's folder (file names).</summary>
     public static List<string> ProxyDllsIn(string gameDir)
         => ProxyDlls.Where(d => File.Exists(Path.Combine(gameDir, d))).ToList();
@@ -82,7 +110,7 @@ public static class HookCheck
         if (running.Count == 0 && warnOnly.Count == 0 && dlls.Count == 0) return closed;
 
         ui.Heading("Programs that hook into the game");
-        foreach (var p in running) ui.Bullet($"{p.Name}: {p.What}.");
+        foreach (var p in running) ui.Bullet($"{p.Name}: {What(p)}.");
         foreach (var w in warnOnly) ui.Bullet($"{w.Name} is on: {w.Advice}.");
         foreach (var d in dlls)
             ui.Bullet($"{d} in the game's folder: the game loads it instead of Windows' own (ReShade or a mod loader). If runs crash, move it out of " +

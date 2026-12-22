@@ -10,10 +10,31 @@ public static class BenchScene
     /// <summary>
     /// Version of the benchmark scene. Raised whenever the scene changes, so a tune is only resumed with the scene it
     /// started with. 0 and 1 are earlier test scenes; 2 brought the MicroHID room and the helipad yard (every spot a
-    /// checked floor spot, items and bodies frozen between frags); 3 is the current one: the same, with CASSIE's
-    /// announcements free of the game's random glitches, so the scene has nothing random left.
+    /// checked floor spot, items and bodies frozen between frags); 3: the same, with CASSIE's announcements free of the
+    /// game's random glitches, so the scene has nothing random left; 4 is the current one: the same scene measured for 40
+    /// seconds instead of 60 (<see cref="MeasureSec"/>), without the flashbang that would go off at their very end.
     /// </summary>
-    public const int Version = 3;
+    public const int Version = 4;
+
+    /// <summary>
+    /// The measured part of a run, in seconds: 20 at the HCZ station, then 20 at the surface one. What separates two runs
+    /// of the same settings is the launch, not the length: over 634 pairs of runs users sent in, the average FPS of the
+    /// first 40 seconds varied as much from launch to launch as that of the whole 60 (1.07% against 1.05%), the 1% lows a
+    /// little more (2.6% against 2.4%). The time saved is better spent on more launches.
+    /// </summary>
+    public const int MeasureSec = 40;
+
+    /// <summary>
+    /// The scene runs this long before the measurement (seconds), 10 at each station: the first visit of a station stutters
+    /// on many PCs, its last 5 seconds hardly more than later ones.
+    /// </summary>
+    public const int WarmupSec = 20;
+
+    /// <summary>
+    /// A measured run from start to start and an unmeasured warm-up launch, in minutes, for time estimates: users' runs of
+    /// 1.8 took 2.05 to 2.35 minutes, and this scene saves 27 seconds (20 measured less, 7 waiting for the elevators).
+    /// </summary>
+    public const double RunMinutes = 1.8, UnmeasuredRunMinutes = 1.25;
 
     /// <summary>Null when the scenario's "ready" line shows the full scene; else why not.</summary>
     /// <param name="sessionHcz">The HCZ room of the session's earlier runs (null for the first run).</param>

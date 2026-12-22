@@ -31,7 +31,7 @@ public static class PriorRules
             workers = Math.Max(MinWorkers, sizing - 2);
             workersWhy = $"the {sizingText} minus 2 (at least {MinWorkers}) on {api.DisplayName()}. In the {Evidence.WorkerChecks} worker " +
                          "comparisons of the tunes users sent in, a count next to the start was faster only on one PC" +
-                         (api == GraphicsApi.Vulkan ? " (on Vulkan the rule also comes from the PC the tool was built on, where Vulkan won)." : ".");
+                         (api == GraphicsApi.Vulkan ? " (on Vulkan the rule also comes from the PC the tool was built on)." : ".");
         }
         else if (cpu.SizingThreads > sizing)
         {
@@ -65,8 +65,8 @@ public static class PriorRules
         // PC (Vulkan: the same average, about 6% better 1% lows). On DirectX 12, mode 3 beat it in both tunes that compared
         // them since (Ryzen 7 7700, DDR5-6000: +3.4% and +3.1%), and the graphics API step compares each API with its own
         // starting config, so a weaker start there also cost DirectX 12 the comparison. Vulkan keeps the reference PC's
-        // rule: the other Vulkan tunes (Ryzen 7 5800X and Ryzen 5 3600, DDR4-3600) had mode 6 2.2% and 2.5% slower, as the
-        // rule expects without DDR5.
+        // rule: the other tune that compared them on Vulkan (Ryzen 7 5800X, DDR4-3600) had mode 6 2.2% slower, as the rule
+        // expects without DDR5.
         bool fastDdr5 = p.Ram.IsDdr5 && p.Ram.ConfiguredSpeed >= 6000;
         int mode;
         if (api == GraphicsApi.Vulkan && fastDdr5)
@@ -82,8 +82,8 @@ public static class PriorRules
                 ? "gfx-threading-mode 3 (legacy graphics jobs): on DirectX 12 it beat mode 6 by about 3% in both tunes that compared them. " +
                   "The tune measures mode 6 too."
                 : api == GraphicsApi.Vulkan
-                    ? "gfx-threading-mode 3 (legacy graphics jobs): on Vulkan without DDR5-6000 or faster, mode 6 was 2-3% slower on " +
-                      "both PCs that compared them. The tune measures mode 6 too."
+                    ? "gfx-threading-mode 3 (legacy graphics jobs): on Vulkan without DDR5-6000 or faster, mode 6 was 2% slower on the " +
+                      "one PC that compared them. The tune measures mode 6 too."
                     : "gfx-threading-mode 3 (legacy graphics jobs): the only graphics-jobs mode DirectX 11 runs (it turns 6 into 3).");
         }
 
@@ -130,50 +130,63 @@ public static class PriorRules
     public static int BatchingFor(GraphicsApi api) => api == GraphicsApi.DX11 ? 0 : 1;
 
     /// <summary>
-    /// What the tunes users sent in showed, quoted where a rule rests on it: 23 finished tunes (1.1 to 1.6) on 15 PCs,
-    /// Ryzen 5 3600 to Ryzen 7 9800X3D and Intel Core i7-8086K and i9-13900KS, with NVIDIA GTX 1660 SUPER to RTX 5070 Ti,
-    /// AMD Radeon RX 6600, RX 7600 and RX 9070 XT, and an Intel Arc B580 ('analysis3/evidence*.py' over the sessions).
+    /// What the tunes users sent in showed, quoted where a rule rests on it: 28 finished tunes (1.1 to 1.9) on 17 PCs,
+    /// Ryzen 5 5600 to Ryzen 9 7900X and Ryzen 7 9800X3D and Intel Core i7-8086K, i7-14700K and i9-13900KS, with NVIDIA RTX 2070
+    /// SUPER to RTX 5070 Ti, AMD Radeon RX 6600 to RX 7900 XTX and RX 9070 XT, and an Intel Arc B580. A 29th tune (Ryzen 5
+    /// 3600, GTX 1660 SUPER) is left out: it was measured with VSync on, which held it at 80 FPS in all but the scene's
+    /// heaviest moments.
     /// </summary>
     public static class Evidence
     {
         /// <summary>Finished tunes and the PCs they ran on.</summary>
-        public const int Tunes = 23, Pcs = 15;
+        public const int Tunes = 28, Pcs = 17;
         /// <summary>The tool's slogan (menu, What gets tested, README, GitHub): where its rules come from.</summary>
         public static string Slogan => $"Player-tested: built on {Tunes} tunes from {Pcs} players' PCs";
         /// <summary>Finished tunes in which the result beat Northwood's stock config clearly, and by how much (average FPS).</summary>
-        public const int BeatStock = 19;
-        public const string BeatStockRange = "1.7% to 14.6%";
+        public const int BeatStock = 24;
+        public const string BeatStockRange = "2.0% to 14.6%";
         /// <summary>
-        /// Tunes that compared the graphics APIs (and their PCs), and those in which DirectX 11 was the fastest or tied:
-        /// Vulkan won once (GTX 1660 SUPER), DirectX 12 twice on one Ryzen 7 7700 (which a later tune there did not repeat).
+        /// Tunes that compared the graphics APIs (and their PCs), and those in which DirectX 11 was the fastest or tied. In the
+        /// other three DirectX 12 won against a DirectX 11 in exclusive full screen (see <see cref="ScreenModes"/>).
         /// </summary>
-        public const int ApiTunes = 20, ApiPcs = 14, ApiDx11FastestOrTied = 17;
+        public const int ApiTunes = 24, ApiPcs = 16, ApiDx11FastestOrTied = 21;
+        /// <summary>Of those, the tunes (and PCs) that ran DirectX 11 in borderless full screen: it was the fastest or tied in every one.</summary>
+        public const int BorderlessApiTunes = 20, BorderlessApiPcs = 15;
+        /// <summary>
+        /// PCs on which DirectX 11 in exclusive full screen waited in every frame (0.7 to 1.0 ms, 9 to 10% of the frame) while
+        /// DirectX 12 and Vulkan did not. A fourth PC that ran it is not counted: its graphics card was 90% busy, so it can
+        /// have waited for that. All four have NVIDIA GPUs.
+        /// </summary>
+        public const int ExclusivePcs = 3;
         /// <summary>
         /// Tunes on NVIDIA GPUs that measured Vulkan against another API, and those in which Vulkan's 1% lows were worse
         /// (by <see cref="VulkanNvidiaLowsRange"/>).
         /// </summary>
-        public const int VulkanNvidiaTunes = 14, VulkanNvidiaWorseLows = 12;
+        public const int VulkanNvidiaTunes = 13, VulkanNvidiaWorseLows = 12;
         public const string VulkanNvidiaLowsRange = "1.2-15%";
         /// <summary>Tunes on AMD Radeon GPUs that tried Vulkan, and those in which it crashed every time it started (in amdvlk64.dll).</summary>
-        public const int VulkanAmdTunes = 4, VulkanAmdCrashed = 2;
-        /// <summary>Tunes that measured DirectX 12 against DirectX 11, and those in which it was slower (2 of the others: faster, on one PC).</summary>
-        public const int Dx12VsDx11Tunes = 19, Dx12Slower = 13;
+        public const int VulkanAmdTunes = 7, VulkanAmdCrashed = 4;
+        /// <summary>
+        /// Tunes that measured DirectX 12 against DirectX 11, and those in which it was slower. It was faster in 3, each time
+        /// against a DirectX 11 in exclusive full screen.
+        /// </summary>
+        public const int Dx12VsDx11Tunes = 24, Dx12Slower = 16;
         /// <summary>Job worker counts measured against the start: only one PC's start was beaten (an i9-13900KS, whose rule changed since).</summary>
-        public const int WorkerChecks = 73;
+        public const int WorkerChecks = 83;
         /// <summary>
         /// Job batching: off was a little faster on DirectX 11 in the first tunes (7 full comparisons); since then the other
         /// value never won in <see cref="BatchingChecks"/> checks (quick rounds and full comparisons).
         /// </summary>
-        public const int BatchingChecks = 34, BatchingTunes = 23, BatchingPcs = 15;
+        public const int BatchingChecks = 33, BatchingTunes = 22, BatchingPcs = 14;
         public const string BatchingDx11Range = "+0.5% to +1.6%";
         /// <summary>Graphics-jobs sync checks: late-update sync never won (twice Unity's default did).</summary>
-        public const int SyncChecks = 26, SyncTunes = 23, SyncPcs = 15;
+        public const int SyncChecks = 25, SyncTunes = 22, SyncPcs = 14;
         /// <summary>Background workers and the worker spin wait: no other value was faster in any of these checks.</summary>
         public const int BgSpinChecks = 82, BgSpinTunes = 14, BgSpinPcs = 9;
         /// <summary>DirectX 11 flip model checks: never faster.</summary>
         public const int FlipChecks = 18, FlipTunes = 13, FlipPcs = 10;
-        /// <summary>PCs that measured high priority, and those on which it was faster (+3.0% and +4.3%, both AMD APUs).</summary>
-        public const int PriorityPcs = 10, PriorityFaster = 2;
+        /// <summary>PCs that measured high priority, and those on which it was faster (+3.0%, +3.5% and +4.3%).</summary>
+        public const int PriorityPcs = 13, PriorityFaster = 3;
     }
 
     /// <summary>Warnings worth printing with the profile (RAM speed, multi-CCD, HVCI...).</summary>

@@ -11,7 +11,8 @@ namespace SLAutoTune.Commands;
 
 /// <summary>
 /// apitest: warms up the Vulkan shader cache, then measures Vulkan vs DirectX 11 vs DirectX 12 in one interleaved
-/// session, each API with the settings that suit it on this PC. Offers to switch to the winner afterwards.
+/// session, each API with the settings that suit it on this PC. Offers to switch to the winner afterwards. A game in exclusive
+/// full screen, which holds DirectX 11 back, gets borderless full screen measured too if the user agrees (<see cref="ScreenModeStep"/>).
 /// </summary>
 public static class ApiTestCommand
 {
@@ -34,9 +35,14 @@ public static class ApiTestCommand
         ui.Info("  " + profile.OneLine());
         foreach (var w in profile.Warnings) ui.Warn(w);
 
+        // DirectX 11 in borderless full screen: a comparison of its own first when it is the baseline, else it runs borderless.
+        bool dx11Now = (current ?? GraphicsApi.DX11) == GraphicsApi.DX11;
+        bool tryBorderless = ScreenModeStep.Ask(app, profile, dx11Now ? "About 5-10 minutes more" : null);
+
         // The API you play with now is the baseline (each other API is compared with it, and a tie keeps it).
         // Not set means the game's default, DirectX 11.
-        var configs = Tuner.ApiOrder(current ?? GraphicsApi.DX11).Select(x => PriorRules.For(x, profile, keys).Config).ToList();
+        var configs = Tuner.ApiOrder(current ?? GraphicsApi.DX11)
+            .Select(x => PriorRules.For(x, profile, keys).Config with { Borderless = tryBorderless && !dx11Now && x == GraphicsApi.DX11 }).ToList();
 
         var bootNow = BootConfigDocument.Parse(files.ReadBoot());
         var baseValues = ExtraLedger.BaseValues(bootNow, app.Tool.ExtraKeys);
@@ -51,7 +57,8 @@ public static class ApiTestCommand
         {
             new[] { S("APIs      ", Dim), S(string.Join(", ", configs.Select(c => $"{c.Api.DisplayName()} ({c.ShortName})")), Strong) },
             new[] { S("Settings  ", Dim), S("each API with the settings that suit it on this PC (rule-based, as the tune would start)", Text) },
-            new[] { S("Steps     ", Dim), S((warm || skipWarmup ? "" : "Vulkan shader warm-up (~8 min), ") + "one unmeasured launch per API, then " +
+            new[] { S("Steps     ", Dim), S((tryBorderless && dx11Now ? "DirectX 11 in borderless vs exclusive full screen (about 5-10 minutes), " : "") +
+                                             (warm || skipWarmup ? "" : "Vulkan shader warm-up (~8 min), ") + "one unmeasured launch per API, then " +
                                              $"up to {1 + 2 * rounds * (configs.Count - 1)} measured runs in turns ({ApiTestMinutes(warm || skipWarmup, rounds, configs.Count)}; " +
                                              "an API that is clearly slower after the first round gets no more)", Text) },
             new[] { S("Baseline  ", Dim), S($"{configs[0].Api.DisplayName()} ({(current == null ? "the game's default, which it uses now" : "the API you play with now")}): " +
@@ -59,6 +66,7 @@ public static class ApiTestCommand
             new[] { S("Files     ", Dim), S("Your boot.config and API setting are restored after the test; nothing changes unless you say so at the end", Text) },
         });
 
+        await ReadyCheck.RunAsync(app, game, profile, ct, screenAsked: true);
         ui.ConfirmStart("start the graphics API test");
         app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
@@ -74,9 +82,11 @@ public static class ApiTestCommand
             Rounds = rounds,
             Prior = configs[0],
             GameApi = current,
+            TryBorderless = tryBorderless,
             ToolVersion = App.Version,
             SceneVersion = SLAutoTune.Core.Util.BenchScene.Version,
         };
+        (state.MeasureSec, state.WarmupSec) = BenchSession.ScenarioFor(a);
         var store = new FileSessionStore(dir);
         app.Tool.RememberSession(dir);
         var options = new TuneOptions
@@ -88,6 +98,7 @@ public static class ApiTestCommand
             ShaderCacheWarm = warm,
             SkipShaderWarmup = skipWarmup,
             BaseExtraValues = baseValues,
+            TryBorderless = tryBorderless,
             Decision = new DecisionOptions { ConfirmMarginalWins = !a.Has("strict-spec-rule") },
         };
         var session = new BenchSession { App = app, Game = game, Profile = profile, SessionDir = dir };
@@ -98,9 +109,10 @@ public static class ApiTestCommand
             rc = await session.RunAsync("apitest", async (ctx, runner, token) =>
             {
                 var tuner = new Tuner(options, state, runner, ui, store);
-                ui.Phase("Graphics API test", string.Join(" vs ", configs.Select(c => c.Api.DisplayName())));
                 try
                 {
+                    if (tryBorderless && dx11Now) state.Prior = configs[0] = await tuner.ScreenPhaseAsync(configs[0], token);
+                    ui.Phase("Graphics API test", string.Join(" vs ", configs.Select(c => c.Api.DisplayName() + (c.Borderless ? " in borderless full screen" : ""))));
                     rec = await tuner.CompareAsync("apitest", "graphics API", configs[0], configs.Skip(1).ToList(), token, tolerateCandidateFailures: true);
                     state.Finished = true;
                     return 0;
@@ -118,7 +130,23 @@ public static class ApiTestCommand
                 app.Tool.RecordApiMeasurement(state, "graphics API test");
                 ResultView.ApiTest(ui, state, dir);
                 var pick = rec.Winner ?? rec.Baseline;
-                if ((current ?? GraphicsApi.DX11) == pick.Api)
+                bool sameApi = (current ?? GraphicsApi.DX11) == pick.Api;
+                if (sameApi && pick.Borderless)
+                {
+                    // DirectX 11 stays, and it was faster in borderless full screen: only the display mode changes.
+                    if (a.Has("no-apply")) return Task.CompletedTask;
+                    var gain = state.Comparisons.Last(c => c.Phase == Tuner.ScreenPhase).Candidates[0].Decision.MeanAvgPct;
+                    if (ui.AskYesNo($"Switch the game to borderless full screen? DirectX 11 was {ReportBuilder.Pct(gain).TrimStart('+')} faster in it. Your boot.config stays as it is.", defaultYes: true))
+                    {
+                        ui.Section("Switching the screen mode", ScreenModes.Words(ScreenMode.Borderless));
+                        state.AppliedChanges = ApplyService.ApplyBorderless(game, ui, app.Tool);
+                        state.Applied = true;
+                        ui.Info(SLAutoTune.Core.Util.UiText.Cap(TuneSummary.BorderlessNote(profile.Monitor, profile.Gpu.Vendor)) + ".");
+                        store.Save(state);
+                    }
+                    return Task.CompletedTask;
+                }
+                if (sameApi)
                 {
                     ui.Line(S("    " + ui.G.Arrow + " ", Accent), S($"You already play with {pick.Api.DisplayName()}: nothing to change.", Strong));
                     return Task.CompletedTask;
@@ -126,7 +154,7 @@ public static class ApiTestCommand
                 if (a.Has("no-apply")) return Task.CompletedTask;
                 if (pick.Api == GraphicsApi.DX12) ui.Warn(ConfigText.Dx12Caveat);
                 bool decisive = rec.Winner != null;
-                bool yes = ui.AskYesNo($"Switch the game to {pick.Api.DisplayName()} with the settings it was measured with ({pick.ShortName})? " +
+                bool yes = ui.AskYesNo($"Switch the game to {pick.Api.DisplayName()}{(pick.Borderless ? " in borderless full screen" : "")} with the settings it was measured with ({pick.ShortName})? " +
                                        $"A quick tune on {pick.Api.DisplayName()} can refine them later.", defaultYes: decisive && pick.Api != GraphicsApi.DX12);
                 if (yes)
                 {
@@ -134,6 +162,7 @@ public static class ApiTestCommand
                     var applied = ApplyService.Apply(game, pick, ui, keys, removeHarmful: false, app.Tool);
                     state.Applied = true;
                     state.AppliedChanges = applied.Changes;
+                    if (pick.Borderless) ui.Info(SLAutoTune.Core.Util.UiText.Cap(TuneSummary.BorderlessNote(profile.Monitor, profile.Gpu.Vendor)) + ".");
                     store.Save(state);
                 }
                 return Task.CompletedTask;
@@ -173,14 +202,15 @@ public static class ApiTestCommand
     }
 
     /// <summary>
-    /// The test's length: 2.25 minutes a measured run and 1.35 an unmeasured one (the sessions users sent back: 2.1-2.35
-    /// minutes a launch), from every other API stopped after its first round to every round measured and one run repeated.
+    /// The test's length (<see cref="SLAutoTune.Core.Util.BenchScene.RunMinutes"/> a measured run), from every other API
+    /// stopped after its first round to every round measured and one run repeated.
     /// </summary>
     public static string ApiTestMinutes(bool noWarmup, int rounds, int apis)
     {
         int most = 1 + 2 * rounds * (apis - 1), least = 1 + 2 * (apis - 1);
-        double fixedMin = apis * 1.35 + (noWarmup ? 0 : 8);
-        int lo = (int)Math.Floor(least * 2.25 + fixedMin), hi = (int)Math.Ceiling((most + 1) * 2.25 + fixedMin);
+        const double Run = SLAutoTune.Core.Util.BenchScene.RunMinutes;
+        double fixedMin = apis * SLAutoTune.Core.Util.BenchScene.UnmeasuredRunMinutes + (noWarmup ? 0 : 8);
+        int lo = (int)Math.Floor(least * Run + fixedMin), hi = (int)Math.Ceiling((most + 1) * Run + fixedMin);
         return $"about {lo}-{hi} minutes";
     }
 }

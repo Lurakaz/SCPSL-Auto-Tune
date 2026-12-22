@@ -11,7 +11,8 @@ namespace SLAutoTuneBench
     /// <summary>
     /// "intense" benchmark scenario (spec 5.2). Everything is driven by real time and fixed rules, identical every run.
     /// Timeline from "ready": warm-up (20 s: the HCZ station, then the surface one, so first-visit costs stay out of
-    /// the measurement), then measurement (60 s, switching every 20 s: HCZ, surface, HCZ).
+    /// the measurement), then measurement (40 s: 20 s at the HCZ station, 20 s at the surface one; --measure makes it
+    /// longer, and the stations keep taking turns).
     /// <para>
     /// Stations (<see cref="StationDef"/>): the ground floor of the MicroHID room in HCZ and the helipad yard on the
     /// surface, both fixed points of the map. Before the first run second, <see cref="StationScan"/> checks the floor
@@ -30,7 +31,8 @@ namespace SLAutoTuneBench
     /// <para>
     /// What the game would roll per round is fixed before "ready": every door is closed (the game can open doors at
     /// random when it builds the map), every elevator is sent to its first floor and awaited there (the game starts each
-    /// one on a random floor), the respawn timers are stopped (no helicopter or van arrives during a run of any length)
+    /// one on a random floor; <see cref="BenchDriver"/> sends them while the server waits, so that nobody waits for a
+    /// ride here), the respawn timers are stopped (no helicopter or van arrives during a run of any length)
     /// and, in Christmas builds, SCP-2536 has no spot left to appear on.
     /// </para>
     /// </summary>
@@ -232,7 +234,8 @@ namespace SLAutoTuneBench
                     });
                     PrepareMap();
                     CloseDoors();
-                    Safe.Run("elevators to the first floor", () => { foreach (var e in Elevator.List.ToList()) e.SetDestination(0, false); });
+                    // Again, for one that was not there yet when the driver sent them (one already there does nothing).
+                    GameOps.ElevatorsToFirstFloor();
                     _elevatorsSentAt = now;
                     Safe.Run("scp-2536 spots", () => _treeSpotsRemoved = GameOps.RemoveScp2536Spots());
                     _holiday = Safe.Get("holiday", GameOps.ActiveHoliday, "unknown");
@@ -389,7 +392,7 @@ namespace SLAutoTuneBench
                 Status.Write("scene-spots", $"{l.Label} {l.Canonical}");
                 if (l.Shift > 0) Status.Write("warn", string.Format(CultureInfo.InvariantCulture, "{0} station moved {1:0.00} m to the nearest open floor", l.Label, l.Shift));
             }
-            Status.Write("scene", $"v=3 hcz={_hczName} holiday={_holiday} {_hczL.Counts()} {_surfL.Counts()} fp={_fingerprint}");
+            Status.Write("scene", $"v=4 hcz={_hczName} holiday={_holiday} {_hczL.Counts()} {_surfL.Counts()} fp={_fingerprint}");
             if (_sceneProblem != null) Status.Write("scene-error", _sceneProblem);
         }
 
@@ -503,7 +506,8 @@ namespace SLAutoTuneBench
             if (_move.Due(t)) MoveBots(t);
             if (_holdPin.Due(t)) PinHolders();
             if (_doors.Due(t)) Doors();
-            if (_flash.Due(t)) Flash();
+            // Not in the measurement's last 2 seconds: its glare would be measured for a moment only.
+            if (_flash.Due(t) && !MeasurementEndsWithin(t, 2)) Flash();
             if (_lights.Due(t)) ZoneBlackout();
             if (_flicker.Due(t)) RoomFlicker();
             // Glitch scale 0: with any other value the game adds random glitches and stutters to every announcement.
@@ -511,6 +515,12 @@ namespace SLAutoTuneBench
             if (_tesla.Due(t)) Safe.Run("tesla", () => { foreach (var x in Tesla.List.ToList()) x.Trigger(); });
             if (_elevators.Due(t)) Safe.Run("elevators", () => { foreach (var e in Elevator.List.ToList()) if (e.IsReady) e.SendToNextFloor(); });
             if (_guard.Due(t)) MapGuard.ClearLoot(IsOurs);
+        }
+
+        private static bool MeasurementEndsWithin(double t, double seconds)
+        {
+            double end = Settings.WarmupSec + Settings.MeasureSec;
+            return t < end && t >= end - seconds;
         }
 
         private void TimelineEvents(double t)

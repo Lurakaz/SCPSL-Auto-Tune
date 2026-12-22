@@ -56,7 +56,7 @@ public sealed record TuneOptions
     /// <summary>Simulations only: use this noise instead of measuring it.</summary>
     public NoiseEstimate? FixedNoise { get; init; }
     /// <summary>Estimated seconds per run, used for the ETA before real durations exist.</summary>
-    public double EstimatedRunSeconds { get; init; } = 120;
+    public double EstimatedRunSeconds { get; init; } = Util.BenchScene.RunMinutes * 60;
 
     /// <summary>Fine-tuning checks after the core search (job batching, sync, DX11 flip model...): since 1.7 only with --extras all.</summary>
     public ExtrasSelection Extras { get; init; } = ExtrasSelection.Default;
@@ -76,6 +76,11 @@ public sealed record TuneOptions
     public AffinityCheck AffinityCheck { get; init; } = AffinityCheck.Auto;
     /// <summary>The high priority check after the CPU affinity check (informational; off with --no-priority-check).</summary>
     public bool PriorityCheck { get; init; } = true;
+    /// <summary>
+    /// The game runs in exclusive full screen and the player agreed to switch it to borderless full screen if that is
+    /// faster on this PC: DirectX 11 is measured in both (<see cref="ScreenModes"/>), and goes on in the faster one.
+    /// </summary>
+    public bool TryBorderless { get; init; }
 }
 
 /// <summary>What the tuner asks the executor to do for one run.</summary>
@@ -101,10 +106,13 @@ public sealed class RunOutcome
     /// </summary>
     public bool Rejected { get; set; }
     /// <summary>
-    /// The frame rate was pinned (also <see cref="Fatal"/>). With the baseline it is VSync or a limiter and stops the
-    /// session; with a candidate (the baseline runs around it were not pinned) it is that setting, which is dropped.
+    /// A frame-rate limit held the run (also <see cref="Fatal"/>; see <see cref="FrameMath.FindCap"/>). With the baseline
+    /// it comes from outside the game (the GPU driver, RivaTuner) and stops the session; with a candidate whose baseline
+    /// runs faster than the limit it is that setting's own, and the candidate is dropped.
     /// </summary>
     public bool Capped { get; set; }
+    /// <summary>The limit's frame rate, about; also on a run that counts in spite of it (--ignore-cap). Null: no limit found.</summary>
+    public double? CapFps { get; set; }
     public FrameStats? Stats { get; set; }
     public double FocusPct { get; set; }
     public DateTime StartUtc { get; set; }
@@ -118,6 +126,14 @@ public sealed class RunOutcome
     public string CaptureSource { get; set; } = "";
     public string VerifiedApi { get; set; } = "";
     public string VerifiedThreadingMode { get; set; } = "";
+    /// <summary>The screen mode the game got, as its log names it ("ExclusiveFullScreen", "FullScreenWindow"), or "".</summary>
+    public string Screen { get; set; } = "";
+    /// <summary>
+    /// A DirectX 11 run that was meant for exclusive full screen but could not switch to it (another window was in front as
+    /// the game started, "Failed to change display to ExclusiveFullscreen"): it measured borderless full screen, which is
+    /// about 10% faster on some PCs, so the tuner measures it again.
+    /// </summary>
+    public bool ScreenFellBack { get; set; }
     public List<string> Notes { get; set; } = new();
     /// <summary>Frames in each second of the measurement (the run's course, see <see cref="Disturbance"/>).</summary>
     public int[]? FramesPerSecond { get; set; }
@@ -315,6 +331,10 @@ public sealed class RunRecord
     public List<string>? CrashHooks { get; set; }
     /// <summary>See <see cref="RunOutcome.Frozen"/> (false in older sessions).</summary>
     public bool Frozen { get; set; }
+    /// <summary>See <see cref="RunOutcome.CapFps"/> (null in older sessions, which did not look for a partial limit).</summary>
+    public double? CapFps { get; set; }
+    /// <summary>See <see cref="RunOutcome.Screen"/> (null in older sessions, and when the log did not say).</summary>
+    public string? Screen { get; set; }
 }
 
 public sealed class CandidateResult
@@ -351,6 +371,12 @@ public sealed class ComparisonRecord
     public TuneConfig Baseline { get; set; } = new();
     public List<CandidateResult> Candidates { get; set; } = new();
     public List<int> RunIndexes { get; set; } = new();
+    /// <summary>
+    /// The one candidate ran first and after every baseline run (A B A B A) instead of the baseline around it: the baseline
+    /// runs are then compared with the candidate's course (see Tuner.CompareAsync). The rounds read the same either way.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CandidateAround { get; set; }
     public TuneConfig? Winner { get; set; }
     public string Summary { get; set; } = "";
     public DateTime CompletedUtc { get; set; }
@@ -377,6 +403,12 @@ public sealed class TuneState
     public ApiChoice ApiChoice { get; set; }
     /// <summary>The graphics API the game used when the tune started (null = not set, the game's default).</summary>
     public GraphicsApi? GameApi { get; set; }
+    /// <summary>
+    /// The player agreed to borderless full screen if it is faster (see <see cref="TuneOptions.TryBorderless"/>), kept for a
+    /// resumed session.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TryBorderless { get; set; }
     /// <summary>Run-to-run noise measured over the session (percent per run; null in older sessions or before any comparison).</summary>
     public double? NoiseAvgPct { get; set; }
     public double? NoiseLow1Pct { get; set; }
@@ -425,6 +457,12 @@ public sealed class TuneState
     public string ToolVersion { get; set; } = "";
     /// <summary>The benchmark scene the runs were measured in (<c>BenchScene.Version</c>; 0 in older sessions).</summary>
     public int SceneVersion { get; set; }
+    /// <summary>
+    /// The seconds a run measured, and warmed up in the scene before that (0 in sessions before 1.9: 60 and 20 unless
+    /// --measure said otherwise). A resumed tune goes on with them.
+    /// </summary>
+    public int MeasureSec { get; set; }
+    public int WarmupSec { get; set; }
     /// <summary>
     /// Fingerprint of the scene layout the plugin built for the session's first run (null in older sessions, or before the
     /// first run): every later run, also after a resume, must have the same.

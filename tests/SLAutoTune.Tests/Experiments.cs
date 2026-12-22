@@ -267,9 +267,9 @@ public static class Experiments
 
     /// <summary>
     /// Simulated tune lengths ('--experiment durations [n]'): the default tunes (CPU affinity check where the CPU gets
-    /// one, high priority check in the full tune; rows ending in "-": without them) on several CPUs, 1% noise, 2.25 minutes a launch (the sessions users sent back: 2.1-2.35
-    /// minutes a launch, the gaps between runs included), on the reference PC's truth and on one where nothing beats the
-    /// rule-based start.
+    /// one, high priority check in the full tune; rows ending in "-": without them) on several CPUs, 1% noise,
+    /// <see cref="SLAutoTune.Core.Util.BenchScene.RunMinutes"/> a launch, on the reference PC's truth and on one where
+    /// nothing beats the rule-based start.
     /// </summary>
     public static void Durations(int n)
     {
@@ -280,7 +280,8 @@ public static class Experiments
         };
         var truths = new (string Name, Func<TuneConfig, (double, double, double)> Truth)[]
         {
-            ("reference PC", SimulationTests.ReferenceTruth),
+            // Borderless full screen (the rows with "+b"): 10% faster with DirectX 11 here, the same in the other truth.
+            ("reference PC", c => SimulationTests.ReferenceTruth(c) is var (a, l, l01) && c.Borderless ? (a * 1.10, l * 1.05, l01 * 1.05) : SimulationTests.ReferenceTruth(c)),
             ("nothing wins", c => c.IsStock ? (97.0, 58.0, 40.0) : (100.0, 60.0, 40.0)),
         };
         var all = new Dictionary<string, List<double>>();
@@ -295,6 +296,8 @@ public static class Experiments
                          ("quick Vulkan", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, true, false),
                          ("full", TuneMode.Full, ApiChoice.Auto, GraphicsApi.Vulkan, true, false),
                          ("full on DX11", TuneMode.Full, ApiChoice.Auto, null, true, false),
+                         ("quick DX11 +b", TuneMode.Quick, ApiChoice.DX11, null, true, false),
+                         ("full on DX11 +b", TuneMode.Full, ApiChoice.Auto, null, true, false),
                          ("quick DX11 -", TuneMode.Quick, ApiChoice.DX11, null, false, false),
                          ("quick VKvDX11 -", TuneMode.Quick, ApiChoice.Auto, GraphicsApi.Vulkan, false, false),
                          ("quick Vulkan -", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, false, false),
@@ -309,7 +312,7 @@ public static class Experiments
                 var runs = new List<int>();
                 for (int i = 0; i < n; i++)
                 {
-                    var exec = new SimExecutor(truth, Gauss(1.0), 90000 + i) { RunMinutes = 2.25 };
+                    var exec = new SimExecutor(truth, Gauss(1.0), 90000 + i) { RunMinutes = SLAutoTune.Core.Util.BenchScene.RunMinutes };
                     var state = new TuneState { SessionId = "d", Profile = p };
                     new Tuner(new TuneOptions
                             {
@@ -317,6 +320,7 @@ public static class Experiments
                                 // The defaults: the high priority check in the full tune only (--priority-check adds it to a quick tune).
                                 AffinityCheck = checks ? AffinityCheck.Auto : AffinityCheck.Off, PriorityCheck = checks,
                                 Extras = extras ? ExtrasSelection.AllParams : ExtrasSelection.Default,
+                                TryBorderless = label.EndsWith("+b", StringComparison.Ordinal),
                             },
                             state, exec, new SilentUi(), new NullStore())
                         .RunAsync(CancellationToken.None).GetAwaiter().GetResult();

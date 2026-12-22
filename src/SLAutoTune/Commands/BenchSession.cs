@@ -47,10 +47,6 @@ public sealed class BenchSession
     }
 
     /// <summary>
-    /// True (after an error message) when the game would read boot.config differently from the tool: a line without
-    /// '=' hides the next line's setting, so runs would not measure what they say.
-    /// </summary>
-    /// <summary>
     /// SCP:SL 15.0 (the public beta) is not supported yet: its LabAPI 2 refuses the benchmark plugin. True, with the way
     /// back to 14.x, when the game is on it (read from its engine build, Unity 6000.4).
     /// </summary>
@@ -62,6 +58,10 @@ public sealed class BenchSession
         return true;
     }
 
+    /// <summary>
+    /// True (after an error message) when the game would read boot.config differently from the tool: a line without
+    /// '=' hides the next line's setting, so runs would not measure what they say.
+    /// </summary>
     public static bool RefuseIfMisread(App app, GameInstall game)
     {
         string? problem;
@@ -187,6 +187,16 @@ public sealed class BenchSession
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>
+    /// How long a run warms up and measures: the scene's own (<see cref="BenchScene"/>) unless --warmup-seconds or --measure
+    /// says otherwise; a resumed tune keeps what it started with, so all its runs measure the same.
+    /// </summary>
+    public static ScenarioSettings ScenarioFor(Args a, Core.Search.TuneState? resumed = null) => new()
+    {
+        MeasureSec = resumed is { MeasureSec: > 0 } ? resumed.MeasureSec : Math.Clamp(a.GetInt("measure", BenchScene.MeasureSec), 5, 600),
+        WarmupSec = resumed is { MeasureSec: > 0 } ? resumed.WarmupSec : Math.Clamp(a.GetInt("warmup-seconds", BenchScene.WarmupSec), 0, 600),
+    };
+
     public static string NewSessionDir(string kind)
     {
         string dir = Path.Combine(AppPaths.ResultsRoot, $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}{(kind.Length > 0 ? "-" + kind : "")}");
@@ -232,11 +242,9 @@ public sealed class BenchSession
             return 1;
         }
         await EnsureSteamSettledAsync(App, ct);
+        var started = Stopwatch.StartNew();
+        // The state the session starts in: a run during which it changes is not counted (the ready check said if it is battery).
         var power = PowerState.Read();
-        if (power is { OnBattery: true } or { BatterySaver: true })
-            ui.Warn($"This PC runs {power.Words}: Windows lowers the CPU and GPU clocks then, so the results would not hold for play on " +
-                    "mains power, and a run during which the power state changes is not counted. Plug the PC in (and turn battery saver off) " +
-                    "for the session if you can.");
 
         // Game priority's background task leaves the games of this session alone (each run sets the priority it measures)
         // and boot.config too (Keep boot.config): paused before the files are snapshotted.
@@ -262,12 +270,9 @@ public sealed class BenchSession
                 SupportedKeys = supported,
                 Profile = Profile,
                 Privacy = privacy,
-                Scenario = scenario ?? new ScenarioSettings
-                {
-                    MeasureSec = App.Args.GetInt("measure", 60),
-                    WarmupSec = App.Args.GetInt("warmup-seconds", 20),
-                },
+                Scenario = scenario ?? ScenarioFor(App.Args),
                 GcLog = App.Args.Has("gc-log"),
+                IgnoreCap = App.Args.Has("ignore-cap"),
                 Power = power,
                 JoinTimeout = TimeSpan.FromSeconds(App.Args.GetInt("join-timeout", 60)),
             };
@@ -303,6 +308,13 @@ public sealed class BenchSession
                 ui.Info($"Closed for this session: {string.Join(", ", App.ClosedForSession)}. Start them again when you need them.");
                 App.ClosedForSession = new List<string>();
             }
+            if (App.DriverLimitOff is string limit)
+            {
+                ui.Info($"You turned this off in NVIDIA's driver for the session: {limit}. Turn it on again if you want it when you play.");
+                App.DriverLimitOff = null;
+            }
+            // Done (or stopped by itself) after a while alone: whoever left the PC to it can come back.
+            if (started.Elapsed > TimeSpan.FromMinutes(2) && !ct.IsCancellationRequested) ui.Attention();
         }
         if (afterRestore != null && RestoreGuard.ReadMarker() == null)
             await afterRestore();

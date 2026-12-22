@@ -117,8 +117,8 @@ public static class RecordCommand
         double Now() => Stopwatch.GetTimestamp() / freq;
         double attachedAt = 0, lastProcessCheck = double.NegativeInfinity;
         bool kernelChecked = false, warnedNoLog = false, userStopped = false;
-        long lastCount = 0;
-        double lastCountAt = Now(), fps = 0, counted = 0, lastLoop = Now();
+        var rate = new LiveRate();
+        double lastRateAt = Now(), fps = 0, counted = 0, lastLoop = Now();
 
         try
         {
@@ -155,8 +155,7 @@ public static class RecordCommand
                         tail.Attach(client.StartTime);
                         attachedAt = now;
                         kernelChecked = false;
-                        lastCount = capture.PresentsSoFar;
-                        lastCountAt = now;
+                        rate = new LiveRate();
                     }
                 }
                 if (pid != 0 && !kernelChecked && now - attachedAt > 15)
@@ -201,12 +200,11 @@ public static class RecordCommand
                 if (session.Done) break;
 
                 // ---- live status ----
-                if (now - lastCountAt >= 1)
+                if (now - lastRateAt >= 1)
                 {
-                    long c = capture.PresentsSoFar;
-                    fps = c >= lastCount ? (c - lastCount) / (now - lastCountAt) : 0;
-                    lastCount = c;
-                    lastCountAt = now;
+                    var (frames, last) = capture.LiveFrames;
+                    fps = rate.Add(frames, last, now) ?? 0;
+                    lastRateAt = now;
                 }
                 bool focused = focus.LastFocused;
                 bool settling = now < session.SettledAt;
@@ -241,6 +239,7 @@ public static class RecordCommand
         var summary = session.Analyze(presents, focusTimeline, source);
         var (api, config) = GameSetup(game, playerLog);
         string cpus = CpusText(gameCpus);
+        string limits = LimitsText(game);
         double t0 = session.T0!.Value;
 
         string dir = BenchSession.NewSessionDir("record");
@@ -250,10 +249,18 @@ public static class RecordCommand
         Json.WriteFileAtomic(Path.Combine(dir, "summary.json"), PersonalData.Clean(Json.Serialize(summary)));
         File.WriteAllText(Path.Combine(dir, "report.txt"), RecordAnalysis.Describe(summary, api) + (config.Length > 0 ? $"  boot.config: {config}\n" : "") +
                                                            (cpus.Length > 0 ? $"  CPUs: {cpus}\n" : "") +
-                                                           (gamePriority.Length > 0 ? $"  Priority: {gamePriority}\n" : ""));
-        ShowSummary(ui, summary, api, config, dir, cpus, gamePriority);
-        app.JsonResult = new { api, config, cpus, priority = gamePriority, summary };
+                                                           (gamePriority.Length > 0 ? $"  Priority: {gamePriority}\n" : "") +
+                                                           (limits.Length > 0 ? $"  Frame limits: {limits}\n" : ""));
+        ShowSummary(ui, summary, api, config, dir, cpus, gamePriority, limits);
+        app.JsonResult = new { api, config, cpus, priority = gamePriority, limits, summary };
         return 0;
+    }
+
+    /// <summary>The frame-rate limits the match was played with, or "": above one, a faster setup shows nothing in a recording.</summary>
+    private static string LimitsText(GameInstall game)
+    {
+        try { return FrameLimits.InPlay(FrameLimits.Read(new GameFiles(game).ReadRegistry()), Display.Primary(), SLAutoTune.Detection.Detector.NvidiaLimit(game)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ""; }
     }
 
     /// <summary>"CPU High, I/O High, GPU High, boost on": a process's priorities, or null when they cannot be read.</summary>
@@ -385,7 +392,7 @@ public static class RecordCommand
         return $"Recording {Clock(now - t0)}   {what}   Counted {Clock(counted)}   Enter stops";
     }
 
-    internal static void ShowSummary(ConsoleUi ui, RecordAnalysis.Summary s, string api, string config, string dir, string cpus = "", string priority = "")
+    internal static void ShowSummary(ConsoleUi ui, RecordAnalysis.Summary s, string api, string config, string dir, string cpus = "", string priority = "", string limits = "")
     {
         var st = s.Stats;
         var ci = CultureInfo.InvariantCulture;
@@ -416,6 +423,9 @@ public static class RecordCommand
         // Its priorities: Game priority (or another program) shows here, to compare recordings with and without it.
         if (priority.Length > 0)
             rows.Insert(cpus.Length > 0 ? 2 : 1, new[] { S("Priority ", Dim), S(priority, priority.StartsWith("CPU Normal", StringComparison.Ordinal) ? Text : Strong) });
+        if (limits.Length > 0)
+            rows.Insert(rows.FindIndex(r => r[0].Text.StartsWith("Hitches", StringComparison.Ordinal)),
+                new[] { S("Limits   ", Dim), S(UiText.Cap(limits) + ": your FPS stops there, so a faster setup shows only while you are below it", Neutral) });
         if (s.Rounds.Count > 1)
         {
             foreach (var r in s.Rounds)

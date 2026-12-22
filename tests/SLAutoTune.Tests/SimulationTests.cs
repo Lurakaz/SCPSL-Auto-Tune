@@ -123,8 +123,8 @@ public sealed class SimExecutor : IRunExecutor
             Ok = true,
             Stats = stats,
             FocusPct = 100,
-            MainThreadCpuPct = 98.5,
-            GpuBusyPct = 56,
+            MainThreadCpuPct = MainThreadPct,
+            GpuBusyPct = GpuPct,
             StartUtc = start,
             EndUtc = start.AddMinutes(len),
             MeasureMidUtc = mid,
@@ -140,8 +140,15 @@ public sealed class SimExecutor : IRunExecutor
             PriorityPartial = config.HighPriority ? PriorityPartial : null,
             CpuMhz = request.Purpose == RunPurpose.Measure ? ClockOnLaunch?.Invoke(Launches, stats.AvgFps) : null,
             PriorityLeft = config.HighPriority ? null : PriorityLeft,
+            Screen = ScreenOf?.Invoke(config) ?? "",
+            ScreenFellBack = FellBackOnLaunch?.Invoke(Launches, config) == true,
         });
     }
+
+    /// <summary>The screen mode the simulated game's log names for a config (null: it does not say).</summary>
+    public Func<TuneConfig, string>? ScreenOf { get; init; }
+    /// <summary>Launch n (1-based, every launch counted) could not switch to exclusive full screen.</summary>
+    public Func<int, TuneConfig, bool>? FellBackOnLaunch { get; init; }
 
     /// <summary>Launch n with this config loses the game window's focus (someone used the PC).</summary>
     public Func<int, TuneConfig, bool>? FocusLostOnLaunch { get; init; }
@@ -173,6 +180,9 @@ public sealed class SimExecutor : IRunExecutor
     public double? ServerCores { get; init; }
     /// <summary>CPU cores the simulated game uses in each measured run (null: not recorded).</summary>
     public double? GameCores { get; init; }
+    /// <summary>How busy the simulated game's main thread and the GPU are in each run (null: not measured).</summary>
+    public double? MainThreadPct { get; init; } = 98.5;
+    public double? GpuPct { get; init; } = 56;
     /// <summary>The game version the simulated runs' Player.log reports.</summary>
     public string GameVersion { get; init; } = "";
     /// <summary>Launch n (1-based, every launch counted) fails before the benchmark starts, whatever the settings.</summary>

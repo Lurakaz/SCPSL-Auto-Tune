@@ -38,7 +38,9 @@ public static class ConfigText
     /// <summary>One line, e.g. "Vulkan, 4 job workers, threading mode 6 (split graphics jobs), default sync, job batching on".</summary>
     public static string Describe(TuneConfig c)
     {
-        string text = c.AffinityMask == 0 ? DescribeSettings(c) : DescribeSettings(c) + ", " + AffinityWords(c.AffinityMask);
+        string text = DescribeSettings(c);
+        if (c.Borderless) text += ", " + ScreenModes.Words(ScreenMode.Borderless);
+        if (c.AffinityMask != 0) text += ", " + AffinityWords(c.AffinityMask);
         if (c.HighPriority) text += ", " + PriorityWords(true);
         return string.IsNullOrEmpty(c.GameSettings) ? text : text + ", game settings: " + GameVideoSettings.Words(c.GameSettings);
     }
@@ -96,6 +98,8 @@ public static class ConfigText
         var parts = new List<string>();
         string settings = SettingsChange(b, c, brief);
         if (settings != "same settings") parts.Add(settings);
+        // With another graphics API only when it is borderless: Vulkan always is, and DirectX 12 runs the same in both.
+        if (c.Borderless != b.Borderless && (c.Borderless || c.Api == b.Api)) parts.Add(ScreenWords(c));
         if (c.AffinityMask != b.AffinityMask) parts.Add(AffinityWords(c.AffinityMask, brief));
         if (c.HighPriority != b.HighPriority) parts.Add(PriorityWords(c.HighPriority, brief));
         if ((c.GameSettings ?? "") != (b.GameSettings ?? ""))
@@ -103,12 +107,18 @@ public static class ConfigText
         return parts.Count == 0 ? "same settings" : string.Join(", ", parts);
     }
 
+    /// <summary>
+    /// How a config of a session with a screen mode step fills the screen: "borderless full screen", or the player's own
+    /// mode, which was exclusive full screen (the step only runs then).
+    /// </summary>
+    public static string ScreenWords(TuneConfig c) => ScreenModes.Words(c.Borderless ? ScreenMode.Borderless : ScreenMode.Exclusive);
+
     private static string SettingsChange(TuneConfig b, TuneConfig c, bool brief)
     {
         if (c.IsStock && !b.IsStock) return "Northwood's stock config";
         if (c.IsCurrent && !b.IsCurrent) return "your boot.config as it is";
         bool bPlain = !b.IsStock && !b.IsCurrent, cPlain = !c.IsStock && !c.IsCurrent;
-        if (!bPlain && cPlain) return brief ? (c with { AffinityMask = 0, HighPriority = false }).ShortName : DescribeSettings(c);
+        if (!bPlain && cPlain) return brief ? (c with { AffinityMask = 0, HighPriority = false, Borderless = false }).ShortName : DescribeSettings(c);
         var parts = new List<string>();
         if (c.Api != b.Api)
         {
@@ -155,6 +165,7 @@ public static class ConfigText
         if (c.GfxJobs != b.GfxJobs) parts.Add(b.GfxJobs == 0 ? "graphics jobs off" : "graphics jobs on");
         if (c.BackgroundWorkers != b.BackgroundWorkers) parts.Add($"{b.BackgroundWorkers} background workers");
         if (c.SpinTimeNs != b.SpinTimeNs) parts.Add("spin wait " + SpinWords(b.SpinTimeNs));
+        if (c.Borderless != b.Borderless) parts.Add(ScreenWords(b));
         return parts.Count == 0 ? null : string.Join(", ", parts);
     }
 
@@ -199,6 +210,7 @@ public static class ConfigText
     /// <summary>Display name of a comparison phase.</summary>
     public static string PhaseName(string phase) => phase switch
     {
+        Tuner.ScreenPhase => "Screen mode",
         "api" => "Graphics API",
         "workers" => "Job workers",
         "workers-recheck" => "Job workers (re-check)",
@@ -277,6 +289,10 @@ public static class ConfigText
     public static bool IsEarlyStop(DecisionResult d)
         => d.Verdict == Stats.Verdict.Loss && d.Reason.StartsWith("clearly ", StringComparison.Ordinal) && d.Reason.Contains("in the first round", StringComparison.Ordinal);
 
+    /// <summary>Decided after its first round as clearly faster (see Tuner.Settled): its decision's reason says so.</summary>
+    public static bool IsEarlyWin(DecisionResult d)
+        => d.Verdict == Stats.Verdict.Win && d.Reason.StartsWith("clearly faster in the first round", StringComparison.Ordinal);
+
     /// <summary>Stopped after its first round for much worse 1% lows (the average may have been fine).</summary>
     public static bool IsWorseLowsStop(DecisionResult d) => IsEarlyStop(d) && d.Reason.StartsWith("clearly worse 1% lows", StringComparison.Ordinal);
 
@@ -324,6 +340,7 @@ public static class ConfigText
         // Stopped after one round: the reason names the numbers too, the console shows them; just what it was.
         if (IsEarlyStop(d))
             return IsWorseLowsStop(d) ? "much worse 1% lows in the first round, so no more rounds" : "clearly slower in the first round, so no more rounds";
+        if (IsEarlyWin(d)) return "clearly faster in the first round, so one was enough";
         return d.Verdict switch
         {
             Stats.Verdict.Win when lowsRule => $"smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(smoother)}",

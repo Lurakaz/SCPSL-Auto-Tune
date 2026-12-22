@@ -130,30 +130,55 @@ public static class LadderTests
 
         T.Run("job workers: a full tune follows a win, and checks two more and two fewer in a quick round when neither neighbour wins", () =>
         {
-            // The DX11 start on this CPU is 2 workers. Here 3 is no faster, 4 and more are +4% (the reference PC's own worker
-            // curve flattened out).
+            // The DX11 start on this CPU is 2 workers. Here 3 is +1.2%, too little to win for certain, 4 and more are +4% (the
+            // reference PC's own worker curve flattened out).
             Func<TuneConfig, (double, double, double)> truth = c =>
             {
                 if (c.IsStock) return SimulationTests.ReferenceTruth(c);
                 var (a, l, l01) = SimulationTests.ReferenceTruth(c with { Workers = 2 });
-                double m = c.Workers >= 4 ? 1.04 : c.Workers == 3 ? 1.005 : 1.0;
+                double m = c.Workers >= 4 ? 1.04 : c.Workers == 3 ? 1.012 : 1.0;
                 return (a * m, l * m, l01 * m);
             };
-            int n = 60, four = 0, screened = 0;
+            int n = 60, four = 0, screened = 0, threeWon = 0;
             for (int i = 0; i < n; i++)
             {
                 var (r, s) = Run(Opts(TuneMode.Full, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2600 + i));
                 if (r.Final.Workers == 4) four++;
                 if (s.Comparisons.Any(c => c.Phase == "workers-screen" && c.Candidates.Any(k => k.Config.Workers == 4))) screened++;
+                else if (s.Comparisons.First(c => c.Phase == "workers").Winner?.Workers == 3) threeWon++;
                 T.True(s.Comparisons.Where(c => c.Phase == "workers-screen").All(c => c.Candidates.All(k => k.Config.Workers == 4)), "only 4 in the quick round (1 is below the minimum)");
             }
-            Console.WriteLine($"        4 workers (+4%, 3 no faster) found in {four}/{n} full tunes; quick round in {screened}/{n}");
+            Console.WriteLine($"        4 workers (+4%, 3 +1.2%) found in {four}/{n} full tunes; quick round in {screened}/{n}, 3 won first in {threeWon}/{n}");
             T.True(four >= n * 0.8, "found in >= 80%");
-            T.True(screened >= n * 0.8, "via the quick round");
+            T.True(screened + threeWon >= n * 0.85, "via the quick round, or by following 3 when it won");
+            T.True(screened >= n * 0.3, "often via the quick round");
             // A quick tune only compares the neighbours.
             var (_, q) = Run(Opts(TuneMode.Quick, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2700));
             T.True(!q.Comparisons.Any(c => c.Phase == "workers-screen"), "no quick round in a quick tune");
             T.True(q.Comparisons.Where(c => c.Phase == "workers").SelectMany(c => c.Candidates).All(k => k.Config.Workers is 3 or 4), "3, and 4 only after 3 won");
+        });
+
+        T.Run("job workers: a side whose next count was slower gets no quick round for the count behind it", () =>
+        {
+            // An 8-core CPU without SMT starts with 4 workers on DirectX 11. Fewer are clearly slower, 5 is a little faster than 4
+            // (not enough to win), so only 6 is looked at.
+            var p = ProfileTests.Ryzen7600X();
+            p.Cpu.PhysicalCores = p.Cpu.PerformanceCores = p.Cpu.Threads = 8;
+            p.Cpu.L3Domains[0] = new L3Domain { Index = 0, SizeBytes = 32L * 1024 * 1024, Cores = 8, Threads = 8, Mask = 0xFF };
+            T.Eq(4, PriorRules.For(GraphicsApi.DX11, p).Config.Workers, "the start");
+            Func<TuneConfig, (double, double, double)> truth = c => c.IsStock ? (100, 60, 40)
+                : (110 * (c.Workers switch { 5 => 1.009, 6 => 1.005, 3 => 0.985, _ => c.Workers < 4 ? 0.97 : 1.0 }), 66, 44);
+            int n = 60, six = 0, two = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var (_, s) = Run(Opts(TuneMode.Full, ApiChoice.DX11) with { CurrentApi = GraphicsApi.DX11 }, new SimExecutor(truth, Experiments.Gauss(0.6), 2800 + i), p);
+                var screened = s.Comparisons.Where(c => c.Phase == "workers-screen").SelectMany(c => c.Candidates).Select(c => c.Config.Workers).ToHashSet();
+                if (screened.Contains(6)) six++;
+                if (screened.Contains(2)) two++;
+            }
+            Console.WriteLine($"        6 (5 no slower) looked at in {six}/{n} tunes, 2 (3 slower) in {two}/{n}");
+            T.True(two <= n * 0.12, "the count behind a slower one is left out");
+            T.True(six >= n * 0.6, "the count behind one that is no slower is looked at");
         });
 
         T.Run("the sync check: the other value only, skipped without graphics jobs or without the key", () =>

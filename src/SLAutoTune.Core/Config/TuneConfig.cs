@@ -173,6 +173,13 @@ public sealed record TuneConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? GameSettings { get; init; }
 
+    /// <summary>
+    /// The game runs in borderless full screen (<see cref="ScreenModes"/>: registry.txt's display mode 1) instead of the
+    /// exclusive full screen the player has set. False: the player's own display mode. Not a boot.config key.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Borderless { get; init; }
+
     public static TuneConfig Stock(GraphicsApi api) => new()
     {
         Api = api,
@@ -220,8 +227,8 @@ public sealed record TuneConfig
     public TuneConfig WithSettings(params KeySetting[] settings) => ExtraParameters.Apply(this, settings);
 
     /// <summary>
-    /// Canonical text form, used for hashing and caching. Unchanged for configs without extras, an affinity or high
-    /// priority.
+    /// Canonical text form, used for hashing and caching. Unchanged for configs without extras, a screen mode, an affinity
+    /// or high priority.
     /// </summary>
     public string Canonical
     {
@@ -234,6 +241,7 @@ public sealed record TuneConfig
                     : string.Create(CultureInfo.InvariantCulture,
                         $"api={Api.Id()};mode={ThreadingMode};w={Workers};bg={BackgroundWorkers};sync={JobsSync ?? "-"};gfxjobs={GfxJobs};spin={SpinTimeNs};batch={JobBatching}");
             string text = Extras.Length == 0 ? core : core + ";x=" + Extras;
+            if (Borderless) text += ";screen=" + BorderlessToken;
             if (AffinityMask != 0) text += ";aff=" + CpuAffinity.Hex(AffinityMask);
             if (HighPriority) text += ";" + GamePriority.Token;
             return string.IsNullOrEmpty(GameSettings) ? text : text + ";gs=" + GameSettings;
@@ -249,9 +257,12 @@ public sealed record TuneConfig
         }
     }
 
+    /// <summary>Borderless full screen in a config's name and in A/B test specs ("dx11 w3 m3 nobatch borderless").</summary>
+    public const string BorderlessToken = "borderless";
+
     /// <summary>
-    /// Short label for progress lines, e.g. "vulkan w5 m6", "dx11 w2 m3 late flip", "vulkan w4 m6 nobatch" or
-    /// "dx11 w5 m3 aff=FFC" (kept on CPUs 2-11), "dx11 w5 m3 prio=high" (at high priority).
+    /// Short label for progress lines, e.g. "vulkan w5 m6", "dx11 w2 m3 late flip", "vulkan w4 m6 nobatch",
+    /// "dx11 w3 m3 nobatch borderless", "dx11 w5 m3 aff=FFC" (kept on CPUs 2-11) or "dx11 w5 m3 prio=high" (at high priority).
     /// </summary>
     public string ShortName
     {
@@ -271,6 +282,7 @@ public sealed record TuneConfig
                 if (JobBatching != 1) sb.Append(JobBatching == 0 ? " nobatch" : " batch" + JobBatching);
             }
             foreach (var t in ExtraTokens.Encode(ExtraSettings)) sb.Append(' ').Append(t);
+            if (Borderless) sb.Append(' ').Append(BorderlessToken);
             if (AffinityMask != 0) sb.Append(" aff=").Append(CpuAffinity.Hex(AffinityMask));
             if (HighPriority) sb.Append(' ').Append(GamePriority.Token);
             if (!string.IsNullOrEmpty(GameSettings)) sb.Append(" +").Append(GameVideoSettings.Short(GameSettings));

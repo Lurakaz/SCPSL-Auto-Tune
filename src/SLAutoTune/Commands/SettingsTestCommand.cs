@@ -40,7 +40,7 @@ public static class SettingsTestCommand
             new[] { S("3  ", Accent), S("You see how much faster or slower B is, and choose which settings to keep.", Text) },
         });
         ui.Term("Tested", "The game's video settings.");
-        ui.Term("Not tested", "VSync and the FPS limiter (they cap the frame rate, so keep them off), and the graphics API (menu 3 tests it).");
+        ui.Term("Not tested", "VSync and the FPS limiter (they cap the frame rate, so the runs switch them off), and the graphics API (menu 3 tests it).");
         ui.Term("Keep in mind", "The benchmark is a busy match. A setting that mostly costs GPU time can show little difference on a PC " +
                                 "whose CPU sets the frame rate: that is what it costs you in such a match.", Dim);
 
@@ -106,7 +106,7 @@ public static class SettingsTestCommand
         bool skipWarmup = a.Has("skip-shader-warmup");
         bool warm = BenchSession.ShaderCacheWarm(app, profile, game, ExtraKeys.PipelineKey(BootConfigDocument.Parse(files.ReadBoot())));
         bool vulkan = cfgA.Api == GraphicsApi.Vulkan;
-        int minutes = 2 * (1 + 2 * rounds) + 2 + (vulkan && !warm && !skipWarmup ? 8 : 0) + 1;
+        int minutes = (int)Math.Round((1 + 2 * rounds) * BenchScene.RunMinutes + BenchScene.UnmeasuredRunMinutes) + (vulkan && !warm && !skipWarmup ? 8 : 0) + 1;
         ui.Line();
         ui.Card("Plan", Tone.Info, new[]
         {
@@ -117,6 +117,7 @@ public static class SettingsTestCommand
                                                "); every B run is compared with the A runs before and after it", Text) },
             new[] { S("Files        ", Dim), S("Your registry.txt and boot.config are restored after the test; then you choose A or B", Text) },
         });
+        await ReadyCheck.RunAsync(app, game, profile, ct);
         ui.ConfirmStart("start the game settings test");
         app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
@@ -136,6 +137,7 @@ public static class SettingsTestCommand
             ToolVersion = App.Version,
             SceneVersion = BenchScene.Version,
         };
+        (state.MeasureSec, state.WarmupSec) = BenchSession.ScenarioFor(a);
         var store = new FileSessionStore(dir);
         app.Tool.RememberSession(dir);
         var options = new TuneOptions

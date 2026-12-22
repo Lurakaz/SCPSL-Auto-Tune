@@ -37,12 +37,13 @@ public static class TuneCommand
     /// <summary>
     /// The quick tune's API question. A recommendation comes only from the last API comparison measured on this PC
     /// (graphics API test or full tune). Without one, a game on DirectX 12 or Vulkan gets a fourth option, the default:
-    /// measure it against DirectX 11 first (<see cref="ApiChoice.Auto"/>, about 10-15 minutes more). DirectX 11 was the fastest
-    /// or tied in 17 of the 20 tunes users sent in that compared the APIs, so that is the comparison most worth the time,
-    /// but Vulkan won on one of those PCs (and on the reference PC) and DirectX 12 on another, so nothing is picked without
-    /// measuring it on this one.
+    /// measure it against DirectX 11 first (<see cref="ApiChoice.Auto"/>, about 10 minutes more). DirectX 11 was the fastest
+    /// or tied in most tunes users sent in that compared the APIs, and in every one that ran it borderless, so that is the
+    /// comparison most worth the time; nothing is picked without measuring it on this PC.
     /// </summary>
-    public static ApiChoice AskApi(ConsoleUi ui, SystemProfile profile, GraphicsApi? current, ApiMeasurement? measured)
+    /// <param name="measured">The last comparison, when it still holds (see <see cref="ScreenModeStep.Usable"/>).</param>
+    /// <param name="notUsed">Why there is one that does not, or null.</param>
+    public static ApiChoice AskApi(ConsoleUi ui, SystemProfile profile, GraphicsApi? current, ApiMeasurement? measured, string? notUsed)
     {
         var apis = new[] { GraphicsApi.Vulkan, GraphicsApi.DX11, GraphicsApi.DX12 };
         var now = current ?? GraphicsApi.DX11;
@@ -88,13 +89,13 @@ public static class TuneCommand
         if (offerCompare)
         {
             options.Add(($"{now.DisplayName()} or DirectX 11, whichever is faster",
-                         $"measures both first (about 10-15 minutes more), then tunes the faster; a tie keeps {now.DisplayName()}"));
+                         $"measures both first (about 10 minutes more), then tunes the faster; a tie keeps {now.DisplayName()}"));
             choices.Add(ApiChoice.Auto);
             def = options.Count - 1;
         }
-        string basis = measured == null
+        string basis = notUsed ?? (measured == null
             ? "Not measured on this PC yet, so nothing is recommended: the graphics API test (menu 3) or a full tune compares all three."
-            : $"From your {measured.Source} on {measured.When}" + (measured.IsOutdated(profile) ? " (before the last GPU driver or game update)" : "") + ".";
+            : $"From your {measured.Source} on {measured.When}" + (measured.IsOutdated(profile) ? " (before the last GPU driver or game update)" : "") + ".");
         int idx = ui.Choose("Which graphics API should the quick tune use?", options, def, basis, allowBack: true);
         return choices[idx];
     }
@@ -118,6 +119,11 @@ public static class TuneCommand
             ui.Error("--affinity-check and --no-affinity-check cannot be combined.");
             return 1;
         }
+        if (a.Has("borderless") && a.Has("no-borderless"))
+        {
+            ui.Error("--borderless and --no-borderless cannot be combined.");
+            return 1;
+        }
         if (a.Has("priority-check") && a.Has("no-priority-check"))
         {
             ui.Error("--priority-check and --no-priority-check cannot be combined.");
@@ -125,7 +131,7 @@ public static class TuneCommand
         }
         var affinityCheck = a.Has("no-affinity-check") ? AffinityCheck.Off : a.Has("affinity-check") ? AffinityCheck.On : AffinityCheck.Auto;
         // High priority never changes the boot.config result. Every tune checks it (since 1.6; --priority-check is still
-        // accepted): it was faster on 2 of the 10 PCs that measured it, and costs one quick round when it is not.
+        // accepted): it was faster on some of the PCs that measured it (PriorRules.Evidence), and costs one quick round when it is not.
         bool priorityCheck = !a.Has("no-priority-check");
         // --extras: none or default (no fine-tuning check since 1.7), all (job batching, graphics-jobs sync, the DX11 flip
         // model, background workers and the spin wait), or a list of check ids.
@@ -193,7 +199,8 @@ public static class TuneCommand
 
         var files = new GameFiles(game);
         var currentApi = files.CurrentApi();
-        var measured = app.Tool.LastApiMeasurement;
+        // Not a comparison that ran DirectX 11 in another screen mode than this tune will.
+        var measured = ScreenModeStep.Usable(app, profile);
 
         ui.Title($"{mode.ToString().ToLowerInvariant()} tune", "SCPSL Auto-Tune " + App.Version);
         ui.Info("  " + profile.OneLine());
@@ -204,7 +211,7 @@ public static class TuneCommand
         {
             if (a.Get("api") == null)
             {
-                apiChoice = AskApi(ui, profile, currentApi, measured);
+                apiChoice = AskApi(ui, profile, currentApi, measured, ScreenModeStep.NotUsed(app, profile));
                 chosenHow = "your choice";
             }
             else
@@ -215,6 +222,14 @@ public static class TuneCommand
             }
         }
         if (state != null) currentApi = state.GameApi ?? currentApi;
+
+        // The game runs in exclusive full screen, which holds DirectX 11 back: borderless is measured too, if the user agrees.
+        // Its own step when DirectX 11 is the API to start from; a game on another API gets DirectX 11 borderless in the comparison.
+        bool dx11Now = (currentApi ?? GraphicsApi.DX11) == GraphicsApi.DX11;
+        bool dx11Measured = apiChoice == ApiChoice.DX11 || apiChoice == ApiChoice.Auto;
+        bool screenStep = apiChoice == ApiChoice.DX11 || (apiChoice == ApiChoice.Auto && dx11Now);
+        bool tryBorderless = resumed ? state!.TryBorderless
+            : dx11Measured && ScreenModeStep.Ask(app, profile, screenStep ? "About 5-10 minutes more" : null);
 
         var keys = UnityKeyScanner.Scan(game, app.Tool);
         var bootNow = BootConfigDocument.Parse(files.ReadBoot());
@@ -239,7 +254,8 @@ public static class TuneCommand
         bool vulkanInvolved = apiChoice == ApiChoice.Vulkan ||
                               (apiChoice == ApiChoice.Auto && (mode == TuneMode.Full || (currentApi ?? GraphicsApi.DX11) == GraphicsApi.Vulkan));
         ShowPlan(ui, mode, apiChoice, chosenHow, currentApi, measured, warm && vulkanInvolved, vulkanInvolved && !a.Has("skip-shader-warmup"), profile, keys,
-            affinityCheck, priorityCheck, extras);
+            affinityCheck, priorityCheck, extras, tryBorderless);
+        await ReadyCheck.RunAsync(app, game, profile, ct, screenAsked: true);
         ui.ConfirmStart($"{(resumed ? "resume" : "start")} the {mode.ToString().ToLowerInvariant()} tune");
         app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
@@ -253,6 +269,9 @@ public static class TuneCommand
             ToolVersion = App.Version,
             SceneVersion = BenchScene.Version,
         };
+        // A resumed tune measures its runs as long as it did when it started.
+        var scenario = BenchSession.ScenarioFor(a, resumed ? state : null);
+        (state.MeasureSec, state.WarmupSec) = scenario;
         state.Profile = profile;
         state.GameApi ??= currentApi;
         if (resumed)
@@ -287,6 +306,7 @@ public static class TuneCommand
                 .ToDictionary(k => k, k => bootNow.Get(k), StringComparer.OrdinalIgnoreCase),
             AffinityCheck = affinityCheck,
             PriorityCheck = priorityCheck,
+            TryBorderless = tryBorderless,
         };
 
         var session = new BenchSession { App = app, Game = game, Profile = profile, SessionDir = sessionDir };
@@ -327,7 +347,7 @@ public static class TuneCommand
                 // Offered after every finished tune, applied or not: it does not depend on boot.config.
                 GamePriorityOffer.AfterTuning(app, game, state);
                 return Task.CompletedTask;
-            }, ct);
+            }, ct, scenario);
 
             void ApplyResult(TuneResult r)
             {
@@ -474,24 +494,23 @@ public static class TuneCommand
     }
 
     /// <summary>
-    /// How long a tune takes (the checks after the final check included for the full tune). From simulated tunes with
-    /// the real sessions' run length (2.1-2.3 minutes a launch) and noise (0.4-1.4%): see '--experiment durations'.
+    /// How long a tune takes (the checks after the final check included for the full tune). From simulated tunes with the
+    /// real sessions' noise and <see cref="BenchScene.RunMinutes"/> a launch: see '--experiment durations'.
     /// </summary>
     public static string TuneTime(bool full, bool versusDx11)
         => full ? TimeFull : versusDx11 ? TimeQuickVersusDx11 : TimeQuick;
 
-    // From simulated tunes ('SLAutoTune.Tests --experiment durations'), 10th to 90th percentile, scaled to the full tunes
-    // users sent in (1.6: 77-111 minutes, where the simulation of 1.6 gave 74-146 for a full tune on DirectX 11). 1.7
-    // checks job batching and graphics-jobs sync only with --extras all: the same simulation gives 26-62 minutes for a
-    // quick tune on DirectX 11 (1.6: 44-100) and 60-119 for a full one (1.6: 74-146), high priority check included.
-    public const string TimeFull = "about 1-1.5 hours";
-    public const string TimeQuick = "about 30-60 minutes";
-    public const string TimeQuickVersusDx11 = "about 40-75 minutes";
+    // From simulated tunes ('SLAutoTune.Tests --experiment durations'), 10th to 90th percentile, high priority check
+    // included: 21-50 minutes for a quick tune on DirectX 11 (1.8: 26-62, 1.6: 44-100), 40-69 with another API against it,
+    // 48-97 for a full tune (1.8: 60-119, 1.6: 74-146, where the real ones users sent in took 77-111).
+    public const string TimeFull = "about 50-90 minutes";
+    public const string TimeQuick = "about 20-50 minutes";
+    public const string TimeQuickVersusDx11 = "about 40-70 minutes";
 
     /// <summary>What the tune is about to do, how long it takes, and what happens to the game files.</summary>
     private static void ShowPlan(ConsoleUi ui, TuneMode mode, ApiChoice api, string chosenHow, GraphicsApi? current, ApiMeasurement? measured,
         bool cacheWarm, bool shaderWarmup, SystemProfile profile, IReadOnlySet<string> keys, AffinityCheck affinityCheck, bool priorityCheck,
-        ExtrasSelection extras)
+        ExtrasSelection extras, bool tryBorderless)
     {
         bool full = mode == TuneMode.Full;
         var now = current ?? GraphicsApi.DX11;
@@ -505,15 +524,19 @@ public static class TuneCommand
             ApiChoice.Auto when !full => now,
             _ => GraphicsApi.DX11,
         };
+        // Borderless full screen: a step of its own for a game on DirectX 11, else DirectX 11 runs in it in the comparison.
+        bool screenStep = tryBorderless && final == GraphicsApi.DX11 && (!compare || now == GraphicsApi.DX11);
+        string dx11 = tryBorderless && !screenStep ? "DirectX 11 in borderless full screen" : "DirectX 11";
         string Measured() => measured == null ? ""
             : measured.Recommended is { } r ? $" (your {measured.Source} on {measured.When} found {r.DisplayName()} fastest)"
             : $" (your {measured.Source} on {measured.When} found no clearly faster API)";
         string apiRow = compare
-            ? $"Vulkan, DirectX 12 and DirectX 11 compared first; the fastest is tuned, a tie keeps {now.DisplayName()}" + Measured()
+            ? $"Vulkan, DirectX 12 and {dx11} compared first; the fastest is tuned, a tie keeps {now.DisplayName()}" + Measured()
             : versusDx11
-                ? $"{now.DisplayName()} (what the game uses) vs DirectX 11 first; the faster is tuned, a tie keeps {now.DisplayName()}" + Measured()
+                ? $"{now.DisplayName()} (what the game uses) vs {dx11} first; the faster is tuned, a tie keeps {now.DisplayName()}" + Measured()
                 : $"{final.DisplayName()} ({chosenHow})";
         var steps = new List<string>();
+        if (screenStep) steps.Add("screen mode");
         if (compare || versusDx11) steps.Add("graphics API");
         steps.Add("job workers");
         if (compare || versusDx11) steps.Add("threading mode (if Vulkan or DX12 wins)");
@@ -533,18 +556,18 @@ public static class TuneCommand
         if (affinity != null) steps.Add($"CPU cores ({affinity.Title})");
         if (priorityCheck) steps.Add("high priority");
         // The full tune's time includes the CPU cores check (the simulation's CPUs with two kinds of cores), the quick
-        // tune's does not. --extras all added 40-70 simulated minutes (about 30-55 real ones) for five checks: 8-12 each.
-        string time = TuneTime(full, versusDx11) + (affinity != null && !full ? ", plus about 10-15 minutes for the CPU cores check" : "") +
-                      (fineTuning > 0 ? $", plus about {(fineTuning == 1 ? "10" : $"{8 * fineTuning}-{12 * fineTuning}")} minutes for the fine-tuning checks" : "");
+        // tune's does not. --extras all adds 32-60 simulated minutes for five checks: 6-10 real ones each.
+        string time = TuneTime(full, versusDx11) + (screenStep ? ", plus about 5-10 minutes for the screen mode" : "") + (affinity != null && !full ? ", plus about 5-10 minutes for the CPU cores check" : "") +
+                      (fineTuning > 0 ? $", plus about {(fineTuning == 1 ? "8" : $"{6 * fineTuning}-{10 * fineTuning}")} minutes for the fine-tuning checks" : "");
         var rows = new List<Span[]>
         {
             new[] { S("API       ", Dim), S(apiRow, Strong) },
             new[] { S("Steps     ", Dim), S(string.Join($" {ui.G.Arrow} ", steps), Text) },
-            new[] { S("Time      ", Dim), S(time + " (2-minute runs)", Text) },
+            new[] { S("Time      ", Dim), S(time, Text) },
         };
         if (shaderWarmup)
             rows.Add(new[] { S("Shaders   ", Dim), S(cacheWarm ? "Vulkan's shader cache is already warm: no warm-up" : "a Vulkan shader warm-up first (about 8 minutes)", Text) });
-        rows.Add(new[] { S("Files     ", Dim), S("Your files are restored after every run; the result is applied at the end (menu 13 undoes it)", Text) });
+        rows.Add(new[] { S("Files     ", Dim), S("Your files are put back when the runs are done, then the result is applied (menu 13 undoes it)", Text) });
         rows.Add(new[] { S("Leave it  ", Dim), S("the game opens and closes by itself; using the PC only makes a run be measured again", Text) });
         rows.Add(new[] { S("Stop      ", Dim), S("Ctrl+C restores your files; resume later with R in the menu", Text) });
         ui.Card("Plan", Tone.Info, rows);
@@ -580,6 +603,11 @@ public static class BenchCommand
             return 1;
         }
         if (cfgA.Hash == cfgB.Hash) { ui.Error("Both configs are identical."); return 1; }
+        if ((cfgA.Borderless || cfgB.Borderless) && profile.Game?.Screen is { } screen and not ScreenMode.Exclusive)
+        {
+            ui.Error($"'{TuneConfig.BorderlessToken}' is for a game set to {ScreenModes.Words(ScreenMode.Exclusive)}; yours runs in {ScreenModes.Words(screen)}.");
+            return 1;
+        }
         foreach (var x in cfgA.ExtraSettings.Concat(cfgB.ExtraSettings).Where(x => x.Value != null).Select(x => x.Key).Distinct())
         {
             if (BootKeys.NotABootConfigKey(x, profile.Game?.UnityVersion) is string inert)
@@ -605,7 +633,7 @@ public static class BenchCommand
         bool warm = BenchSession.ShaderCacheWarm(app, profile, game, ExtraKeys.PipelineKey(BootConfigDocument.Parse(files.ReadBoot())));
         bool vulkan = cfgA.Api == GraphicsApi.Vulkan || cfgB.Api == GraphicsApi.Vulkan;
         int apis = cfgA.Api == cfgB.Api ? 1 : 2;
-        int minutes = 2 * (1 + 2 * rounds) + 2 * apis + (vulkan && !warm && !skipWarmup ? 8 : 0) + 1;
+        int minutes = (int)Math.Round((1 + 2 * rounds) * BenchScene.RunMinutes + apis * BenchScene.UnmeasuredRunMinutes) + (vulkan && !warm && !skipWarmup ? 8 : 0) + 1;
         ui.Title("A/B test", "SCPSL Auto-Tune " + App.Version);
         ui.Card("Plan", Tone.Info, new[]
         {
@@ -615,10 +643,12 @@ public static class BenchCommand
                                                (vulkan && !warm && !skipWarmup ? " with a Vulkan shader warm-up first" : "") +
                                                "); every B run is compared with the A runs before and after it", Text) },
         });
+        await ReadyCheck.RunAsync(app, game, profile, ct);
         app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
         string dir = BenchSession.NewSessionDir("bench");
         var state = new TuneState { Kind = "bench", SessionId = Path.GetFileName(dir), SessionDir = dir, CreatedUtc = DateTime.UtcNow, Profile = profile, Rounds = rounds, Prior = cfgA, ToolVersion = App.Version, SceneVersion = BenchScene.Version };
+        (state.MeasureSec, state.WarmupSec) = BenchSession.ScenarioFor(app.Args);
         var store = new FileSessionStore(dir);
         app.Tool.RememberSession(dir);
         var options = new TuneOptions

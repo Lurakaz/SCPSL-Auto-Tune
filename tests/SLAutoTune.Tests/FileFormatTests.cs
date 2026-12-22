@@ -238,7 +238,7 @@ public static class FileFormatTests
             T.Eq("guard", guard.Event, "guard event");
             T.Eq("14/14", guard.Arg("windows"), "guard windows");
             T.Eq(4, guard.IntArg("waves-paused"), "guard waves");
-            T.Eq(3, BenchScene.Version, "current scene version");
+            T.Eq(4, BenchScene.Version, "current scene version");
         });
 
         T.Run("resume: a version with the same search, the same benchmark scene, the same game build and GPU driver only", () =>

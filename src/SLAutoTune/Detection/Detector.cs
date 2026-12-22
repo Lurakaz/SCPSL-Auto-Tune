@@ -28,6 +28,7 @@ public static unsafe class Detector
         p.Gpus = gpuTask.Result;
         p.Gpu = p.Gpus.FirstOrDefault() ?? new GpuInfo { Name = "unknown" };
         p.Os = osTask.Result;
+        p.Monitor = Safe(() => Display.Primary(), null, warnings, "monitor");
 
         if (p.Gpu.Vendor == GpuVendor.Nvidia)
         {
@@ -38,6 +39,7 @@ public static unsafe class Detector
 
         if (includeGame && game != null)
             p.Game = Safe(() => DetectGame(game, state), null, warnings, "game");
+        if (p.Game != null && game != null && p.Gpus.Any(g => g.Vendor == GpuVendor.Nvidia)) p.Game.DriverLimit = NvidiaLimit(game);
         if (p.Game != null && game != null && GpuChoice.OtherGpuUsed(p, p.Game.LastLogRenderer) is string other &&
             !GpuChoice.IsHighPerformance(Safe(() => WindowsModule.GpuPreferenceFix.Current(Path.GetFullPath(game.ExePath)), null, warnings, "GPU setting")))
             warnings.Add(other + ". Windows chooses the GPU for each program: set SCPSL.exe to 'High performance' (Windows fixes, menu 9) " +
@@ -47,6 +49,22 @@ public static unsafe class Detector
         p.Warnings.AddRange(PriorRules.ProfileWarnings(p));
         p.DetectSeconds = sw.Elapsed.TotalSeconds;
         return p;
+    }
+
+    /// <summary>
+    /// What NVIDIA's driver limits the game's frame rate to (Vertical sync, Max Frame Rate; the game's own profile before
+    /// the global settings), or null: no limit, or the driver did not say (then a run finds a limit by its frames).
+    /// </summary>
+    public static string? NvidiaLimit(GameInstall game)
+    {
+        try
+        {
+            var v = NvApi.ReadForProgram(Path.GetFullPath(game.ExePath), new[] { OutsideLimits.NvMaxFrameRate, OutsideLimits.NvVerticalSync }, out _);
+            if (v == null) return null;
+            uint? Of(uint id) => v.TryGetValue(id, out uint x) ? x : null;
+            return OutsideLimits.NvidiaWords(Of(OutsideLimits.NvMaxFrameRate), Of(OutsideLimits.NvVerticalSync));
+        }
+        catch (Exception) { return null; }
     }
 
     private static T Safe<T>(Func<T> f, T fallback, List<string> warnings, string what)
@@ -221,12 +239,19 @@ public static unsafe class Detector
     {
         var gi = new GameInfo { Directory = game.Dir, BuildId = game.BuildId };
         var files = new GameFiles(game);
-        gi.RegistryApi = files.CurrentApi();
+        var registry = files.ReadRegistry();
+        gi.RegistryApi = GameFiles.ApiOf(registry);
+        if (registry != null)
+        {
+            gi.Limits = FrameLimits.Read(registry);
+            gi.Screen = ScreenModes.Read(registry);
+        }
         var log = PlayerLogParser.ParseFile(AppPaths.PlayerLogDefault);
         gi.UnityVersion = log.UnityVersion;
         gi.GameVersion = log.GameVersion;
         gi.LastLogApi = log.Device;
         gi.LastLogRenderer = log.Renderer;
+        (gi.LastLogWidth, gi.LastLogHeight) = (log.Resolution?.Width, log.Resolution?.Height);
         var supported = UnityKeyScanner.Scan(game, state);
         gi.SupportedManagedKeys = ManagedKeys.All.Where(supported.Contains).ToList();
         var doc = BootConfigDocument.Parse(files.ReadBoot());

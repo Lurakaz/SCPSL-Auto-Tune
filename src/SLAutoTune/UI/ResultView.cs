@@ -40,6 +40,7 @@ public static class ResultView
         var (headline, tone) = TuneSummary.Headline(s);
         var rows = new List<Span[]> { new[] { S(Cap(headline), ToneColor(tone)) } };
         string title = s.Finished ? $"{TuneSummary.Title(s)} complete" : s.Aborted ? $"{TuneSummary.Title(s)} stopped" : $"{TuneSummary.Title(s)} not finished";
+        rows.AddRange(Figures(ui, ResultNumbers.Of(s)));
         if (s.Final != null)
         {
             rows.Add(new[] { S("") });
@@ -47,7 +48,7 @@ public static class ResultView
             if (ReportBuilder.KeptSettings(s) is string keptText)
                 rows.Add(new[] { S("         ", Dim), S($"({keptText})", Text) });
             if (s.FinalVsCurrentPct is double vc && !s.KeptCurrent && s.FinalVsStockPct is double vs)
-                rows.Add(new[] { S("Stock    ", Dim), S($"{(vs >= 0 ? "+" : "")}{vs.ToString("0.0", Ci)}% average FPS vs Northwood's stock boot.config", Text) });
+                rows.Add(new[] { S("Stock    ", Dim), S($"{(vs >= 0 ? "+" : "")}{vs.ToString("0.0", Ci)}% average FPS vs Northwood's stock {(s.Final.Borderless ? "settings (in exclusive full screen)" : "boot.config")}", Text) });
             rows.Add(new[] { S("Applied  ", Dim), s.KeptCurrent
                 ? S("nothing to change: your boot.config stays as it is", Neutral)
                 : s.Applied ? S("yes: active the next time you start SCP:SL", Good) : S("no (see Next below)", Neutral) });
@@ -56,6 +57,12 @@ public static class ResultView
             if (s.Priority is { Outcome: AffinityOutcome.Faster } prio)
                 rows.Add(new[] { S("Priority ", Dim), S($"the game at high priority: {prio.Note}; Game priority sets it when you play (see Next)", Good) });
         }
+        if (TuneSummary.Held(s) is string held)
+            rows.Add(new[] { S("Capped   ", Dim), S(Cap(held), Bad) });
+        if (TuneSummary.InPlay(s) is string play)
+            rows.Add(new[] { S("In play  ", Dim), S(Cap(play), Neutral) });
+        if (TuneSummary.BorderlessNote(s) is string screen)
+            rows.Add(new[] { S("Screen   ", Dim), S(Cap(screen), Neutral) });
         if (TuneSummary.Noise(s) is { } noise)
             rows.Add(new[] { S("Noise    ", Dim), S(Cap(noise.Value) + "; ", Text), S(noise.Meaning, ToneColor(noise.Tone)) });
         if (TuneSummary.Clock(s) is { Tone: Tone.Neutral } clock)
@@ -86,7 +93,9 @@ public static class ResultView
                     S(UiText.Cap(r.Result), r.Tone == Tone.Good ? Good : r.Tone == Tone.Bad ? Bad : Strong));
                 if (r.Details.Length > 0) ui.Wrapped("        ", UiText.Cap(r.Details), Dim);
             }
-            ui.Line(S($"    {ui.G.Up} Faster setting found   {ui.G.Same} Kept (nothing clearly faster)   {ui.G.Fail} Failed   {ui.G.Dot} Not tested", Dim));
+            string legend = $"    {ui.G.Up} Faster setting found   {ui.G.Same} Kept (nothing clearly faster)   {ui.G.Fail} Failed   {ui.G.Dot} Not tested";
+            if (legend.Length > ui.Width) legend = $"    {ui.G.Up} Faster   {ui.G.Same} Kept   {ui.G.Fail} Failed   {ui.G.Dot} Not tested";
+            ui.Line(S(legend, Dim));
         }
 
         if (s.Applied && s.AppliedChanges.Count > 0)
@@ -120,6 +129,26 @@ public static class ResultView
     }
 
     /// <summary>
+    /// The result in frames per second, side by side in a card: what each figure was, what it is now, and the measured
+    /// difference with its margin. Nothing for a result without figures.
+    /// </summary>
+    private static IEnumerable<Span[]> Figures(ConsoleUi ui, ResultNumbers? n)
+    {
+        if (n == null) yield break;
+        var all = n.All.ToList();
+        int col = Math.Clamp((ui.Width - 6) / all.Count, 18, 26);
+        Span[] Row(Func<MetricPair, Span[]> cell) => all.SelectMany(m =>
+        {
+            var spans = cell(m);
+            return spans.Append(S(new string(' ', Math.Max(1, col - spans.Sum(x => x.Text.Length)))));
+        }).ToArray();
+        yield return new[] { S("") };
+        yield return Row(m => new[] { S(m.Name, Dim) });
+        yield return Row(m => new[] { S(F(m.Before) + " " + ui.G.To + " ", Text), new Span(F(m.After), Strong, null, null, true) });
+        yield return Row(m => new[] { S(ui.DeltaText(m.Pct), m.Change > 0 ? Good : m.Change < 0 ? Bad : Text), S(Pm(ui, m.Margin), Dim) });
+    }
+
+    /// <summary>
     /// A bullet with <paramref name="text"/> and where the Steam launch option goes, then the option on a line of its
     /// own (never wrapped, so it can be copied whole), then what to know about it.
     /// </summary>
@@ -143,8 +172,10 @@ public static class ResultView
                 new[] { S("A (baseline)", Strong), S(ab.A.ShortName), S(F(ab.AvgA)), S(F(ab.Low1A)), S("", Dim) },
                 new[] { S("B", Strong), S(ab.B.ShortName), S(F(ab.AvgB)), S(F(ab.Low1B)), S(ConfigText.Change(ab.A, ab.B), Dim) },
             }, new[] { false, false, true, true, false });
-            ui.Line(S("    B vs A      ", Dim), S($"{ui.DeltaText(ab.AvgPct)}", DeltaColor(ab.AvgPct)), S(Pm(ui, ab.MarginAvgPct), Dim), S(" avg", DeltaColor(ab.AvgPct)), S("   "),
-                S($"{ui.DeltaText(ab.Low1Pct)}", ab.Low1Pct >= 4 ? Good : ab.Low1Pct <= -2 ? Bad : Text), S(Pm(ui, ab.MarginLow1Pct), Dim), S(" 1% low", ab.Low1Pct >= 4 ? Good : ab.Low1Pct <= -2 ? Bad : Text), S("   "),
+            var avgColor = DeltaColor(ab.AvgPct, ab.MarginAvgPct);
+            var lowColor = ab.MarginLow1Pct is > 0 ? DeltaColor(ab.Low1Pct, ab.MarginLow1Pct, Text) : ab.Low1Pct >= 4 ? Good : ab.Low1Pct <= -2 ? Bad : Text;
+            ui.Line(S("    B vs A      ", Dim), S($"{ui.DeltaText(ab.AvgPct)}", avgColor), S(Pm(ui, ab.MarginAvgPct), Dim), S(" avg", avgColor), S("   "),
+                S($"{ui.DeltaText(ab.Low1Pct)}", lowColor), S(Pm(ui, ab.MarginLow1Pct), Dim), S(" 1% low", lowColor), S("   "),
                 S($"{ReportBuilder.Pct(ab.Low01Pct)} 0.1% low", Dim));
             if (ab.MarginAvgPct != null)
                 ui.Line(S("                ", Dim), S($"{ui.G.PlusMinus} is the 95% margin: differences smaller than it can be noise", Dim));
@@ -196,6 +227,7 @@ public static class ResultView
                 S(r.Verdict, ToneColor(r.Tone)),
             }).ToList(),
             new[] { true, false, false, true, true, true, false });
+        if (TuneSummary.ScreenResult(s) is string screen) ui.Wrapped("    ", screen + ".", Text);
         Footnote(ui, s, sessionDir, "Each API ran with the settings that suit it on this PC.");
         if (pick.Api == GraphicsApi.DX12) ui.Warn(ConfigText.Dx12Caveat);
     }
@@ -225,7 +257,7 @@ public static class ResultView
                 table.Add(new[]
                 {
                     S((i + 1).ToString(Ci), Dim), S(TuneSummary.ShortTitle(a), a.Best ? Strong : Text), S(F(r.AvgFps)), S(F(r.Low1Fps)),
-                    a.ConfirmAvgPct is double d1 ? S(ReportBuilder.Pct(d1), DeltaColor(d1)) : S("-", Dim),
+                    a.ConfirmAvgPct is double d1 ? S(ReportBuilder.Pct(d1), DeltaColor(d1, a.ConfirmMarginAvgPct)) : S("-", Dim),
                     a.ConfirmLow1Pct is double d2 ? S(ReportBuilder.Pct(d2), d2 >= 4 ? Good : d2 <= -2 ? Bad : Text) : S("-", Dim),
                     a.ConfirmLow01Pct is double d3 ? S(ReportBuilder.Pct(d3), Text) : S("-", Dim),
                     S(r.Verdict, ToneColor(r.Tone)),
@@ -233,9 +265,9 @@ public static class ResultView
             }
             ui.Table(new[] { "#", "setting", "avg FPS", "1% low", "avg", "1% lows", "0.1% lows", "verdict" }, table,
                 new[] { true, false, true, true, true, true, true, false });
-            ui.Line(S(prio != null
-                ? "    avg, 1% lows, 0.1% lows: each setting vs every CPU at normal priority, the mean of its rounds"
-                : "    avg, 1% lows, 0.1% lows: each set vs every CPU, the mean of its rounds", Dim));
+            ui.Wrapped("    ", prio != null
+                ? "Avg, 1% lows, 0.1% lows: each setting vs every CPU at normal priority, the mean of its rounds"
+                : "Avg, 1% lows, 0.1% lows: each set vs every CPU, the mean of its rounds", Dim);
             for (int i = 0; i < all.Count; i++)
             {
                 var r = all[i];

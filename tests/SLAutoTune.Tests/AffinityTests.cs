@@ -630,7 +630,7 @@ public static class AffinityTests
             T.True(!text.Contains("WHAT WAS TESTED", StringComparison.Ordinal) && !text.Contains("boot.config KEYS AFTER", StringComparison.Ordinal), "no tune sections");
             T.True(text.Contains("CPU affinity test (second comparison)", StringComparison.Ordinal), "the second comparison is in the details");
             string html = ReportBuilder.Html(state);
-            T.True(html.Contains("<h2>Sets of CPUs</h2>", StringComparison.Ordinal) && html.Contains("BASELINE", StringComparison.Ordinal) && html.Contains("FASTEST", StringComparison.Ordinal) &&
+            T.True(html.Contains("<h2>Sets of CPUs</h2>", StringComparison.Ordinal) && html.Contains(">Baseline</span>", StringComparison.Ordinal) && html.Contains(" Fastest</span>", StringComparison.Ordinal) &&
                    html.Contains("/affinity FFF0 %command%", StringComparison.Ordinal), "html report");
 
             var back = Json.Deserialize<TuneState>(Json.Serialize(state))!;

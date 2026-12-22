@@ -46,6 +46,11 @@ public sealed class ToolState
     public Dictionary<string, LedgerEntry> ExtraKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>The last graphics API comparison measured on this PC (API test or full tune): the only basis for recommending an API.</summary>
     public ApiMeasurement? LastApiMeasurement { get; set; }
+    /// <summary>
+    /// The game's display mode setting before the tool set borderless full screen ("": the file had none, the game's default):
+    /// what "restore" puts back. Null: the tool did not change it.
+    /// </summary>
+    public string? ScreenModeBefore { get; set; }
     /// <summary>The build name the tool wrote into boot.config's build-guid line (null: none).</summary>
     public BuildNameRecord? BuildName { get; set; }
     /// <summary>The last measurement of high priority on this PC (a tune's priority check, or the affinity and priority test).</summary>

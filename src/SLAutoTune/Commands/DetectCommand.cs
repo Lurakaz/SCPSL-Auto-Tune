@@ -17,13 +17,14 @@ public static class DetectCommand
         var p = Detector.Detect(game, app.Tool);
         Print(ui, p, game);
         // The API: the fastest one measured on this PC (graphics API test or full tune), else the one the game uses.
-        var measured = app.Tool.LastApiMeasurement;
+        var measured = ScreenModeStep.Usable(app, p);
         var current = p.Game?.RegistryApi;
         var api = measured?.Recommended ?? current ?? GraphicsApi.DX11;
         string apiReason = measured?.Recommended != null
             ? $"fastest in your {measured.Source} on {measured.When}" + (measured.IsOutdated(p) ? " (before the last GPU driver or game update)" : "")
             : (current != null ? "the API the game uses now" : "the game's default") +
-              (measured == null ? "; the APIs have not been compared on this PC yet (graphics API test: menu 3)" : $"; your {measured.Source} on {measured.When} found no clearly faster API");
+              (ScreenModeStep.NotUsed(app, p) is string old ? "; " + char.ToLowerInvariant(old[0]) + old[1..].TrimEnd('.')
+               : measured == null ? "; the APIs have not been compared on this PC yet (graphics API test: menu 3)" : $"; your {measured.Source} on {measured.When} found no clearly faster API");
         var keys = p.Game?.SupportedManagedKeys is { Count: > 0 } k ? new HashSet<string>(k) : null;
         var prior = PriorRules.For(api, p, keys);
         var dx = PriorRules.For(GraphicsApi.DX11, p, keys);
@@ -71,6 +72,9 @@ public static class DetectCommand
         ui.Heading("Graphics and Windows");
         ui.KeyValue("GPU", $"{p.Gpu.Name} ({p.Gpu.Vendor})" + (p.Gpu.DriverDisplay.Length > 0 ? $", driver {p.Gpu.DriverDisplay}" : "") + (p.Gpu.VramMB > 0 ? $", {p.Gpu.VramMB / 1024} GB" : ""));
         if (p.Gpus.Count > 1) ui.KeyValue("other GPUs", string.Join(", ", p.Gpus.Skip(1).Select(x => x.Name)));
+        if (p.Monitor is { } mon)
+            ui.KeyValue("monitor", $"{mon.Width} x {mon.Height} at {mon.Hz} Hz" + (mon.BelowMax ? $", it can do {mon.MaxHz} Hz ({MonitorInfo.Where})" : ""),
+                mon.BelowMax ? ConsoleColor.Yellow : null);
         var o = p.Os;
         ui.KeyValue("Windows", $"{o.Name}{(o.DisplayVersion.Length > 0 ? " " + o.DisplayVersion : "")} build {o.Build}.{o.Ubr}");
         ui.KeyValue("Memory Integrity", o.HvciRunning switch { true => "ON (running)", false => "off", _ => "unknown" } + (o.HvciConfigured is bool hc ? $", configured {(hc ? "on" : "off")}" : ""),
@@ -109,6 +113,14 @@ public static class DetectCommand
                 ui.KeyValue("GPU (last Player.log)", g.LastLogRenderer, GpuChoice.OtherGpuUsed(p, g.LastLogRenderer) != null ? ConsoleColor.Yellow : null);
             ui.KeyValue("API (registry.txt)", g.RegistryApi?.DisplayName() ?? "not set") ;
             if (g.LastLogApi.Length > 0) ui.KeyValue("API (last Player.log)", g.LastLogApi);
+            if (g.Screen is { } screen)
+                ui.KeyValue("screen mode", ScreenModes.Words(screen) + (screen == ScreenMode.Exclusive ? ": it holds DirectX 11 back (a tune measures borderless full screen too)" : "") +
+                                           (g.LastLogWidth is int lw && g.LastLogHeight is int lh ? $"; last drawn in {lw} x {lh}" : ""),
+                    screen == ScreenMode.Exclusive && (g.RegistryApi ?? GraphicsApi.DX11) == GraphicsApi.DX11 ? ConsoleColor.Yellow : null);
+            if (g.Limits is { } limits)
+                ui.KeyValue("frame limits", limits.Any ? $"{limits.Words} (the benchmark runs without {(limits is { VSync: true, Fps: not null } ? "them" : "it")})" : "none on in the game");
+            if (g.DriverLimit is string driverLimit)
+                ui.KeyValue("NVIDIA driver limit", driverLimit, ConsoleColor.Yellow);
             ui.KeyValue("Current boot.config", g.CurrentConfig?.IsStock == true ? "Northwood stock" : g.CurrentConfig?.ShortName ?? "?");
             if (g.HarmfulKeysPresent.Count > 0)
                 ui.KeyValue("harmful keys present", string.Join(", ", g.HarmfulKeysPresent) + " (a tune offers to remove them)", ConsoleColor.Yellow);

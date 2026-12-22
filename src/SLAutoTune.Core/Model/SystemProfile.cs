@@ -150,6 +150,25 @@ public sealed class GpuInfo
     public long VramMB { get; set; }
 }
 
+/// <summary>The main monitor as Windows drives it, and the highest refresh rate it offers at that resolution.</summary>
+public sealed record MonitorInfo(int Width, int Height, int Hz, int MaxHz)
+{
+    /// <summary>
+    /// A game that draws in <paramref name="width"/> x <paramref name="height"/> has another shape than the desktop (4:3 on
+    /// a 16:9 one): borderless full screen then shows it with black bars, where exclusive full screen may stretch it. 1366 x
+    /// 768 on a 16:9 desktop is the same shape.
+    /// </summary>
+    public bool OtherShape(int width, int height)
+        => width > 0 && height > 0 && Width > 0 && Height > 0 && Math.Abs(width / (double)height / (Width / (double)Height) - 1) > 0.02;
+
+    /// <summary>Clearly below what it can do (59 and 60, or 143 and 144, are the same mode to a monitor).</summary>
+    [JsonIgnore]
+    public bool BelowMax => Hz > 1 && MaxHz >= Hz + 10 && MaxHz >= Hz * 1.1;
+
+    /// <summary>Where Windows sets it.</summary>
+    public const string Where = "Settings, System, Display, Advanced display";
+}
+
 public sealed class OsInfo
 {
     public string Name { get; set; } = "";
@@ -180,6 +199,18 @@ public sealed class GameInfo
     public string LastLogApi { get; set; } = "";
     /// <summary>The GPU the game rendered on when it last ran (Player.log), or "".</summary>
     public string LastLogRenderer { get; set; } = "";
+    /// <summary>
+    /// The game's own VSync and FPS limiter as you play (null: no settings file yet, and in older sessions). Every
+    /// benchmark run switches them off (<see cref="FrameLimits"/>).
+    /// </summary>
+    public FrameLimits? Limits { get; set; }
+    /// <summary>What NVIDIA's driver limits the game to (<see cref="OutsideLimits.NvidiaWords"/>); null: nothing, or not known.</summary>
+    public string? DriverLimit { get; set; }
+    /// <summary>The game's display mode as you play (<see cref="ScreenModes"/>); null: no settings file yet, and in older sessions.</summary>
+    public ScreenMode? Screen { get; set; }
+    /// <summary>The resolution the game drew in when it last ran (Player.log), or null.</summary>
+    public int? LastLogWidth { get; set; }
+    public int? LastLogHeight { get; set; }
     public TuneConfig? CurrentConfig { get; set; }
     public List<string> HarmfulKeysPresent { get; set; } = new();
     /// <summary>Keys in boot.config that this game build does not read and that the tool removes when it writes the file.</summary>
@@ -196,6 +227,8 @@ public sealed class SystemProfile
     /// <summary>Every GPU Windows has (the fastest first, as <see cref="Gpu"/>); more than one on laptops with two GPUs.</summary>
     public List<GpuInfo> Gpus { get; set; } = new();
     public OsInfo Os { get; set; } = new();
+    /// <summary>The main monitor (null when Windows did not say, and in older sessions).</summary>
+    public MonitorInfo? Monitor { get; set; }
     public GameInfo? Game { get; set; }
     public List<string> Warnings { get; set; } = new();
     public double DetectSeconds { get; set; }

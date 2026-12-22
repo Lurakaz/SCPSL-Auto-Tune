@@ -3,8 +3,9 @@ using System.Runtime.InteropServices;
 namespace SLAutoTune.Platform;
 
 /// <summary>
-/// Minimal NVAPI driver-settings (DRS) access: read/write a DWORD setting on the base profile.
-/// Used for "Shader Cache Size" (setting 0x00AC8497; 0xFFFFFFFF = Unlimited).
+/// Minimal NVAPI driver-settings (DRS) access: read/write a DWORD setting on the base profile, and read the settings that
+/// apply to one program. Used for "Shader Cache Size" (setting 0x00AC8497; 0xFFFFFFFF = Unlimited) and for the driver's
+/// frame-rate limits (only read).
 /// </summary>
 public static unsafe class NvApi
 {
@@ -113,6 +114,70 @@ public static unsafe class NvApi
         });
         if (rc != NVAPI_OK) error = $"NVAPI DRS error {rc}";
         return result;
+    }
+
+    private const int UnicodeStringBytes = 4096;               // NvAPI_UnicodeString: 2048 UTF-16 characters
+    private const int ApplicationStructSize = 8 + 3 * UnicodeStringBytes;   // NVDRS_APPLICATION_V1
+
+    /// <summary>
+    /// The values of <paramref name="settingIds"/> that apply to the program at <paramref name="exePath"/>: from the
+    /// driver's profile for it (the program settings), else the global profile, else the base profile. A setting that is
+    /// not set anywhere is left out. Null when the driver could not be asked (<paramref name="error"/> says why). Reads only.
+    /// </summary>
+    public static Dictionary<uint, uint>? ReadForProgram(string exePath, IReadOnlyList<uint> settingIds, out string error)
+    {
+        if (!TryInitialize(out error)) return null;
+        var get = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, uint, byte*, int>)Q(0x73BF8338);
+        var getGlobal = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr*, int>)Q(0x617BFF9F);          // NvAPI_DRS_GetCurrentGlobalProfile
+        var findApp = (delegate* unmanaged[Cdecl]<IntPtr, char*, IntPtr*, byte*, int>)Q(0xEEE566B2);   // NvAPI_DRS_FindApplicationByName
+        if (get == null) { error = "NvAPI_DRS_GetSetting missing"; return null; }
+        var values = new Dictionary<uint, uint>();
+        int rc = WithBaseProfile(save: false, (session, baseProfile) =>
+        {
+            var profiles = new List<IntPtr>();
+            if (findApp != null && exePath.Length is > 0 and < 2048)
+            {
+                char* name = (char*)NativeMemory.AllocZeroed(UnicodeStringBytes);
+                byte* app = (byte*)NativeMemory.AllocZeroed(ApplicationStructSize);
+                try
+                {
+                    exePath.CopyTo(new Span<char>(name, 2047));
+                    *(uint*)app = ApplicationStructSize | (1u << 16);
+                    IntPtr p;
+                    if (findApp(session, name, &p, app) == NVAPI_OK && p != IntPtr.Zero) profiles.Add(p);
+                }
+                finally
+                {
+                    NativeMemory.Free(app);
+                    NativeMemory.Free(name);
+                }
+            }
+            IntPtr global;
+            if (getGlobal != null && getGlobal(session, &global) == NVAPI_OK && global != IntPtr.Zero) profiles.Add(global);
+            profiles.Add(baseProfile);
+            byte* buf = (byte*)NativeMemory.Alloc(SettingStructSize);
+            try
+            {
+                foreach (uint id in settingIds)
+                {
+                    foreach (var profile in profiles)
+                    {
+                        new Span<byte>(buf, SettingStructSize).Clear();
+                        *(uint*)buf = SettingVersion;
+                        if (get(session, profile, id, buf) != NVAPI_OK) continue;
+                        values[id] = *(uint*)(buf + OffCurrentU32);
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                NativeMemory.Free(buf);
+            }
+            return NVAPI_OK;
+        });
+        if (rc != NVAPI_OK) { error = $"NVAPI DRS error {rc}"; return null; }
+        return values;
     }
 
     public static bool WriteDword(uint settingId, uint value, out string error)

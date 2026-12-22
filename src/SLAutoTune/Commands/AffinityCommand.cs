@@ -108,6 +108,7 @@ public static class AffinityCommand
         bool warm = BenchSession.ShaderCacheWarm(app, profile, game, ExtraKeys.PipelineKey(doc));
         bool warmup = config.Api == GraphicsApi.Vulkan && !warm && !skipWarmup;
         ShowPlan(ui, profile, sets, settings, rounds, warmup, named: a.Positionals.Count > 0, priority, doc.Get(ManagedKeys.JobWorkerCount));
+        await ReadyCheck.RunAsync(app, game, profile, ct);
         ui.ConfirmStart(priority ? "start the CPU affinity and priority test" : "start the CPU affinity test");
         app.ClosedForSession = HookCheck.BeforeSession(app, game);
 
@@ -126,6 +127,7 @@ public static class AffinityCommand
             ToolVersion = App.Version,
             SceneVersion = BenchScene.Version,
         };
+        (state.MeasureSec, state.WarmupSec) = BenchSession.ScenarioFor(a);
         var store = new FileSessionStore(dir);
         app.Tool.RememberSession(dir);
         var options = new TuneOptions
@@ -250,8 +252,8 @@ public static class AffinityCommand
         rows.Add(new[] { S("Runs      ", Dim), S((warmup ? "Vulkan shader warm-up (~8 min), " : "") + "one unmeasured launch, then " + runsText, Text) });
         if (sets.Count > 0)
             rows.Add(new[] { S("Winner    ", Dim), S($"A set of CPUs that wins is measured once more on fresh runs ({2 * rounds}-{2 * rounds + 1} runs, " +
-                                                     $"about {(int)Math.Round((2 * rounds + 1) * 2.2)} minutes) and counts only if it wins again", Text) });
-        rows.Add(new[] { S("Files     ", Dim), S("Your boot.config is restored after every run; the CPUs and priorities are only set for the test's " +
+                                                     $"about {(int)Math.Round((2 * rounds + 1) * BenchScene.RunMinutes)} minutes) and counts only if it wins again", Text) });
+        rows.Add(new[] { S("Files     ", Dim), S("Your files are put back when the test ends; the CPUs and priorities are only set for the test's " +
                                                  "runs. If something is faster, the result says how to keep it when you play", Text) });
         ui.Card("Plan", Tone.Info, rows);
         if (!named && sets.Count > 0)
@@ -266,13 +268,13 @@ public static class AffinityCommand
     }
 
     /// <summary>
-    /// "about 40-50 minutes": two minutes or so per run, the unmeasured launch, and the shader warm-up; from
+    /// "about 30-40 minutes": <see cref="BenchScene.RunMinutes"/> or so per run, the unmeasured launch, and the shader warm-up; from
     /// <paramref name="runs"/> to <paramref name="runsMax"/> runs when how many depends on the results.
     /// </summary>
     internal static string Minutes(int runs, bool warmup, int? runsMax = null)
     {
-        int min = (int)Math.Round((runs + 1) * 2.1) + (warmup ? 8 : 0);
-        int max = (int)Math.Round(((runsMax ?? runs) + 1) * 2.5) + 3 + (warmup ? 8 : 0);
+        int min = (int)Math.Round((runs + 1) * BenchScene.RunMinutes * 0.95) + (warmup ? 8 : 0);
+        int max = (int)Math.Round(((runsMax ?? runs) + 1) * BenchScene.RunMinutes * 1.1) + 3 + (warmup ? 8 : 0);
         return $"about {min}-{max} minutes";
     }
 

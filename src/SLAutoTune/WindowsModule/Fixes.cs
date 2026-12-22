@@ -408,12 +408,27 @@ public sealed class GpuPreferenceFix : Fix
     public override bool Verify(SystemProfile p) => GpuChoice.IsHighPerformance(Current(_gameExe));
 }
 
+/// <summary>A monitor that runs below the refresh rate it can do: Windows changes it, not the tool.</summary>
+public sealed class RefreshRateFix : Fix
+{
+    public override string Id => "refresh-rate";
+    public override string Title => "Monitor at its full refresh rate";
+    public override string Effect => "what you see: a 144 Hz monitor left at 60 Hz shows 60 frames a second, however fast the game runs";
+    public override string Explain => $"In Windows: {MonitorInfo.Where}, then choose the highest refresh rate.";
+    public override FixKind Kind => FixKind.Guidance;
+
+    public override FixStatus Detect(SystemProfile p) => p.Monitor is not { } m ? new FixStatus(false, "unknown")
+        : m.BelowMax ? new FixStatus(true, $"{m.Hz} Hz", $"it can do {m.MaxHz} Hz")
+        : new FixStatus(false, $"{m.Hz} Hz", "its highest at this resolution");
+}
+
 public static class FixCatalog
 {
     public static List<Fix> All(ToolState tool, string gameBuild, string pipelineKey = "", string? gameExe = null) => new()
     {
         new RamExpoFix(),
         new GpuPreferenceFix(gameExe),
+        new RefreshRateFix(),
         new HvciFix(),
         new PrioritySeparationFix(),
         new NvShaderCacheFix(),

@@ -33,6 +33,18 @@ public sealed class ApiMeasurement
     /// <summary>True when the pick won its comparison or every other API lost: a clear result to recommend.</summary>
     public bool Clear { get; set; }
     public List<Entry> Apis { get; set; } = new();
+    /// <summary>
+    /// DirectX 11 ran in borderless full screen there (false: in exclusive full screen). Null: measured before 1.9 recorded it
+    /// (the session's logs may still say; see the app's ScreenModeStep), or DirectX 11 could not be measured.
+    /// </summary>
+    public bool? Dx11Borderless { get; set; }
+
+    /// <summary>
+    /// The result still holds when DirectX 11 runs borderless (or not) now: exclusive full screen costs it about 10% on some
+    /// PCs, so another API that was faster than DirectX 11 in one screen mode says nothing about the other. Not known counts as
+    /// exclusive: borderless, DirectX 11 never lost a comparison users sent in.
+    /// </summary>
+    public bool HoldsFor(bool dx11Borderless) => Fastest == GraphicsApi.DX11 || (Dx11Borderless ?? false) == dx11Borderless;
 
     /// <summary>The API to recommend, or null when the measurement found no clear winner.</summary>
     public GraphicsApi? Recommended => Clear ? Fastest : null;
@@ -63,6 +75,7 @@ public sealed class ApiMeasurement
             Driver = s.Profile.Gpu.DriverDisplay,
             GameBuild = s.Profile.Game?.BuildId ?? "",
             Fastest = pick.Api,
+            Dx11Borderless = Borderless(s, rec),
             Clear = rec.Winner != null || (valid.Count > 0 && valid.All(c => c.Decision.Verdict == Verdict.Loss)),
             Apis = ranks.Select(r => new Entry
             {
@@ -72,6 +85,17 @@ public sealed class ApiMeasurement
                 Slower = !r.IsPick && !r.Failed && r.Tone == Tone.Bad,
             }).ToList(),
         };
+    }
+
+    /// <summary>Whether DirectX 11 ran borderless: the comparison switched it, or the game is set to it (its runs' logs say so).</summary>
+    private static bool? Borderless(TuneState s, ComparisonRecord rec)
+    {
+        var dx11 = rec.Candidates.Select(c => c.Config).Prepend(rec.Baseline).FirstOrDefault(c => c.Api == GraphicsApi.DX11);
+        if (dx11 == null) return null;
+        if (dx11.Borderless) return true;
+        var screen = rec.RunIndexes.Where(i => i >= 1 && i <= s.Runs.Count).Select(i => s.Runs[i - 1])
+                        .Where(r => r.Valid && r.ConfigHash == dx11.Hash).Select(r => r.Screen).FirstOrDefault(x => x != null);
+        return screen == null ? null : screen == ScreenModes.LogBorderless;
     }
 }
 
@@ -87,9 +111,9 @@ public static class QuickApi
 
     /// <summary>
     /// A quick tune measures the API the game uses now against DirectX 11 first: the game is on DirectX 12 or Vulkan and
-    /// no API comparison was measured on this PC yet. DirectX 11 was the fastest or tied in 9 of the 12 tunes users sent
-    /// in that compared the APIs, so that is the comparison most worth the time; Vulkan won on the reference PC and
-    /// DirectX 12 on another, so nothing is picked without measuring it on this one.
+    /// no API comparison was measured on this PC yet. DirectX 11 was the fastest or tied in most tunes users sent in that
+    /// compared the APIs, and in every one that ran it borderless (see <see cref="PriorRules.Evidence"/>), so that is the
+    /// comparison most worth the time; it is measured all the same, never picked without.
     /// </summary>
     public static bool CompareWithDx11(GraphicsApi? current, ApiMeasurement? measured)
         => measured?.Recommended == null && (current ?? GraphicsApi.DX11) != GraphicsApi.DX11;

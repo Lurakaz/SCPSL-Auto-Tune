@@ -19,6 +19,10 @@ public sealed record PlayerLogInfo
     public JoinStage Stage { get; init; }
     /// <summary>The GPU the game rendered on, as Unity names it ("Renderer: NVIDIA GeForce RTX 4070 (ID=0x2786)"), or "".</summary>
     public string Renderer { get; init; } = "";
+    /// <summary>The screen mode the game got, as its own log names it ("Fullscreen: ExclusiveFullScreen"), or "".</summary>
+    public string Screen { get; init; } = "";
+    /// <summary>The resolution it drew in ("Resolution: 2560x1440"), or null.</summary>
+    public (int Width, int Height)? Resolution { get; init; }
 
     public GraphicsApi? Api => Device switch
     {
@@ -237,9 +241,16 @@ public static partial class PlayerLogParser
     [GeneratedRegex(@"\b(?:game|client|build)\s*version\b[^0-9]{0,20}(\d+\.\d+\.\d+(?:\.\d+)?)", RegexOptions.IgnoreCase)]
     private static partial Regex GameVersionRx();
 
+    [GeneratedRegex(@"^\s*Fullscreen:\s*(ExclusiveFullScreen|FullScreenWindow|MaximizedWindow|Windowed)\s*$")]
+    private static partial Regex ScreenRx();
+
+    [GeneratedRegex(@"^\s*Resolution:\s*(\d{3,5})\s*x\s*(\d{3,5})\s*$")]
+    private static partial Regex ResolutionRx();
+
     public static PlayerLogInfo Parse(IEnumerable<string> lines)
     {
-        string device = "", mode = "", unity = "", game = "", renderer = "";
+        string device = "", mode = "", unity = "", game = "", renderer = "", screen = "";
+        (int, int)? resolution = null;
         string d3dFallback = "";
         bool vulkanSeen = false, joined = false, modeFromDevice = false;
         int restarts = 0;
@@ -303,6 +314,11 @@ public static partial class PlayerLogParser
                 vulkanSeen = true;
             if (renderer.Length == 0 && RendererOf(line) is string r)
                 renderer = r;
+            // The last one counts: the game names them again when they change.
+            if (line.Contains("Fullscreen:", StringComparison.Ordinal) && ScreenRx().Match(line) is { Success: true } sm)
+                screen = sm.Groups[1].Value;
+            if (line.Contains("Resolution:", StringComparison.Ordinal) && ResolutionRx().Match(line) is { Success: true } rm)
+                resolution = (int.Parse(rm.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), int.Parse(rm.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture));
             if (line.Contains(RoundRestartMarker, StringComparison.Ordinal))
                 restarts++;
             if (!joined && (line.Contains("Connected to server", StringComparison.OrdinalIgnoreCase) || line.Contains("Client connected", StringComparison.OrdinalIgnoreCase)))
@@ -322,6 +338,8 @@ public static partial class PlayerLogParser
             RoundRestarts = restarts,
             Stage = stage,
             Renderer = renderer,
+            Screen = screen,
+            Resolution = resolution,
         };
     }
 

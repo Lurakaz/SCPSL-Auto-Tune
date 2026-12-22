@@ -9,7 +9,7 @@ public sealed class Args
     private static readonly HashSet<string> ValueOptions = new(StringComparer.OrdinalIgnoreCase)
     {
         "game-dir", "server-dir", "port", "from", "api", "rounds", "minutes", "session", "measure",
-        "warmup-seconds", "join-timeout", "results", "fix", "name", "color", "color2", "style", "days", "cpus", "extras", "current",
+        "warmup-seconds", "join-timeout", "start", "stop", "results", "fix", "name", "color", "color2", "style", "days", "cpus", "extras", "current",
     };
 
     private static readonly HashSet<string> FlagOptions = new(StringComparer.OrdinalIgnoreCase)
@@ -20,7 +20,7 @@ public sealed class Args
         "all", "no-color", "ascii", "full-text", "basic-color", "bold", "italic", "reset",
         "affinity-check", "no-affinity-check", "priority-check", "no-priority-check", "priority-only", "no-priority", "game-priority",
         "no-game-priority", "every-cpu", "cpus-only", "insist", "keep-boot-config", "no-keep-boot-config", "keep-boot-config-only",
-        "other-account",
+        "other-account", "ignore-cap", "keep-a", "keep-b", "borderless", "no-borderless",
     };
 
     public string? Command { get; private set; }
@@ -115,6 +115,8 @@ public sealed class App
     public List<string> ClosedForSession { get; set; } = new();
     /// <summary>Programs that hook into the game, running when the session started and kept (the user said no).</summary>
     public List<string> KeptForSession { get; set; } = new();
+    /// <summary>NVIDIA's frame-rate limit the user turned off for the session (named again when it ends), or null.</summary>
+    public string? DriverLimitOff { get; set; }
     /// <summary>The session already asked to close hook programs after a failed run (asked once).</summary>
     public bool HooksAskedAfterFailure { get; set; }
     public ToolState Tool { get; } = ToolState.Load();

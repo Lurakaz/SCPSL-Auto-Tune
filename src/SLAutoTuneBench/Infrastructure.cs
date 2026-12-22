@@ -18,7 +18,7 @@ namespace SLAutoTuneBench
         public static string Scenario = "intense";
         public static int Bots = 20;
         public static double WarmupSec = 20;
-        public static double MeasureSec = 60;
+        public static double MeasureSec = 40;
         /// <summary>The HCZ station's room unless the tool names another one (an empty hczroom= means this one).</summary>
         public const string DefaultHczRoom = "HczMicroHID";
         public static string HczRoom = DefaultHczRoom;

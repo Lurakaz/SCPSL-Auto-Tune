@@ -72,7 +72,25 @@ internal static unsafe class Native
         }
     }
 
-    /// <summary>Turns on VT escape sequences for stdout (Windows 10 and later). False when the console doesn't support them.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FlashInfo { public uint Size; public IntPtr Window; public uint Flags, Count, Timeout; }
+
+    [DllImport("user32.dll")]
+    private static extern bool FlashWindowEx(ref FlashInfo info);
+
+    /// <summary>The console window's taskbar button flashes until the window is in front (nothing in Windows Terminal, which has its own way).</summary>
+    public static void FlashConsole()
+    {
+        const uint Tray = 2, UntilInFront = 12;
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            var info = new FlashInfo { Size = (uint)sizeof(FlashInfo), Window = GetConsoleWindow(), Flags = Tray | UntilInFront };
+            if (info.Window != IntPtr.Zero) FlashWindowEx(ref info);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { }
+    }
+
     /// <summary>Turns on escape-sequence processing for the console behind stdout (or stderr); false if it can't.</summary>
     public static bool EnableVirtualTerminal(bool stderr = false)
     {

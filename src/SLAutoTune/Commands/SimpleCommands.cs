@@ -36,11 +36,17 @@ public static class SessionFiles
         return File.Exists(p) ? Json.Deserialize<TuneState>(File.ReadAllText(p)) : null;
     }
 
+    /// <summary>The page of the last report written with a measured run in it, for "open the report" when a command ends.</summary>
+    public static string? LastPage { get; set; }
+
     public static void WriteReports(TuneState s, string dir, bool html)
     {
         File.WriteAllText(Path.Combine(dir, "report.txt"), PersonalData.Clean(ReportBuilder.Text(s)));
         Json.WriteFileAtomic(Path.Combine(dir, "report.json"), PersonalData.Clean(Json.Serialize(s)));
-        if (html) File.WriteAllText(Path.Combine(dir, "report.html"), PersonalData.Clean(ReportBuilder.Html(s)));
+        if (!html) return;
+        string page = Path.Combine(dir, "report.html");
+        File.WriteAllText(page, PersonalData.Clean(ReportBuilder.Html(s)));
+        if (s.Runs.Any(r => r.Counted)) LastPage = page;
     }
 }
 
@@ -230,6 +236,13 @@ public static class RestoreCommand
             var o = RegistryTxtDocument.Parse(origReg);
             var c = RegistryTxtDocument.Parse(curReg);
             bool regChanged = false;
+            // The display mode only while it is still what the tool set: one chosen in the game since then stays.
+            if (app.Tool.ScreenModeBefore is { } mode && c.Get(ScreenModes.Key)?.Trim() == "1")
+            {
+                if (mode.Length == 0) c.Remove(ScreenModes.Key); else c.Set(ScreenModes.Key, mode);
+                changes.Add($"registry.txt: display mode back to {ScreenModes.Words(ScreenModes.Of(mode))}");
+                regChanged = true;
+            }
             foreach (var key in new[] { GameSettingsKeys.GraphicsApiLegacy, GameSettingsKeys.GraphicsApi, GameSettingsKeys.AnimationQuality, GameSettingsKeys.CustomHotkeyDefinitions })
             {
                 var ov = o.Get(key);
@@ -240,6 +253,11 @@ public static class RestoreCommand
                 regChanged = true;
             }
             if (regChanged && write) files.WriteRegistry(c.ToBytes());
+        }
+        if (write && app.Tool.ScreenModeBefore != null)
+        {
+            app.Tool.ScreenModeBefore = null;
+            app.Tool.Save();
         }
         return changes.Distinct().ToList();
     }
@@ -303,7 +321,10 @@ public static class SettingsCommand
         Row(ui, "Hotkey HUD icons", hkNow, "hidden", hkDone, hkNone ? "nothing to hide" : GameSettingsKeys.HotkeyIconsGain + "; the hotkeys keep working");
         ui.Heading("Set these yourself in the game's settings");
         ui.Line(ConsoleUi.S("    " + "VSync and FPS limiter".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("Off", ConsoleUi.Text),
-            ConsoleUi.S("   Needed for uncapped FPS; a tune stops if the frame rate is capped", ConsoleUi.Dim));
+            ConsoleUi.S("   For more FPS than your monitor shows; tunes switch them off by themselves", ConsoleUi.Dim));
+        if (known && ScreenModes.Read(new GameFiles(game!).ReadRegistry()) == ScreenMode.Exclusive)
+            ui.Line(ConsoleUi.S("    " + "Display mode".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("Borderless", ConsoleUi.Text),
+                ConsoleUi.S("   Exclusive full screen slows DirectX 11 down; a tune measures both and sets the faster", ConsoleUi.Dim));
         ui.Line(ConsoleUi.S("    " + "Shadows, AO, bloom, AA".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("Your choice", ConsoleUi.Text),
             ConsoleUi.S("   The Game settings test (menu 4) measures what each costs on your PC", ConsoleUi.Dim));
         ui.Line();

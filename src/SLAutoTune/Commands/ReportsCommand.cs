@@ -4,6 +4,7 @@ using SLAutoTune.Core.Metrics;
 using SLAutoTune.Core.Report;
 using SLAutoTune.Core.Search;
 using SLAutoTune.Core.Util;
+using SLAutoTune.Platform;
 using SLAutoTune.UI;
 using static SLAutoTune.UI.ConsoleUi;
 
@@ -219,9 +220,12 @@ public static class ReportsCommand
 
             var e = entries[k - 1];
             ui.ClearScreen();
+            SessionFiles.LastPage = null;
             ShowReport(app, e);
             ui.Line();
-            ui.AskLine("   Press Enter to go back to the list: ");
+            // A page this version could write now, else the one that is there (a read-only folder).
+            Browser.Offer(ui, SessionFiles.LastPage ?? Path.Combine(e.Dir, "report.html"), "Back to the list", "go back to the list");
+            SessionFiles.LastPage = null;
         }
     }
 

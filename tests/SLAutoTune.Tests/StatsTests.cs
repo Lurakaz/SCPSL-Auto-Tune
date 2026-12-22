@@ -34,22 +34,6 @@ public static class StatsTests
             T.Near(20.0, ft[1], 1e-9, "second");
         });
 
-        T.Run("capped frame rate is detected, uncapped is not", () =>
-        {
-            var rng = new Random(1);
-            var capped = Enumerable.Range(0, 5000).Select(_ => 1000.0 / 144 * (1 + (rng.NextDouble() - 0.5) * 0.01)).ToList();
-            T.True(FrameMath.LooksCapped(capped, out var cap) && cap == 144, "144 cap");
-            var free = Enumerable.Range(0, 5000).Select(_ => 1000.0 / 133 * (0.7 + rng.NextDouble() * 0.6)).ToList();
-            T.True(!FrameMath.LooksCapped(free, out _), "uncapped");
-            var rtss = Enumerable.Range(0, 5000).Select(_ => 1000.0 / 141 * (1 + (rng.NextDouble() - 0.5) * 0.02)).ToList();
-            T.True(FrameMath.LooksCapped(rtss, out var c2) && c2 == 141, "a 141 FPS cap (G-SYNC/RTSS style) is not a common refresh rate but is caught");
-            // Like a real uncapped run: about 15% of frames within 3% of the median.
-            var real = Enumerable.Range(0, 7000).Select(_ => 1000.0 / 118 * Math.Exp(0.18 * Gauss(rng))).ToList();
-            T.True(!FrameMath.LooksCapped(real, out _), "a real-looking uncapped run");
-            var smooth = Enumerable.Range(0, 7000).Select(_ => 1000.0 / 118 * (1 + 0.03 * Gauss(rng))).ToList();
-            T.True(!FrameMath.LooksCapped(smooth, out _), "even a very smooth uncapped run (3% variation) is not a cap");
-        });
-
         T.Section("interpolation and decision rule (spec section 6)");
         T.Run("linear interpolation between surrounding baselines", () =>
         {

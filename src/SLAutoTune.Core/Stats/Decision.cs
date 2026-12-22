@@ -321,5 +321,9 @@ public static class DecisionRule
             meanAvg, meanLow, meanLow01);
     }
 
-    public static string Fmt(double pct) => (pct >= 0 ? "+" : "") + pct.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "%";
+    public static string Fmt(double pct)
+    {
+        string s = pct.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+        return s is "0.0" or "-0.0" ? "0.0%" : (pct > 0 ? "+" : "") + s + "%";
+    }
 }

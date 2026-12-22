@@ -12,12 +12,15 @@ public sealed record ScenarioSettings
 {
     public string Scenario { get; init; } = "intense";
     public int Bots { get; init; } = 20;
-    public int WarmupSec { get; init; } = 20;
-    public int MeasureSec { get; init; } = 60;
+    public int WarmupSec { get; init; } = BenchScene.WarmupSec;
+    public int MeasureSec { get; init; } = BenchScene.MeasureSec;
     /// <summary>Empty: the plugin's own HCZ station room (the MicroHID room). A room name overrides it (testing only).</summary>
     public string HczRoom { get; init; } = "";
     public int Seed { get; init; } = 1922;
     public string RunId { get; init; } = "";
+
+    /// <summary>The seconds measured and warmed up.</summary>
+    public void Deconstruct(out int measureSec, out int warmupSec) => (measureSec, warmupSec) = (MeasureSec, WarmupSec);
 
     public string ToControlFile() => string.Create(CultureInfo.InvariantCulture,
         $"scenario={Scenario}\nbots={Bots}\nwarmup={WarmupSec}\nmeasure={MeasureSec}\nhczroom={HczRoom}\nseed={Seed}\nrun={RunId}\n");

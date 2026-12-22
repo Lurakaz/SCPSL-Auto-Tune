@@ -34,8 +34,9 @@ public sealed class BenchRunner : IRunExecutor
     }
 
     /// <summary>
-    /// Writes the config's boot.config (in place) and graphics API (registry.txt), starting from the session snapshot.
-    /// Extra keys an earlier apply left behind are reverted unless the config sets them (see ExtraLedger).
+    /// Writes the config's boot.config (in place), graphics API and, for one in borderless full screen, display mode
+    /// (registry.txt, with the game's own frame-rate limits off), starting from the session snapshot. Extra keys an
+    /// earlier apply left behind are reverted unless the config sets them (see ExtraLedger).
     /// </summary>
     public byte[] ApplyForRun(TuneConfig cfg)
     {
@@ -47,17 +48,20 @@ public sealed class BenchRunner : IRunExecutor
         // A run must measure what it says: refuse a file the game would read differently (a line without '=').
         if (UnityBootReader.Problem(boot) is string problem) throw new InvalidDataException(problem);
         _c.Files.WriteBoot(boot);
-        var registry = GameFiles.WithApi(RestoreGuard.SnapshotRegistry(_c.Guard), cfg.Api);
-        if (!string.IsNullOrEmpty(cfg.GameSettings))
-        {
-            // The game settings test: the run's video settings (values the game itself wrote) on top of the snapshot.
-            var reg = RegistryTxtDocument.Parse(registry);
-            GameVideoSettings.ApplyTo(reg, cfg.GameSettings);
-            registry = reg.ToBytes();
-        }
-        _c.Files.WriteRegistry(registry);
+        var registry = RegistryTxtDocument.Parse(GameFiles.WithApi(RestoreGuard.SnapshotRegistry(_c.Guard), cfg.Api));
+        // The game settings test: the run's video settings (values the game itself wrote) on top of the snapshot.
+        if (!string.IsNullOrEmpty(cfg.GameSettings)) GameVideoSettings.ApplyTo(registry, cfg.GameSettings);
+        if (cfg.Borderless) ScreenModes.SetBorderless(registry);
+        _screen = ScreenModes.Read(registry);
+        // Never under a frame-rate limit: the game's VSync and FPS limiter are off in every run, and yours come back with
+        // the snapshot when the session ends.
+        FrameLimits.SwitchOff(registry);
+        _c.Files.WriteRegistry(registry.ToBytes());
         return boot;
     }
+
+    /// <summary>The screen mode the current run's registry.txt asks for (its log is checked against it).</summary>
+    private ScreenMode _screen;
 
     private void EnsureNoForeignClient()
     {
@@ -177,6 +181,7 @@ public sealed class BenchRunner : IRunExecutor
                 return StartupFail(o, noWindow);
             }
             capture.AddTargetPid(client.Pid);
+            _c.Ui.RunStage("Joining");
             // Overlay and capture programs put their DLLs into the game as it starts: read them now (a game that freezes
             // later can't be asked) and again when the measurement starts.
             o.Hooks = GameModules.Union(o.Hooks, GameModules.Hooks(client.Pid));
@@ -233,6 +238,7 @@ public sealed class BenchRunner : IRunExecutor
                 OfferToCloseHooks(o);
                 return StartupFail(o, reason);
             }
+            _c.Ui.RunStage("Warm-up");
             var ready = await tail.WaitForAsync(l => l.Event == "ready", TimeSpan.FromSeconds(60), ct, OnLine, Abort);
             if (ready == null) return StartupFail(o, "the scenario never reported 'ready' (see status.log)");
             sceneReady = true;
@@ -287,6 +293,8 @@ public sealed class BenchRunner : IRunExecutor
             clock = new CpuClockSampler();
             clock.Begin();
             var background = BackgroundCpu.Take();
+            var live = capture;
+            _c.Ui.RunStage("Measure", () => live.LiveFrames);
             if (capture.DxgiPresentsForTarget == 0)
             {
                 if (capture.EnableKernelFallback())
@@ -297,13 +305,25 @@ public sealed class BenchRunner : IRunExecutor
             {
                 await Task.Delay(TimeSpan.FromSeconds(15), ct);
                 // 15 seconds of the game rendering the benchmark in front: a capture that read none of its frames would read
-                // none in a measured run either, so it is found here instead of after three failed 2-minute runs. (A game
+                // none in a measured run either, so it is found here instead of after three failed runs. (A game
                 // window that was mostly not in front may not have drawn at all: then the measured runs decide.)
-                if (capture.PresentsSoFar == 0 && focus.End() >= 80)
+                double inFront = o.FocusPct = focus.End();
+                o.GpuBusyPct = gpu.End();
+                if (capture.PresentsSoFar == 0 && inFront >= 80)
                 {
                     o.NoFrames = true;
                     return Fail(o, NoFramesText(cfg, capture, 0));
                 }
+                // The same for a frame-rate limit outside the game: found in the last 30 seconds of this launch, not after
+                // a first measured run. (Windows holds a window that is not in front at a lower rate at times.)
+                double until = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+                _c.Ui.RunStage("Closing");
+                await client.CloseAsync();
+                _c.CurrentClient = null;
+                capture.Stop();
+                if (inFront >= _c.MinFocusPct &&
+                    HeldAt(o, FrameMath.FrameTimesInWindow(capture.GetPresents().Seconds, until - 30, until)) is string heldNow)
+                    return Fatal(o, heldNow);
                 o.Ok = true;
                 o.Notes.Add("unmeasured warm-up launch");
                 return o;
@@ -312,6 +332,7 @@ public sealed class BenchRunner : IRunExecutor
             var me = await tail.WaitForAsync(l => l.Event == "measure-end", TimeSpan.FromSeconds(_c.Scenario.MeasureSec + 40), ct, OnLine, Abort);
             if (me == null) return Fail(o, "no 'measure-end' from the plugin");
             long meTool = Stopwatch.GetTimestamp();
+            _c.Ui.RunStage("Closing");
             measuring = false;
             guardOn = false;
             o.FocusPct = focus.End();
@@ -370,13 +391,7 @@ public sealed class BenchRunner : IRunExecutor
             double window = end - start;
             if (window < _c.Scenario.MeasureSec * 0.8 || stats.DurationSec < window * 0.8)
                 return Fail(o, string.Create(CultureInfo.InvariantCulture, $"measurement window incomplete ({stats.DurationSec:0.0} s of frames in {window:0.0} s)"));
-            if (FrameMath.LooksCapped(ft, out var cap))
-            {
-                o.Capped = true;
-                return Fatal(o, string.Create(CultureInfo.InvariantCulture,
-                    $"frame rate is pinned at ~{cap:0} FPS (VSync, the in-game FPS limiter, or a frame-rate cap set in the GPU driver or RivaTuner)") +
-                    ". Turn them off, then run the tune again.");
-            }
+            if (HeldAt(o, ft) is string held) return Fatal(o, held);
 
             o.Ok = true;
             return o;
@@ -478,6 +493,25 @@ public sealed class BenchRunner : IRunExecutor
         => $"Another program keeps setting SCP:SL's priority ({what}{(by.Length > 0 ? "; " + by : "")}). Setting it back every time would " +
            "make each run a mix of both, so from now on the runs leave it as that program sets it, the way the game runs when you " +
            "play; the high priority check is left out. To measure Windows' default priority, close that program and start the tune again.";
+
+    /// <summary>
+    /// Why the session must stop when a frame-rate limit held the frames (<see cref="FrameMath.FindCap"/>; the game's own
+    /// limits are off, so it comes from the driver or another program), or null: no limit, or --ignore-cap, which only
+    /// notes it.
+    /// </summary>
+    private string? HeldAt(RunOutcome o, List<double> frameTimesMs)
+    {
+        if (FrameMath.FindCap(frameTimesMs, o.GpuBusyPct) is not { } cap) return null;
+        o.CapFps = cap.Fps;
+        if (_c.IgnoreCap)
+        {
+            if (!_c.CapNoted) o.Notes.Add(OutsideLimits.Counted(cap));
+            _c.CapNoted = true;
+            return null;
+        }
+        o.Capped = true;
+        return OutsideLimits.Stopped(cap, _c.Profile.Gpu.Vendor);
+    }
 
     /// <summary>A run that lost the game window's focus: not counted, and not the setting's doing (see <see cref="RunOutcome.FocusLost"/>).</summary>
     private RunOutcome FocusFail(RunOutcome o, FocusSampler? focus, bool stoppedEarly)
@@ -874,6 +908,12 @@ public sealed class BenchRunner : IRunExecutor
             if (GfxThreadingModes.SubstitutionNote(cfg.Api, requested, m) is string note && !o.Notes.Contains(note))
                 o.Notes.Add(note);
         }
+        // The screen mode: borderless full screen is about 10% faster with DirectX 11 on some PCs, so a run must not mix them up.
+        o.Screen = log.Screen;
+        var check = ScreenModes.Check(_screen, cfg.Api, log.Screen);
+        if (check == ScreenModes.LogCheck.NotBorderless && cfg.Borderless)
+            return $"the game ran in {ScreenModes.LogWords(log.Screen)} although it was set to {ScreenModes.Words(ScreenMode.Borderless)}";
+        o.ScreenFellBack = check == ScreenModes.LogCheck.FellBack;
         return null;
     }
 

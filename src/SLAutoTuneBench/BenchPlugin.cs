@@ -20,7 +20,7 @@ namespace SLAutoTuneBench
         public override string Name => "SLAutoTuneBench";
         public override string Description => "SCPSL Auto-Tune in-game benchmark scenario (passive unless SLAT_DIR is set).";
         public override string Author => "SCPSL Auto-Tune";
-        public override Version Version => new Version(1, 6, 0);
+        public override Version Version => new Version(1, 7, 0);
         public override Version RequiredApiVersion => new Version(1, 0, 0);
 
         private GameObject _host;
@@ -41,7 +41,7 @@ namespace SLAutoTuneBench
                 UnityEngine.Object.DontDestroyOnLoad(_host);
                 _host.AddComponent<BenchDriver>();
             });
-            Status.Write("plugin-ok", "v1.6.0 scenario=" + Settings.Scenario + " bots=" + Settings.Bots);
+            Status.Write("plugin-ok", "v1.7.0 scenario=" + Settings.Scenario + " bots=" + Settings.Bots);
             Logger.Info("[SLAutoTuneBench] active, status -> " + Settings.Dir);
         }
 
@@ -185,7 +185,23 @@ namespace SLAutoTuneBench
             StopScenario();
             BenchPlayer = null;
             _state = State.Idle;
+            _elevatorsAt = Clock.Now + ElevatorDelay;
         }
+
+        /// <summary>
+        /// The game starts every elevator on a random floor, and the scene needs them all on the first one: sent there while
+        /// the server waits for the game (which takes half a minute to join), the ride costs no run any time.
+        /// </summary>
+        private void SendElevatorsEarly()
+        {
+            if (_elevatorsAt < 0 || Clock.Now < _elevatorsAt) return;
+            _elevatorsAt = -1;
+            if (_state == State.Idle || _state == State.WaitReady) GameOps.ElevatorsToFirstFloor();
+        }
+
+        /// <summary>After the round is waiting for players: the map's elevators are in place by then.</summary>
+        private const double ElevatorDelay = 2;
+        private double _elevatorsAt = -1;
 
         public void OnPlayerJoined(Player p)
         {
@@ -236,6 +252,7 @@ namespace SLAutoTuneBench
                 Safe.Run("restart", GameOps.RestartRound);
                 return;
             }
+            SendElevatorsEarly();
             switch (_state)
             {
                 case State.WaitReady:

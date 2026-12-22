@@ -20,6 +20,7 @@ internal static class Entry
     private static bool _relaunched;
     /// <summary>The user left the menu with Exit: no "Press any key to close" after that.</summary>
     private static bool _menuExited;
+    private static ConsoleUi? _ui;
 
     public static async Task<int> MainAsync(string[] argv)
     {
@@ -43,8 +44,7 @@ internal static class Entry
         if (pause && !_relaunched && !_menuExited)
         {
             Console.WriteLine();
-            Console.Write("Press any key to close...");
-            try { Console.ReadKey(intercept: true); } catch { }
+            Browser.Offer(_ui ?? new ConsoleUi(), SessionFiles.LastPage, "Close this window", "close");
         }
         return rc;
     }
@@ -93,6 +93,7 @@ internal static class Entry
 
         AppPaths.EnsureBase();
         var app = new App(args);
+        _ui = app.Ui;
         using var mutex = new Mutex(false, AppPaths.InstanceMutex);
         bool owned = false;
         try { owned = mutex.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
@@ -207,9 +208,9 @@ internal static class Entry
     {
         ("1", "tune", new[] { "--quick" }, "Quick tune", QuickTime, "start here: tunes the graphics API you choose", "TUNE"),
         ("2", "tune", new[] { "--full" }, "Full tune", FullTime, "also compares Vulkan, DX12 and DX11", "TUNE"),
-        ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~15-40 min", "which graphics API is fastest on your PC", "TEST"),
-        ("4", "settingstest", Array.Empty<string>(), "Game settings test", "~15-20 min", "what an in-game setting costs in FPS", "TEST"),
-        ("5", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~1-1.5 h", "which CPU cores and priority are fastest", "TEST"),
+        ("3", "apitest", Array.Empty<string>(), "Graphics API test", "~12-30 min", "which graphics API is fastest on your PC", "TEST"),
+        ("4", "settingstest", Array.Empty<string>(), "Game settings test", "~12-17 min", "what an in-game setting costs in FPS", "TEST"),
+        ("5", "affinity", Array.Empty<string>(), "CPU affinity & priority", "~45-75 min", "which CPU cores and priority are fastest", "TEST"),
         ("6", "warmup", Array.Empty<string>(), "Shader warm-up", "~8 min", "removes Vulkan stutter after updates", "TEST"),
         ("7", "record", Array.Empty<string>(), "Match recording", "", "your FPS in a real match on any server", "TEST"),
         ("8", "priority", Array.Empty<string>(), "Game priority", "", "high priority (and faster cores) when you play", "PLAY"),
@@ -224,9 +225,9 @@ internal static class Entry
     };
 
     /// <summary>How long a quick and a full tune take (see TuneCommand.TimeQuick and TimeFull).</summary>
-    private const string QuickTime = "~30-60 min", FullTime = "~1-1.5 h";
+    private const string QuickTime = "~20-50 min", FullTime = "~50-90 min";
 
-    /// <summary>The width of the menu's time column ("~15-40 min" and a gap).</summary>
+    /// <summary>The width of the menu's time column ("~50-90 min" and a gap).</summary>
     private const int MenuTimeWidth = 13;
 
     /// <summary>
@@ -337,10 +338,12 @@ internal static class Entry
             }
         }
         catch (Exception) { }
-        if (app.Tool.LastApiMeasurement is { } m)
+        if (ScreenModeStep.Last(app) is { } m)
         {
             string result = m.Recommended is { } r ? $"{r.DisplayName()} fastest" : "No API clearly faster";
-            ui.Line(S("   APIS   ", Dim), S(result, Strong), S($"  (your {m.Source}, {m.When})", Dim));
+            // Another API than DirectX 11 only wins against a DirectX 11 that exclusive full screen holds back: say how it ran.
+            string how = m.HoldsFor(dx11Borderless: true) ? "" : "; DirectX 11 ran in exclusive full screen";
+            ui.Line(S("   APIS   ", Dim), S(result, Strong), S($"  (your {m.Source}, {m.When}{how})", Dim));
         }
         try
         {
@@ -438,6 +441,7 @@ internal static class Entry
                 }
             }
             app.Args = original.WithCommand(cmd, extra);
+            SessionFiles.LastPage = null;
             ui.ResetSteps();
             ui.ClearScreen();
             int rc;
@@ -468,9 +472,9 @@ internal static class Entry
             if (rc == 0) ui.Ok("Done.");
             else if (rc == 2) ui.Warn("Stopped.");
             else ui.Error("Finished with errors (see above).");
-            ui.Line(S("   Press any key to return to the menu...", Dim));
+            ui.Line();
             _atMenuPrompt = true;
-            try { Console.ReadKey(intercept: true); } catch { }
+            Browser.Offer(ui, SessionFiles.LastPage, "Back to the menu", "return to the menu");
             _atMenuPrompt = false;
         }
     }
@@ -558,18 +562,22 @@ Tuning
   tune [--quick|--full]        Quick: tunes the graphics API you play on (asks, or --api auto|vulkan|dx11|dx12;
                                on Vulkan or DX12 it can measure it against DX11 first). Full: Vulkan, DX12 and
                                DX11 compared first, and two more and two fewer job workers in a quick round.
-                               Both: job workers, threading mode (Vulkan, DX12), a final check against stock and
+                               Both: borderless full screen (if your game runs in exclusive and you say yes),
+                               job workers, threading mode (Vulkan, DX12), a final check against stock and
                                your own settings, then high priority (and CPU cores on CPUs with two kinds).
        [--extras all]          also job batching, graphics-jobs sync, the DX11 flip model, background workers
                                and the spin wait (never faster in the tunes users sent in)
+       [--borderless|--no-borderless]   answers that question: measure borderless full screen, or don't
        [--resume|--fresh] [--no-apply] [--no-priority-check] [--affinity-check|--no-affinity-check]
        [--game-priority|--no-game-priority] [--keep-boot-config] [--skip-shader-warmup] [--rounds N]
   apitest [--rounds N]         Vulkan, DX12 and DX11 compared, each with the settings that suit it (menu 3).
+       [--borderless|--no-borderless]
   affinity [cpus ...]          Which CPU cores and priority are fastest (menu 5), or the sets you name:
        [--no-priority]         "affinity 2-15 4-15" (CPU numbers as Task Manager shows them). Changes nothing
        [--priority-only]       by itself; offers Game priority.
   bench <configA> <configB>    A/B test (A B A B A). Configs like "vulkan,w4,m6", "dx11,w2,m3", "stock,vulkan",
-                               "current", "current,nobatch", key=value pairs, "cpus=2-11", "prio=high".
+                               "current", "current,nobatch", key=value pairs, "cpus=2-11", "prio=high",
+                               "borderless" (for a game set to exclusive full screen).
   settingstest [--rounds N]    What in-game video settings cost in FPS (menu 4): the game starts, you change
        [--keep-a|--keep-b]     settings in it and quit, then your old (A) and new (B) settings are measured in
                                turns. Afterwards you choose which to keep.
@@ -585,7 +593,8 @@ Playing
 
 Information
   detect                       Your hardware, game files and the starting settings (menu 10).
-  reports                      Every saved report (menu 11); 'report' shows the last one again.
+  reports                      Every saved report (menu 11), to read here or in your browser; 'report' shows
+                               the last one again.
   params [--all]               What a tune tests (menu 12); --all: every boot.config key the game reads.
   crashes [--days N]           When the game crashed, and in which file (menu 15). No admin rights needed.
   gamedir [<folder>|auto]      The game folder the tool uses (menu G); 'auto' goes back to Steam's.
@@ -610,6 +619,7 @@ More options
   settings   the game settings the tool can set (AnimationQuality on 14.x, hotkey icons); --game-settings sets them
   windows    resume [ids]
   every one  --server-dir <dir>  --port <n> (7790)  --rounds <n> (2)  --verbose
+             --ignore-cap (go on when a frame-rate limit outside the game holds the runs)
 
 Exit codes: 0 success, 1 error, 2 stopped.  Undo everything: scpsl-auto-tune restore, or Steam's Verify integrity.
 """;

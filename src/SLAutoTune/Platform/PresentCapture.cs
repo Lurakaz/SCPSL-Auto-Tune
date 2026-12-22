@@ -93,6 +93,7 @@ public sealed unsafe class PresentCapture : IDisposable
     private readonly List<(int Pid, long Qpc)> _dxgi = new(65536);
     private readonly List<(int Pid, long Qpc, ushort Id)> _krnl = new(65536);
     private long _dxgiTargetCount;
+    private long _dxgiLastQpc;
     private long _eventsSeen;
     /// <summary>Present events of other programs (DXGI or DxgKrnl): proof that Windows delivers events at all.</summary>
     private long _otherPresents;
@@ -106,6 +107,7 @@ public sealed unsafe class PresentCapture : IDisposable
 
     /// <summary>DxgKrnl events of the target processes so far, per event id (index into <see cref="KrnlEvents"/>).</summary>
     private readonly long[] _krnlCounts = new long[6];
+    private readonly long[] _krnlLastQpc = new long[6];
 
     /// <summary>
     /// Presents of the target processes so far, counted as <see cref="GetPresents"/> would take them (DXGI, else the
@@ -125,6 +127,26 @@ public sealed unsafe class PresentCapture : IDisposable
             return 0;
         }
     }
+
+    /// <summary>
+    /// <see cref="PresentsSoFar"/> and when the last of them was, in seconds of the clock the frames are timed with: what a
+    /// live frame rate needs (<see cref="Core.Metrics.LiveRate"/>).
+    /// </summary>
+    public (long Count, double LastSec) LiveFrames
+    {
+        get
+        {
+            long d = Interlocked.Read(ref _dxgiTargetCount);
+            if (d > 0) return (d, Interlocked.Read(ref _dxgiLastQpc) / (double)System.Diagnostics.Stopwatch.Frequency);
+            for (int i = 0; i < _krnlCounts.Length; i++)
+            {
+                long k = Interlocked.Read(ref _krnlCounts[i]);
+                if (k > 0) return (k, Interlocked.Read(ref _krnlLastQpc[i]) / (double)System.Diagnostics.Stopwatch.Frequency);
+            }
+            return (0, 0);
+        }
+    }
+
     public long EventsSeen => Interlocked.Read(ref _eventsSeen);
     /// <summary>Present events Windows delivered for programs other than the game.</summary>
     public long OtherPresents => Interlocked.Read(ref _otherPresents);
@@ -315,6 +337,7 @@ public sealed unsafe class PresentCapture : IDisposable
                     {
                         _openPresents.Remove(tid);
                         _dxgi.Add((pid, open.Start));
+                        Interlocked.Exchange(ref _dxgiLastQpc, open.Start);
                         Interlocked.Increment(ref _dxgiTargetCount);
                     }
                     else
@@ -330,6 +353,7 @@ public sealed unsafe class PresentCapture : IDisposable
             if (k >= 0)
             {
                 _krnl.Add((pid, ts, id));
+                Interlocked.Exchange(ref _krnlLastQpc[k], ts);
                 Interlocked.Increment(ref _krnlCounts[k]);
             }
         }

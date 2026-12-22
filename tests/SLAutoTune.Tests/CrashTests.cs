@@ -140,7 +140,7 @@ public static class CrashTests
             T.True(lines[0].StartsWith("2 launches (run 3, 9): exit code 0xC0000409", StringComparison.Ordinal), lines[0]);
             T.True(lines[1].StartsWith("1 launch (run 7): exit code 0xFFFFFFFF, the game ended itself after an error; no crash record", StringComparison.Ordinal), lines[1]);
             T.True(ReportBuilder.Text(state).Contains("Crashes  2 launches (run 3, 9)", StringComparison.Ordinal), "text report");
-            T.True(ReportBuilder.Html(state).Contains("Crashes: 2 launches", StringComparison.Ordinal), "html report");
+            T.True(ReportBuilder.Html(state).Contains("<div>Crashes</div><div>2 launches", StringComparison.Ordinal), "html report");
             var back = Json.Deserialize<TuneState>(Json.Serialize(state))!;
             T.Eq(lines.Count, TuneSummary.Crashes(back).Count, "kept in session.json");
         });

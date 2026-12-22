@@ -24,7 +24,7 @@ public static class GameVideoSettings
     /// <summary>A setting whose value differs between two files (null: the key is absent, the game's default).</summary>
     public sealed record Change(Setting Setting, string? Before, string? After);
 
-    private const string NoCap = "it caps the frame rate, and the benchmark needs it uncapped";
+    private const string NoCap = "it caps the frame rate, so every benchmark run switches it off";
 
     /// <summary>The four enums with their members' names (both game versions: an index a version lacks is never written by it).</summary>
     private static readonly (string Type, string Group, string[] Names)[] Types =
@@ -144,9 +144,11 @@ public static class GameVideoSettings
         }
     }
 
-    /// <summary>A value in words: "on"/"off" for a switch, the number the game wrote otherwise, "default" when absent.</summary>
+    /// <summary>A value in words: "on"/"off" for a switch, the display mode's name, the number the game wrote otherwise, "default" when absent.</summary>
     public static string ValueWords(Setting s, string? value)
     {
+        // The display mode's numbers are known (see ScreenModes; no number is exclusive full screen).
+        if (s.Key == ScreenModes.Key) return ScreenModes.Words(ScreenModes.Of(value));
         if (value == null) return "default";
         if (s.IsBool)
         {
@@ -180,6 +182,7 @@ public static class GameVideoSettings
         if (list.Count == 0) return "";
         if (list.Count > 1) return $"{list.Count} game settings";
         var s = Identify(list[0].Key);
+        if (s?.Key == ScreenModes.Key) return $"{s.Name.Replace(' ', '-')}={ScreenModes.Words(ScreenModes.Of(list[0].Value), brief: true)}";
         return s == null ? "1 game setting" : $"{s.Name.Replace(' ', '-')}={ValueWords(s, list[0].Value)}";
     }
 }

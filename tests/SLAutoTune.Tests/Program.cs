@@ -7,8 +7,20 @@ if (args.Length >= 2 && args[0] == "--write-session")
     // "full" (full tune: Vulkan vs DX12 vs DX11), "bench" (an A/B test), "apitest" (the graphics API test),
     // "disturbed" (a quiet PC with disturbed runs that are measured again), "startup" (launches that fail before the
     // benchmark starts: one by one, and a spell that leaves a setting not measured), "affinity" (a quick DX11 tune on
-    // an i9-13900K that is 4% faster on its P-cores) or "affinity-test" (the CPU affinity test on a Ryzen 7 7700).
+    // an i9-13900K that is 4% faster on its P-cores), "affinity-test" (the CPU affinity test on a Ryzen 7 7700), "screen" (a
+    // full tune of a game set to exclusive full screen, 10% faster borderless) or "screen-apitest" (the same, graphics API test).
     string kind = args.Length > 2 ? args[2] : "quick";
+    if (kind is "screen" or "screen-apitest")
+    {
+        var sc = ScreenModeTests.Session(kind == "screen-apitest");
+        sc.SessionId = "simulated-" + kind;
+        sc.SessionDir = args[1];
+        sc.CreatedUtc = DateTime.UtcNow;
+        Directory.CreateDirectory(args[1]);
+        File.WriteAllText(Path.Combine(args[1], "session.json"), SLAutoTune.Core.Util.Json.Serialize(sc));
+        Console.WriteLine($"wrote {args[1]}: {kind}, final {sc.Final?.ShortName ?? "-"}, {sc.Runs.Count} runs");
+        return 0;
+    }
     if (kind == "affinity-test")
     {
         // The CPU affinity test on a Ryzen 7 7700: CPUs 4-15 are 3.5% faster, CPUs 2-15 only smoother, one thread per core slower.
@@ -75,7 +87,9 @@ if (args.Length >= 2 && args[0] == "--report")
 {
     // The text report of a session.json (what 'scpsl-auto-tune report' writes as report.txt).
     var st = SLAutoTune.Core.Util.Json.Deserialize<SLAutoTune.Core.Search.TuneState>(File.ReadAllText(args[1]))!;
-    Console.WriteLine(SLAutoTune.Core.Report.ReportBuilder.Text(st));
+    // With a second path: the HTML report there.
+    if (args.Length >= 3) File.WriteAllText(args[2], SLAutoTune.Core.Report.ReportBuilder.Html(st));
+    else Console.WriteLine(SLAutoTune.Core.Report.ReportBuilder.Text(st));
     return 0;
 }
 if (args.Length >= 2 && args[0] == "--analyze")
@@ -113,4 +127,7 @@ PriorityTests.All();
 BuildNameTests.All();
 LineTests.All();
 SettingsTestTests.All();
+LimitTests.All();
+ScreenModeTests.All();
+ReportTests.All();
 return T.Summary();

@@ -33,6 +33,10 @@ public sealed class BenchContext
     /// it, and it makes the collector write a file from inside the measured game (which ends the process if a write fails).
     /// </summary>
     public bool GcLog { get; init; }
+    /// <summary>--ignore-cap: a run held at a frame-rate limit outside the game counts (with a note) instead of stopping the session.</summary>
+    public bool IgnoreCap { get; init; }
+    /// <summary>With <see cref="IgnoreCap"/>: the limit was mentioned (said once a session).</summary>
+    public bool CapNoted { get; set; }
     public double MinFocusPct { get; init; } = 98;
     public TimeSpan JoinTimeout { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan WindowTimeout { get; init; } = TimeSpan.FromSeconds(150);

@@ -163,7 +163,8 @@ public static class TuneSummary
     /// <summary>
     /// What limited the frame rate in the measured runs (medians over the valid measured runs of one graphics API: the
     /// result's, else the API with the most runs): the game's main thread or the GPU. Null when the load was not
-    /// recorded on at least three of those runs.
+    /// recorded on at least three of those runs. A main thread that is idle for a clear part of every frame while the GPU
+    /// is not the limit waits for something: DirectX 11 in exclusive full screen does (see <see cref="ScreenModes"/>).
     /// </summary>
     public static (string Text, Tone Tone)? Bottleneck(TuneState s)
     {
@@ -171,18 +172,76 @@ public static class TuneSummary
         if (measured.Count == 0) return null;
         var api = s.Final?.Api ?? measured.GroupBy(r => r.Config.Api).OrderByDescending(g => g.Count()).First().Key;
         var runs = measured.Where(r => r.Config.Api == api).ToList();
+        // The screen mode of the result: the other one is what it replaced.
+        if (runs.Select(r => r.Config.Borderless).Distinct().Count() > 1)
+        {
+            bool borderless = s.Final?.Borderless ?? false;
+            runs = runs.Where(r => r.Config.Borderless == borderless).ToList();
+        }
         if (runs.Count < 3) return null;
         double main = Median(runs.Select(r => r.MainThreadCpuPct!.Value));
         double gpu = Median(runs.Select(r => r.GpuBusyPct!.Value));
         // With several APIs measured, say which one this is about (the GPU load differs between them).
         bool several = s.Runs.Where(r => r.Valid && r.Counted).Select(r => r.Config.Api).Distinct().Count() > 1;
         string nums = string.Create(Ci, $"{(several ? api.DisplayName() + ": " : "")}main thread {main:0}% busy, GPU {gpu:0}%");
+        double? wait = WaitMs(runs, gpu);
+        if (wait is double ms && api == GraphicsApi.DX11 && runs.All(r => r.Screen == ScreenModes.LogExclusive))
+            return (string.Create(Ci, $"exclusive full screen: DirectX 11 waited about {ms:0.0} ms in every frame ({nums}). Borderless full screen does not have that wait"), Tone.Neutral);
         if (gpu >= 92)
             return ($"the GPU ({nums}): graphics settings and resolution matter more than these CPU-side settings", Tone.Info);
         if (main >= 90)
             return ($"the CPU ({nums}): what these settings tune", Tone.Info);
         return ($"neither clearly ({nums})", Tone.Info);
     }
+
+    /// <summary>
+    /// How long the game's main thread waited in every frame (ms) over some runs of the same kind, or null when it did not
+    /// (at least <see cref="NoWaitPct"/>% busy) or the GPU was the limit. DirectX 11 in exclusive full screen: 90 to 92%
+    /// busy, 0.7 to 1.0 ms; in borderless full screen, 96% or more.
+    /// </summary>
+    public static double? WaitMs(IReadOnlyCollection<RunRecord> runs, double gpuPct)
+    {
+        var idle = runs.Where(r => r.MainThreadCpuPct is > 0 && r.Stats is { AvgFps: > 0 }).Select(r => (100 - r.MainThreadCpuPct!.Value) / 100 * 1000 / r.Stats!.AvgFps).ToList();
+        if (idle.Count == 0 || gpuPct >= 80 || Median(runs.Where(r => r.MainThreadCpuPct is > 0).Select(r => r.MainThreadCpuPct!.Value)) >= NoWaitPct) return null;
+        return Median(idle);
+    }
+
+    /// <summary>A main thread this busy (percent) does not wait for anything worth naming.</summary>
+    public const double NoWaitPct = 94;
+
+    /// <summary>
+    /// The screen mode step in one line, for the graphics API test ("DirectX 11 in borderless vs exclusive full screen: clearly
+    /// faster in the first round..."), or null without one.
+    /// </summary>
+    public static string? ScreenResult(TuneState s)
+        => s.Comparisons.LastOrDefault(c => c.Phase == Tuner.ScreenPhase) is { Candidates.Count: > 0 } rec
+            ? $"{rec.Baseline.Api.DisplayName()} in borderless vs exclusive full screen: {ConfigText.Explain(rec, rec.Candidates[0])}" : null;
+
+    /// <summary>
+    /// What to know when the result plays in borderless full screen: it uses the refresh rate Windows is set to (exclusive
+    /// full screen may have used a higher one), and G-SYNC needs its windowed mode on. Null otherwise.
+    /// </summary>
+    public static string? BorderlessNote(TuneState s)
+    {
+        // The graphics API test has no result of its own to apply: the API it picked.
+        var pick = s.Final ?? (KindOf(s) == "apitest" && s.Comparisons.LastOrDefault(c => c.Phase == "apitest") is { } rec ? rec.Winner ?? rec.Baseline : null);
+        if (pick is not { Borderless: true }) return null;
+        return BorderlessNote(s.Profile.Monitor, s.Profile.Gpu.Vendor);
+    }
+
+    public static string BorderlessNote(Model.MonitorInfo? monitor, Model.GpuVendor gpu)
+    {
+        string hz = monitor is not { } m ? "borderless full screen runs at the refresh rate Windows is set to"
+            : m.BelowMax ? $"borderless full screen runs at the refresh rate Windows is set to: {m.Hz} Hz now, although your monitor can do {m.MaxHz} Hz. Raise it in {Model.MonitorInfo.Where}"
+            : $"borderless full screen runs at the refresh rate Windows is set to ({m.Hz} Hz)";
+        return hz + (gpu == Model.GpuVendor.Nvidia ? ". If you use G-SYNC, set it to \"windowed and full screen mode\" in the NVIDIA Control Panel" : "");
+    }
+
+    /// <summary>
+    /// The GPU alone limits the frame rate: busy (nearly) all the time while the game's main thread had time left. On none
+    /// of the PCs users tuned: their main threads were 85-100% busy, their GPUs at most 90%.
+    /// </summary>
+    public static bool GpuLimited(double? gpuBusyPct, double? mainThreadPct) => gpuBusyPct >= 95 && !(mainThreadPct >= 85);
 
     /// <summary>
     /// The launches where the game crashed or closed by itself, grouped by what Windows or Unity recorded about it:
@@ -299,6 +358,48 @@ public static class TuneSummary
                "that program sets it: they measured the game the way it runs when you play with that program on, and the high priority check was left out";
     }
 
+    /// <summary>
+    /// What the game's own frame-rate limits do to the result when you play, since the runs measured without them: "VSync
+    /// is on in your game...". Null without a limit, and for sessions before 1.9.
+    /// </summary>
+    public static string? InPlay(TuneState s)
+    {
+        if (s.Profile.Game?.Limits is not { Any: true } limits) return null;
+        string stop = limits.VSync
+            ? s.Profile.Monitor is { } m ? $", which stops your FPS at your monitor's {m.Hz} Hz" : ", which stops your FPS at your monitor's refresh rate"
+            : "";
+        bool both = limits is { VSync: true, Fps: not null };
+        return $"your game has {limits.Words} on{(both ? "" : stop)}. The runs measured without {(both ? "them" : "it")}: when you play, the gain " +
+               "shows while your FPS is below that limit";
+    }
+
+    /// <summary>
+    /// The runs were held at a frame-rate limit, in words, or null. Since 1.9 a run says so itself and only counts with
+    /// --ignore-cap; in a session from before that, the runs' frames in each second tell: without a limit about 7% of a
+    /// run's seconds share its top frame rate (at most 9% in the median of any tune users sent in), in the one tune
+    /// measured with VSync on 53% did.
+    /// </summary>
+    public static string? Held(TuneState s)
+    {
+        var counted = s.Runs.Where(r => r.Counted).ToList();
+        var held = counted.Where(r => r.CapFps != null).ToList();
+        if (held.Count > 0)
+            return string.Create(Ci, $"{held.Count} of {counted.Count} counted runs were held at a limit of about {Median(held.Select(r => r.CapFps!.Value)):0} FPS " +
+                                     $"outside the game (--ignore-cap): gains look smaller than they are");
+        if (s.MeasureSec > 0) return null;
+        var tops = counted.Where(r => r.FramesPerSecond is { Length: >= 30 } && !(r.GpuBusyPct >= Metrics.FrameMath.GpuIsTheLimitPct)).Select(r => TopRate(r.FramesPerSecond!)).ToList();
+        if (tops.Count < 3 || Median(tops.Select(t => t.Share)) < 0.25) return null;
+        return string.Create(Ci, $"the game was held at about {Median(tops.Select(t => t.Fps)):0} FPS during this session, by VSync or a frame limit, which hides what settings " +
+                                 $"gain. Its result can't be trusted: run it again (since version 1.9 the runs switch the game's own limits off)");
+    }
+
+    /// <summary>A run's top frame rate (its third-highest second: one or two odd ones say nothing) and the share of its seconds at that rate.</summary>
+    private static (double Fps, double Share) TopRate(int[] framesPerSecond)
+    {
+        double top = framesPerSecond.OrderByDescending(x => x).ElementAt(2), tolerance = Math.Max(1, top * 0.0125);
+        return (top, framesPerSecond.Count(f => Math.Abs(f - top) <= tolerance) / (double)framesPerSecond.Length);
+    }
+
     private static double Median(IEnumerable<double> values)
     {
         var v = values.OrderBy(x => x).ToList();
@@ -333,16 +434,18 @@ public static class TuneSummary
                         (s.FinalVsCurrentPct is double kc ? $" ({Pct(kc)} average FPS vs them)" : ""), Tone.Neutral);
             if (s.StockReplacesYours)
                 return ("Northwood's stock config measured fastest: it replaces your settings before the tune", Tone.Neutral);
+            // In borderless full screen the gain is over all of stock, its exclusive full screen included.
+            string stockWords = s.Final.Borderless ? "Northwood's stock settings" : "Northwood's stock boot.config";
             if (s.FinalVsCurrentPct is double vc)
             {
                 string lows = s.FinalVsCurrentLow1Pct is double l ? $" and {Pct(l)} 1% lows" : "";
-                string stock = s.FinalVsStockPct is double vs0 ? $" ({Pct(vs0)} vs Northwood's stock boot.config)" : "";
+                string stock = s.FinalVsStockPct is double vs0 ? $" ({Pct(vs0)} vs {stockWords})" : "";
                 return ($"{Pct(vc)} average FPS{lows} vs your settings before the tune{stock}", vc >= 1.5 ? Tone.Good : Tone.Neutral);
             }
             if (s.FinalVsStockPct is double vs)
             {
                 string lows = s.FinalVsStockLow1Pct is double l ? $" and {Pct(l)} 1% lows" : "";
-                return ($"{Pct(vs)} average FPS{lows} vs Northwood's stock boot.config", vs >= 1.5 ? Tone.Good : Tone.Neutral);
+                return ($"{Pct(vs)} average FPS{lows} vs {stockWords}", vs >= 1.5 ? Tone.Good : Tone.Neutral);
             }
             if (s.Final.IsStock) return ("Northwood's stock config measured best on this PC: nothing to change", Tone.Neutral);
             return ("the tuned config did not clearly beat Northwood's stock config; the rule-based config is kept", Tone.Neutral);
@@ -357,17 +460,19 @@ public static class TuneSummary
     public static List<StepRow> Steps(TuneState s)
     {
         var rows = new List<StepRow>();
+        // The final check kept the rule-based or Northwood's stock config instead of the tuned one: what the search
+        // changed is then not in the result (unless the kept config has the same value).
+        var confirm = s.Comparisons.LastOrDefault(c => c.Phase == "confirm");
+        var keptInstead = confirm?.Winner is { } w && w.Hash != confirm.Baseline.Hash ? w : null;
+
+        // In the order they are measured.
+        AddSearchRow(rows, s, keptInstead, "Screen mode", new[] { Tuner.ScreenPhase }, ConfigText.ScreenWords, c => ScreenModes.Words(c.Borderless ? ScreenMode.Borderless : ScreenMode.Exclusive, brief: true), lows: true);
         var api = s.Comparisons.LastOrDefault(c => c.Phase == "api");
         if (api != null) rows.Add(ApiRow(s, api));
         else if (s.PriorReasons.Count > 0)
             rows.Add(new StepRow("Graphics API", "not compared", s.Prior.Api.DisplayName(),
                 Tone.Info, s.ApiChoice != ApiChoice.Auto ? "chosen at the start"
                     : s.Mode == TuneMode.Full ? "the game's API when the tune started" : "picked when the tune started"));
-
-        // The final check kept the rule-based or Northwood's stock config instead of the tuned one: what the search
-        // changed is then not in the result (unless the kept config has the same value).
-        var confirm = s.Comparisons.LastOrDefault(c => c.Phase == "confirm");
-        var keptInstead = confirm?.Winner is { } w && w.Hash != confirm.Baseline.Hash ? w : null;
 
         AddSearchRow(rows, s, keptInstead, "Job workers", new[] { "workers", "workers-screen", "workers-recheck" }, c => c.Workers.ToString(Ci), c => $"{c.Workers}");
         AddSearchRow(rows, s, keptInstead, "Threading mode", new[] { "mode", "mode-screen" }, ModeValue, c => $"mode {ModeValue(c)}", lows: true);
@@ -692,7 +797,7 @@ public static class TuneSummary
         bool changed = !pick.IsBaseline;
         bool fastest = changed || rec.Candidates.Where(c => c.FailReason == null).All(c => c.Decision.Verdict == Verdict.Loss);
         return new StepRow("Graphics API", string.Join(", ", ranks.Select(r => r.Api.DisplayName())),
-            pick.Api.DisplayName() + (changed ? $" (fastest; instead of {rec.Baseline.Api.DisplayName()})" : fastest ? " (fastest)" : " (kept)"),
+            pick.Api.DisplayName() + (pick.Config.Borderless && changed ? " in borderless full screen" : "") + (changed ? $" (fastest; instead of {rec.Baseline.Api.DisplayName()})" : fastest ? " (fastest)" : " (kept)"),
             changed ? Tone.Good : Tone.Neutral,
             others.Any() ? "others vs it: " + string.Join(", ", others) : "");
     }
@@ -826,7 +931,7 @@ public static class TuneSummary
             else if (isPick) { verdict = clearlyFastest ? "fastest" : "kept: nothing was clearly faster"; tone = clearlyFastest ? Tone.Good : Tone.Neutral; }
             else if (!e.Base && ConfigText.IsWorseLowsStop(e.C!.Decision)) { verdict = "much worse 1% lows"; tone = Tone.Bad; }
             else if (e.Base || e.C!.Decision.Verdict == Verdict.Loss) { verdict = "slower"; tone = Tone.Bad; }
-            else if (e.C.Decision.Verdict == Verdict.Win) { verdict = $"also faster than {rec.Baseline.Api.DisplayName()}"; tone = Tone.Neutral; }
+            else if (e.C.Decision.Verdict == Verdict.Win) { verdict = $"also beats {rec.Baseline.Api.DisplayName()}"; tone = Tone.Neutral; }
             else { verdict = "no clear difference"; tone = Tone.Neutral; }
             var (avg, low) = MeanFps(s, rec, e.Cfg);
             list.Add(new ApiRank(e.Cfg.Api, e.Cfg, e.Base, isPick, failed, avg, low, failed ? 0 : rel, failed ? 0 : relLow, verdict, tone));
@@ -839,12 +944,14 @@ public static class TuneSummary
         if (rec.Winner != null)
         {
             var w = rec.Candidates.First(c => c.Config.Hash == rec.Winner.Hash);
-            return ($"{w.Config.Api.DisplayName()} is the fastest graphics API on this PC: {Pct(w.Decision.MeanAvgPct).TrimStart('+')} faster than {rec.Baseline.Api.DisplayName()} on average", Tone.Good);
+            string mode = w.Config.Borderless ? " in borderless full screen" : "";
+            return ($"{w.Config.Api.DisplayName()}{mode} is the fastest graphics API on this PC: {Pct(w.Decision.MeanAvgPct).TrimStart('+')} faster than {rec.Baseline.Api.DisplayName()} on average", Tone.Good);
         }
         var valid = rec.Candidates.Where(c => c.FailReason == null).ToList();
+        string kept = rec.Baseline.Api.DisplayName() + (rec.Baseline.Borderless ? " in borderless full screen" : "");
         if (valid.Count > 0 && valid.All(c => c.Decision.Verdict == Verdict.Loss))
-            return ($"{rec.Baseline.Api.DisplayName()} is the fastest graphics API on this PC", Tone.Good);
-        return ($"no graphics API is clearly faster than {rec.Baseline.Api.DisplayName()} on this PC", Tone.Neutral);
+            return ($"{kept} is the fastest graphics API on this PC", Tone.Good);
+        return ($"no graphics API is clearly faster than {kept} on this PC", Tone.Neutral);
     }
 
     // ---- A/B --------------------------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 using SLAutoTune.Core.Config;
 using SLAutoTune.Core.Report;
+using SLAutoTune.Core.Util;
 using SLAutoTune.Game;
 using SLAutoTune.UI;
 using static SLAutoTune.UI.ConsoleUi;
@@ -29,12 +30,15 @@ public static class ParamsCommand
         ui.Heading("What a tune changes");
         ui.Table(new[] { "Setting", "Quick tune", "Full tune" }, new List<IReadOnlyList<Span>>
         {
+            Setting("Screen mode", "Borderless vs exclusive", "Borderless vs exclusive"),
             Setting("Graphics API", "Yours, or yours vs DX11", "Vulkan, DX12 and DX11"),
             Setting("Job workers", "1 more and 1 fewer", "Also 2 more and 2 fewer"),
             Setting("Threading mode", "3 vs 6 (Vulkan, DX12)", "3, 6 and 2 (Vulkan, DX12)"),
         });
+        Term(ui, "Screen mode", $"For a game in exclusive full screen, its default. In users' tunes it cost DirectX 11 about 10% of the FPS on {PriorRules.Evidence.ExclusivePcs} PCs. " +
+                                "The tune asks before it measures borderless full screen.");
         Term(ui, "Graphics API", $"How the game draws. DirectX 11 was the fastest or tied in {PriorRules.Evidence.ApiDx11FastestOrTied} of " +
-                                 $"{PriorRules.Evidence.ApiTunes} tunes users sent in, but not on every PC, so it is measured.");
+                                 $"{PriorRules.Evidence.ApiTunes} tunes users sent in, and in all {PriorRules.Evidence.BorderlessApiTunes} that ran it borderless.");
         Term(ui, "Job workers", "Threads for Unity's jobs (physics, animation). Too few and work waits; too many take cores from the game.");
         Term(ui, "Threading mode", "How drawing is spread over threads (Vulkan and DirectX 12 only).");
 
@@ -48,8 +52,8 @@ public static class ParamsCommand
 
         // ---- 3. how a setting wins ---------------------------------------------------------------------------
         ui.Heading("How a setting wins");
-        ui.Bullet("Every run is the same 2-minute benchmark. A setting and the best so far take turns, so a PC that warms up or " +
-                  "slows down affects both alike.");
+        ui.Bullet($"Every run is the same scripted fight, {BenchScene.MeasureSec} seconds of it measured, with VSync and FPS limits off. A setting " +
+                  "and the best so far take turns, so a PC that warms up or slows down affects both alike.");
         ui.Bullet("To win, it must be faster in (nearly) every round and +1.5% average FPS overall, or +4% in the 1% lows. The bar " +
                   "is higher on a PC whose runs vary a lot, lower on a steady one.");
         ui.Bullet("Clearly slower after one round: dropped. A close call: more rounds.");
@@ -70,7 +74,7 @@ public static class ParamsCommand
                                   "first and can be undone.");
 
         ui.Line();
-        ui.Wrapped("  ", "Your files are restored after every run, and Restore (menu 13) undoes everything.", Dim);
+        ui.Wrapped("  ", "Your files are put back after every tune and test, and Restore (menu 13) undoes everything.", Dim);
         if (!all) ui.Wrapped("  ", "Every boot.config key the game reads: scpsl-auto-tune params --all", Dim);
 
         // ---- 6. the fine-tuning checks in full (--all) -----------------------------------------------------------
@@ -153,7 +157,7 @@ public static class ParamsCommand
 
     private static void Term(ConsoleUi ui, string term, string text) => ui.Term(term, text);
 
-    /// <summary>"2 of the 10 PCs that measured it" from the tunes users sent in.</summary>
+    /// <summary>"3 of the 13 PCs that measured it" from the tunes users sent in.</summary>
     private static string PriorityPcsText() => $"{PriorRules.Evidence.PriorityFaster} of the {PriorRules.Evidence.PriorityPcs} PCs that measured it";
 
     private static string Cap(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];

@@ -116,30 +116,100 @@ public static class FrameMath
     }
 
     /// <summary>
-    /// Heuristic: is the frame rate pinned by VSync or a frame-rate limiter? A cap holds nearly every frame at one
-    /// length, while uncapped runs of the benchmark scene vary far more (measured on a 7600X with an RTX 4070 SUPER:
-    /// 13-16% of frames within 3% of the median, frame-time variation 17-20%). True when 90% of the frames sit within
-    /// 3% of the median near a common refresh rate, or 95% within 2% at any rate (an RTSS, driver or G-SYNC/Reflex cap
-    /// such as 117, 141 or 157 FPS).
+    /// The frame-rate limit (VSync, a limiter in the game, the GPU driver or RivaTuner) a run was measured under, or null.
+    /// Three signs, each enough:
+    /// <list type="bullet">
+    /// <item>Pinned all the time: 90% of the frames sit within 3% of the median near a common refresh rate, or 95% within
+    /// 2% at any rate (an RTSS, driver or G-SYNC/Reflex cap such as 117, 141 or 157 FPS).</item>
+    /// <item>Frames pile up at one frame time: a 4% wide band holds a quarter of them and next to none are shorter. An
+    /// exact limiter shows this way from about 1% of lost FPS on.</item>
+    /// <item>Seconds pile up at one frame rate: the rate of one second after another comes back to the same number (within
+    /// 2%) and next to never passes it. Under VSync on DirectX 11 single frames swing by milliseconds, their number per
+    /// second does not; found from about 5% of lost FPS on.</item>
+    /// </list>
+    /// Calibrated on the runs of the tunes users sent in: in 1,252 runs without a limit, over windows of 15 to 60 seconds,
+    /// no band held more than 21% of the frames, at least 5% were shorter, and at most 19% of 40 seconds shared one top
+    /// rate. The one tune measured with VSync on (80 FPS) shows in all of its 42 runs.
     /// </summary>
-    public static bool LooksCapped(IReadOnlyList<double> frameTimesMs, out double capFps)
+    /// <param name="gpuBusyPct">
+    /// How busy the GPU was (null: not known). Behind a limiter it has time to spare (34-43% busy in the VSync tune); one
+    /// that is busy (nearly) all the time is the limit itself, and may hold the frame rate as steady as a limiter does.
+    /// </param>
+    public static FrameCap? FindCap(IReadOnlyList<double> frameTimesMs, double? gpuBusyPct = null)
     {
-        capFps = 0;
-        if (frameTimesMs.Count < 200) return false;
-        var sorted = frameTimesMs.ToArray();
+        int n = frameTimesMs.Count;
+        if (n < 200 || gpuBusyPct >= GpuIsTheLimitPct) return null;
+        var sorted = frameTimesMs.Where(f => f > 0).ToArray();
         Array.Sort(sorted);
         double median = FrameStats.Percentile(sorted, 0.5);
-        if (median <= 0) return false;
+        if (median <= 0) return null;
         int near3 = sorted.Count(f => Math.Abs(f - median) <= median * 0.03);
         int near2 = sorted.Count(f => Math.Abs(f - median) <= median * 0.02);
         double fps = 1000.0 / median;
         int[] caps = { 30, 60, 75, 90, 100, 120, 144, 165, 170, 180, 200, 240, 280, 300, 360 };
         bool nearCap = caps.Any(c => Math.Abs(fps - c) <= c * 0.015);
-        if ((near3 >= sorted.Length * 0.9 && nearCap) || near2 >= sorted.Length * 0.95)
+        if ((near3 >= n * 0.9 && nearCap) || near2 >= n * 0.95)
+            return new FrameCap(Math.Round(fps), Math.Max(near2, near3) / (double)n);
+
+        var rates = RatesPerSecond(frameTimesMs);
+        if (rates.Length < MinRates) return null;
+        var (start, count) = DensestBand(sorted, 1.04);
+        if (count >= sorted.Length * 0.25 && start <= sorted.Length * 0.06)
+            return new FrameCap(Math.Round(1000.0 / sorted[start + (count - 1) / 2]), count / (double)sorted.Length);
+
+        (start, count) = DensestBand(rates, 1.02);
+        int above = rates.Length - start - count;
+        return count >= rates.Length * MinCapShare(rates.Length) && above <= rates.Length * 0.05
+            ? new FrameCap(Math.Round(rates[start + (count - 1) / 2]), count / (double)rates.Length)
+            : null;
+    }
+
+    /// <summary>From here on the GPU's own work holds the frame rate, not a limiter.</summary>
+    public const double GpuIsTheLimitPct = 90;
+
+    /// <summary>At least 14 seconds of frames: less says nothing about a limit that only holds part of the time.</summary>
+    private const int MinRates = 27;
+
+    /// <summary>
+    /// The share of the seconds at one top frame rate from which it is a limit, by the number of half-second steps: the less
+    /// was measured, the more a chance pile-up can hold (at most 19% of 40 seconds, 24% of 30, 34% of 20 and 43% of 15 in
+    /// users' runs without a limit).
+    /// </summary>
+    private static double MinCapShare(int rates) => rates >= 75 ? 0.28 : rates >= 55 ? 0.34 : rates >= 37 ? 0.48 : 0.60;
+
+    /// <summary>Where in <paramref name="ascending"/> the most values lie within a factor of <paramref name="width"/> of each other.</summary>
+    private static (int Start, int Count) DensestBand(double[] ascending, double width)
+    {
+        int start = 0, count = 0;
+        for (int i = 0, j = 0; i < ascending.Length; i++)
         {
-            capFps = Math.Round(fps);
-            return true;
+            if (j < i) j = i;
+            while (j < ascending.Length && ascending[j] <= ascending[i] * width) j++;
+            if (j - i > count) (start, count) = (i, j - i);
         }
-        return false;
+        return (start, count);
+    }
+
+    /// <summary>The frame rate of every second of a run, in half-second steps, ascending.</summary>
+    private static double[] RatesPerSecond(IReadOnlyList<double> frameTimesMs)
+    {
+        var at = new double[frameTimesMs.Count + 1];
+        for (int i = 0; i < frameTimesMs.Count; i++) at[i + 1] = at[i] + Math.Max(0, frameTimesMs[i]);
+        var rates = new List<double>();
+        int from = 0, to = 0;
+        for (double t = 0; t + 1000 <= at[^1]; t += 500)
+        {
+            while (from < at.Length && at[from] < t) from++;
+            while (to < at.Length && at[to] < t + 1000) to++;
+            // Fewer than 8 frames in a second is a hang, not a frame rate.
+            if (to - from >= 8 && at[to - 1] > at[from]) rates.Add((to - from - 1) * 1000.0 / (at[to - 1] - at[from]));
+        }
+        rates.Sort();
+        return rates.ToArray();
     }
 }
+
+/// <summary>A frame-rate limit found in a run (<see cref="FrameMath.FindCap"/>).</summary>
+/// <param name="Fps">The limit, about.</param>
+/// <param name="Share">The share of the time (or frames) it held the game back.</param>
+public sealed record FrameCap(double Fps, double Share);
