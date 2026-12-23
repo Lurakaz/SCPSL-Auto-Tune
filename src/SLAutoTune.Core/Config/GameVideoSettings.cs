@@ -99,6 +99,11 @@ public static class GameVideoSettings
         return d;
     }
 
+    /// <summary>The video settings of a registry.txt file by name ("Shadows": "1"), for the record of a session.</summary>
+    public static Dictionary<string, string> Named(RegistryTxtDocument doc)
+        => VideoEntries(doc).Select(e => (Setting: Identify(e.Key)!, e.Value)).OrderBy(e => GroupOrder(e.Setting.Group)).ThenBy(e => e.Setting.Member)
+                            .GroupBy(e => e.Setting.Name).ToDictionary(g => g.Key, g => g.First().Value);
+
     /// <summary>
     /// The settings in a test config's form: "key=value;key!" (key! = absent), sorted by key; ';', '=', '!' and '%'
     /// in a value are written as %3B, %3D, %21 and %25. Empty for none.

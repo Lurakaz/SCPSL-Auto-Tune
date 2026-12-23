@@ -64,6 +64,13 @@ public static partial class ReportBuilder
             }
         }
 
+        if (MoreFps.Of(s) is { Count: > 0 } more)
+        {
+            sb.Append("<h2>More FPS on this PC</h2><div class=\"card\"><div class=\"kv\">");
+            foreach (var m in more) sb.Append("<div>").Append(E(m.Title)).Append("</div><div>").Append(E(m.Text)).Append("</div>");
+            sb.Append("</div></div>");
+        }
+
         if (s.Applied && s.AppliedChanges.Count > 0)
         {
             sb.Append("<h2>Changes applied to your game</h2><div class=\"card\"><ul>");
@@ -81,7 +88,8 @@ public static partial class ReportBuilder
             foreach (var (k, why) in ManagedKeys.InertRemoved)
                 sb.Append("<tr><td><code>").Append(E(k)).Append("</code></td><td><span class=\"dim\">removed if present (").Append(E(why)).Append(")</span></td></tr>");
             sb.Append("<tr><td>registry.txt graphics API</td><td>").Append((int)s.Final.Api).Append(" (").Append(E(s.Final.Api.DisplayName())).Append(")</td></tr>")
-              .Append(s.Final.Borderless ? "<tr><td>registry.txt display mode</td><td>1 (" + E(ScreenModes.Words(ScreenMode.Borderless)) + ")</td></tr>" : "").Append("</table>")
+              .Append(s.Final.Borderless ? "<tr><td>registry.txt display mode</td><td>1 (" + E(ScreenModes.Words(ScreenMode.Borderless)) + ")</td></tr>" : "")
+              .Append(string.Concat(GameTweaks.Each(s.Final.Tweaks).Select(t => $"<tr><td>registry.txt {E(GameTweaks.Names(t))}</td><td>{(t == GameTweak.Animation ? "0 (Very low)" : "hidden")}</td></tr>"))).Append("</table>")
               .Append("<p class=\"dim\">Every other line of boot.config, build-guid included, is left as it was.</p></div>");
         }
 
@@ -143,7 +151,7 @@ public static partial class ReportBuilder
             // The tiles compare with one of the two: the other one here.
             if (s.FinalVsCurrentPct is double && !s.KeptCurrent && s.FinalVsStockPct is double vs)
                 Row("vs stock", Delta(vs) + " average FPS" + (s.FinalVsStockLow1Pct is double sl ? ", " + Delta(sl) + " 1% lows" : "") +
-                                " <span class=\"dim\">(Northwood's stock " + (s.Final.Borderless ? "settings, in exclusive full screen" : "boot.config") + ")</span>");
+                                " <span class=\"dim\">(" + E(ConfigText.StockWords(s.Final) + (ConfigText.AsYouHadIt(s.Final) is { Length: > 0 } yours ? ", " + yours : "")) + ")</span>");
             Row("Why", E(UiText.Cap(s.FinalReason)));
             if (s.FinalVsPriorPct is double vp && s.Final.Hash != s.Prior.Hash) Row("vs rule-based", Delta(vp) + " average FPS <span class=\"dim\">(the starting point of the search)</span>");
             if (s.Affinity is { Outcome: AffinityOutcome.Faster } aff) Row("CPU affinity", E(AffinityFinding(aff)) + " " + KeepCpusHtml(aff.LaunchOption));
@@ -188,6 +196,7 @@ public static partial class ReportBuilder
         if (TuneSummary.Server(s) is { } server) Row("Server", E(Capital(server.Text)));
         if (TuneSummary.PriorityLeft(s) is string left) Row("Priority", E(Capital(left)));
         foreach (var crash in TuneSummary.Crashes(s)) Row("Crashes", E(crash));
+        if (TuneSummary.VulkanLayers(s) is string layers) Row("Vulkan", E(Capital(layers)) + ".");
         Row("Session", "<code>" + E(s.SessionId) + "</code>" + (TuneSummary.KindOf(s) == "tune" ? " " + E(ModeLine(s)) : $" {s.Rounds} rounds"));
         sb.Append("</div></div>");
     }
@@ -228,6 +237,7 @@ public static partial class ReportBuilder
             }
             if (points.Count == 0) continue;
             string against = c.Candidates.Any(x => x.DecisionIsInverted) ? ""
+                : c.Phase == Tuner.GameSettingsPhase ? "compared with the ones you had"
                 : "compared with " + (c.Candidates.Any(x => x.Config.AffinityMask != c.Baseline.AffinityMask) ? "every CPU"
                     : c.Candidates.Any(x => x.Config.HighPriority != c.Baseline.HighPriority) ? "normal priority"
                     : c.Candidates.Select(x => ConfigText.Kept(c.Baseline, x.Config)).FirstOrDefault(k => k != null)

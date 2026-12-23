@@ -206,8 +206,9 @@ public sealed class ClientSession : IAsyncDisposable
     /// </param>
     /// <param name="highPriority">Run the game at high priority (<see cref="GamePriority"/>), set at the same moment.</param>
     /// <param name="leavePriority">At normal priority, leave the priority as another program sets it (<see cref="LeavePriority"/>).</param>
+    /// <param name="environment">Environment variables for this launch of the game alone (null: none).</param>
     public static ClientSession Start(GameInstall game, string playerLog, int port, GraphicsApi api, string? gcLog, ulong affinity = 0,
-        bool highPriority = false, bool leavePriority = false)
+        bool highPriority = false, bool leavePriority = false, IReadOnlyDictionary<string, string>? environment = null)
     {
         var s = new ClientSession(game);
         var psi = new ProcessStartInfo(game.ExePath)
@@ -227,6 +228,7 @@ public sealed class ClientSession : IAsyncDisposable
             psi.Environment["GC_PRINT_STATS"] = "1";
             psi.Environment["GC_LOG_FILE"] = gcLog;
         }
+        foreach (var (name, value) in environment ?? new Dictionary<string, string>()) psi.Environment[name] = value;
         Native.AllowSetForegroundWindow(Native.ASFW_ANY);
         s._launchLocal = DateTime.Now;
         s._process = Process.Start(psi) ?? throw new InvalidOperationException("Could not start SCPSL.exe");

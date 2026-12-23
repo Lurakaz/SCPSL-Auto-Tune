@@ -107,7 +107,8 @@ public static class Interpolation
 public sealed record DecisionOptions
 {
     /// <summary>Mean average-FPS gain needed to win (percent).</summary>
-    public double MinGainPct { get; init; } = 1.5;
+    public double MinGainPct { get; init; } = LeastGainPct;
+    public const double LeastGainPct = 1.5;
     /// <summary>The 1% low may not be worse than this (percent, positive number).</summary>
     public double MaxLow1LossPct { get; init; } = 2.0;
     /// <summary>Alternative win: 1% low better by at least this in every round...</summary>
@@ -151,7 +152,7 @@ public sealed record DecisionOptions
     /// regret 0.79% -> 0.57% at 1% noise, 1.15% -> 0.90% at 1.5%, for 3-4 more runs per tune.
     /// </summary>
     public double NearMissFraction { get; init; } = 0.6;
-    /// <summary>From 4 rounds on the average-FPS threshold is scaled by (2 / rounds) to this power (4 rounds: x0.76).</summary>
+    /// <summary>From 4 rounds on the average-FPS threshold is scaled by (2 / 4) to this power (x0.76).</summary>
     public double RoundsExponent { get; init; } = 0.4;
 
     /// <summary>
@@ -212,6 +213,49 @@ public sealed record DecisionOptions
     /// <summary>How much the 1% low thresholds are raised for this noise (1 = not at all).</summary>
     public double LowScale => ConfirmMarginalWins && NoiseLow1Pct is double l && l > NoiseReferenceLow1Pct ? l / NoiseReferenceLow1Pct : 1.0;
 
+    /// <summary>
+    /// The 95% margins of this comparison's mean differences (see <see cref="SessionNoise.Margin95"/>; set by the tuner), or
+    /// null: without them a gain below the thresholds never counts. With them, one that is small but certain does, from
+    /// <see cref="CertainRounds"/> rounds on: more than chance can explain, with the average FPS and the 1% lows judged
+    /// together (<see cref="CertainTogether"/>), or one of them alone (<see cref="CertainAlone"/>).
+    /// <para>
+    /// On an i7-14700K, 4 job workers were faster than 6 in all five rounds of a tune (+0.8% average, +3.1% 1% lows, margins
+    /// 0.7% and 2.2%), and stayed a tie: the bar was 1.1%, because the session had not shown yet how quiet the PC is.
+    /// Simulated on a PC like that one (0.5% noise per run, 1% lows 1.6%): a real gain like it is found in 57-62% of
+    /// comparisons instead of 20-22%, +1.25% in 72-75% instead of 51%, and identical settings pick a winner in 0.6% instead of
+    /// 0.1%. At 1% noise: +1.25% in 45% instead of 39%, +2% in 79% instead of 74%, identical settings 4.0% instead of 3.1%. Of
+    /// the 282 comparisons in users' tunes, it changes that one decision.
+    /// </para>
+    /// </summary>
+    public double? MarginAvgPct { get; init; }
+    public double? MarginLow1Pct { get; init; }
+    /// <summary>The fewest rounds a small gain must hold in to count (see <see cref="MarginAvgPct"/>).</summary>
+    public int CertainRounds { get; init; } = 3;
+    /// <summary>
+    /// Both figures better: their means, each in units of its margin, add up to at least this. One run's average and 1% lows
+    /// vary together in part (a correlation of 0.4 over users' tunes, up to 0.9 on some PCs), so this is worth 2.5 standard
+    /// deviations, not more (about 1 in 160 by chance).
+    /// </summary>
+    public double CertainTogether { get; init; } = 2.2;
+    /// <summary>
+    /// One figure alone: better by at least this many times its margin (2.6 standard deviations), with the other one at most
+    /// half as much worse as a clear win may have it.
+    /// </summary>
+    public double CertainAlone { get; init; } = 1.33;
+    /// <summary>
+    /// Faster in every round and nearly certain, by the average alone or by both figures together: two more rounds show which,
+    /// up to <see cref="MaxCertainRounds"/>.
+    /// </summary>
+    public double NearlyCertain { get; init; } = 0.7;
+    public double NearlyTogether { get; init; } = 1.25;
+    /// <summary>The most rounds a gain gets that is nearly certain (0: no more than <see cref="MaxRounds"/>; set by the tuner).</summary>
+    public int MaxCertainRounds { get; init; }
+    /// <summary>A setting of the search that was not faster in its first round gets no more (see Tuner.Futile).</summary>
+    public bool StopNotFaster { get; init; } = true;
+
+    /// <summary>The rule without what 1.9 added at the end (small but certain gains, one round for what starts slower): for comparisons in the tests.</summary>
+    public static DecisionOptions Before => new()
+        { CertainRounds = int.MaxValue, NearlyCertain = double.PositiveInfinity, NearlyTogether = double.PositiveInfinity, StopNotFaster = false };
 }
 
 public sealed record DecisionResult(Verdict Verdict, string Reason, double MeanAvgPct, double MeanLow1Pct, double MeanLow01Pct)
@@ -226,10 +270,37 @@ public sealed record DecisionResult(Verdict Verdict, string Reason, double MeanA
 /// rounds with the average not worse than -1%. Disagreeing rounds with a mean gain of 1.5...3% earn a third
 /// round; with 3 rounds the same thresholds apply to the mean and 2 of 3 rounds must agree.
 /// Additionally (default on, see <see cref="DecisionOptions.ConfirmMarginalWins"/>) a marginal 2-round win gets one
-/// confirming round, which keeps the A/A false-positive rate under 5% at +/-2% per-run noise.
+/// confirming round, which keeps the A/A false-positive rate under 5% at +/-2% per-run noise. And a gain too small for these
+/// thresholds wins when it is certain (see <see cref="DecisionOptions.MarginAvgPct"/>): from 3 rounds on, better in every one
+/// (all but one from 5 on), by more than chance can explain on average FPS and 1% lows together, or on one of them alone
+/// with the other about the same.
 /// </summary>
 public static class DecisionRule
 {
+    /// <summary>How the reason of a small but certain win starts (<see cref="DecisionOptions.MarginAvgPct"/>).</summary>
+    public const string CertainReason = "small but certain";
+
+    /// <summary>Rounds that must agree on a small gain: every one, all but one from five on.</summary>
+    private static int MustAgree(int rounds) => rounds <= 4 ? rounds : rounds - 1;
+
+    /// <summary>
+    /// The reason when the rounds show a gain that is certain although it is below the thresholds, else null: carried by both
+    /// figures together, by the average FPS alone, or by the 1% lows alone (see <see cref="DecisionOptions.MarginAvgPct"/>).
+    /// </summary>
+    private static string? Certain(IReadOnlyList<RoundDelta> rounds, DecisionOptions o, double meanAvg, double meanLow, double maxLowLoss, double lowsAvgFloor)
+    {
+        int n = rounds.Count;
+        if (!o.ConfirmMarginalWins || n < o.CertainRounds || o.MarginAvgPct is not double ma || o.MarginLow1Pct is not double ml || !(ma > 0) || !(ml > 0)) return null;
+        int faster = rounds.Count(r => r.DAvgPct > 0), smoother = rounds.Count(r => r.DLow1Pct > 0);
+        double avg = meanAvg / ma, low = meanLow / ml;
+        string Of(int k) => k == n ? $"all {n} rounds" : $"{k} of {n} rounds";
+        string numbers = string.Create(CultureInfo.InvariantCulture, $"mean {Fmt(meanAvg)} avg (margin {ma:0.0}%), 1% low {Fmt(meanLow)} (margin {ml:0.0}%)");
+        if (faster >= MustAgree(n) && avg > 0 && low >= 0 && avg + low >= o.CertainTogether) return $"{CertainReason}: faster in {Of(faster)}, {numbers}";
+        if (faster >= MustAgree(n) && avg >= o.CertainAlone && meanLow >= -maxLowLoss / 2) return $"{CertainReason}: faster in {Of(faster)}, {numbers}";
+        if (smoother >= MustAgree(n) && low >= o.CertainAlone && meanAvg >= lowsAvgFloor / 2) return $"{CertainReason}: 1% lows better in {Of(smoother)}, {numbers}";
+        return null;
+    }
+
     public static DecisionResult Decide(IReadOnlyList<RoundDelta> rounds, DecisionOptions? options = null)
     {
         var o = options ?? new DecisionOptions();
@@ -245,7 +316,8 @@ public static class DecisionRule
         // The spec's thresholds, scaled in proportion when this PC's runs vary more than ~1% (or less: see DecisionOptions);
         // from 4 rounds on (a near miss that got more rounds) the average-FPS threshold falls with the square root of the rounds.
         double sa = o.AvgScale, sl = o.LowScale;
-        double roundsScale = n >= 4 ? Math.Pow(2.0 / n, o.RoundsExponent) : 1.0;
+        // (not further than 4: the fifth and sixth round are there to show that a gain is certain, see Certain).
+        double roundsScale = n >= 4 ? Math.Pow(2.0 / 4, o.RoundsExponent) : 1.0;
         double minGain = o.MinGainPct * sa * roundsScale, confirmAvg = o.ConfirmBelowPct * sa;
         double extraLow = o.ExtraRoundLowPct * sa, extraHigh = o.ExtraRoundHighPct * sa;
         double maxLowLoss = o.MaxLow1LossPct * sl, lowsWin = o.LowsWinPct * sl, confirmLow = o.LowsConfirmBelowPct * sl;
@@ -284,6 +356,9 @@ public static class DecisionRule
                 meanAvg, meanLow, meanLow01);
         }
 
+        if (Certain(rounds, o, meanAvg, meanLow, maxLowLoss, lowsAvgFloor) is string certain)
+            return new DecisionResult(Verdict.Win, certain, meanAvg, meanLow, meanLow01);
+
         bool disagree = faster > 0 && faster < n;
         if (n == 2 && disagree && meanAvg >= extraLow && meanAvg <= extraHigh)
         {
@@ -303,6 +378,15 @@ public static class DecisionRule
                 string.Create(CultureInfo.InvariantCulture, $"two more rounds (with {n + 2} rounds it needs +{next:0.0}%)"),
                 meanAvg, meanLow, meanLow01) { ExtraRounds = 2 };
         }
+
+        // Faster in every round and nearly beyond chance: two more rounds show whether the gain is certain.
+        if (o.EscalateNearMisses && o.ConfirmMarginalWins && n + 2 <= o.MaxCertainRounds && faster >= MustAgree(n) && meanAvg > 0 && meanLow >= 0 &&
+            o.MarginAvgPct is double nearAvg && nearAvg > 0 && o.MarginLow1Pct is double nearLow && nearLow > 0 &&
+            (meanAvg / nearAvg >= o.NearlyCertain || meanAvg / nearAvg + meanLow / nearLow >= o.NearlyTogether))
+            return new DecisionResult(Verdict.NeedExtraRound,
+                string.Create(CultureInfo.InvariantCulture, $"close: faster in {(n == 2 ? "both rounds" : $"{(faster == n ? "all" : faster + " of")} {n} rounds")}, mean {Fmt(meanAvg)} avg (margin {nearAvg:0.0}%), ") +
+                string.Create(CultureInfo.InvariantCulture, $"1% low {Fmt(meanLow)} (margin {nearLow:0.0}%), nearly beyond chance: two more rounds"),
+                meanAvg, meanLow, meanLow01) { ExtraRounds = 2 };
 
         if (faster == 0 && meanAvg <= -minGain)
             return new DecisionResult(Verdict.Loss, $"slower in every round (mean {Fmt(meanAvg)})", meanAvg, meanLow, meanLow01);

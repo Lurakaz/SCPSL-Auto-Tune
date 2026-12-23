@@ -7,10 +7,10 @@ using SLAutoTune.Core.Util;
 namespace SLAutoTune.UI;
 
 /// <summary>
-/// ui-demo [apitest|bench|affinity|record|priority] [--full] [--api X] [--borderless] [--measure ms] (not listed in help):
-/// plays a simulated tune (--borderless: of a game set to exclusive full screen), API test, A/B test, CPU affinity and priority test or match recording, or shows Game priority's
-/// card, with made-up numbers so the console UI can be previewed without the game. It launches nothing and touches no
-/// files.
+/// ui-demo [apitest|bench|affinity|record|priority] [--full] [--api X] [--borderless] [--game-settings] [--measure ms] (not
+/// listed in help): plays a simulated tune (--borderless: of a game set to exclusive full screen; --game-settings: with the
+/// game settings step), API test, A/B test, CPU affinity and priority test or match recording, or shows Game priority's card,
+/// with made-up numbers so the console UI can be previewed without the game. It launches nothing and touches no files.
 /// </summary>
 public static class UiDemo
 {
@@ -22,7 +22,11 @@ public static class UiDemo
         var api = app.Args.Get("api") is string a ? Commands.TuneCommand.ParseApi(a) : ApiChoice.Vulkan;
         var profile = DemoProfile();
         bool borderless = app.Args.Has("borderless");
-        if (borderless) profile.Game = new GameInfo { Screen = ScreenMode.Exclusive, LastLogWidth = 2560, LastLogHeight = 1440 };
+        // --game-settings, or with only one of the two left to change: --game-settings=icons, --game-settings=animation.
+        var tweaks = !app.Args.Has("game-settings") ? null : new GameTweakState(
+            app.Args.Get("game-settings") == "icons" ? GameTweaks.AnimationVeryLow : GameTweaks.AnimationDefault, 6, app.Args.Get("game-settings") == "animation" ? 0 : 6);
+        if (borderless || tweaks != null)
+            profile.Game = new GameInfo { Screen = borderless ? ScreenMode.Exclusive : ScreenMode.Borderless, LastLogWidth = 2560, LastLogHeight = 1440, Tweaks = tweaks };
         string what = app.Args.Positionals.FirstOrDefault()?.ToLowerInvariant() ?? "";
         if (what is "apitest" or "bench")
             return await CompareDemoAsync(app, profile, delayMs, what == "apitest", ct);
@@ -59,7 +63,7 @@ public static class UiDemo
         var options = new TuneOptions
         {
             Mode = full ? TuneMode.Full : TuneMode.Quick, Api = full ? ApiChoice.Auto : api, CurrentApi = current, ShaderCacheWarm = !full, AssumeYes = true,
-            TryBorderless = borderless,
+            TryBorderless = borderless, TryTweaks = tweaks?.Open ?? GameTweak.None,
         };
         if (borderless)
         {
@@ -67,6 +71,11 @@ public static class UiDemo
             var (text, yes, _) = Commands.ScreenModeStep.Words(profile, "About 5-10 minutes more");
             ui.Choose("Your game runs in exclusive full screen. Measure borderless full screen too?",
                 new[] { ("Yes, use the faster one", yes), ("No, keep exclusive full screen", "DirectX 11 is measured the way your game runs now") }, 0, text, allowBack: true);
+        }
+        if (tweaks != null)
+        {
+            var (question, detail, answers) = Commands.GameSettingsStep.Words(tweaks);
+            ui.Choose(question, answers.Select(x => (x.Label, x.Note)).ToArray(), 0, detail, allowBack: true);
         }
         ui.Heading("Ready check");
         foreach (var item in new[]
@@ -85,7 +94,7 @@ public static class UiDemo
             state.Aborted = true;
             state.AbortReason = ex.Message;
         }
-        profile.Game = new GameInfo { Limits = new FrameLimits(true, null), Screen = borderless ? ScreenMode.Exclusive : null };
+        profile.Game = new GameInfo { Limits = new FrameLimits(true, null), Screen = borderless ? ScreenMode.Exclusive : null, Tweaks = tweaks };
         profile.Monitor = new MonitorInfo(2560, 1440, 165, 165);
         ResultView.Tune(ui, state, Path.Combine(Path.GetTempPath(), "ui-demo"));
         return 0;
@@ -292,6 +301,8 @@ public static class UiDemo
             double avg = 133.8, low = 72.0;
             // DirectX 11 waits in every frame in exclusive full screen: 10% faster borderless.
             double api = c.Api switch { GraphicsApi.DX11 => c.Borderless ? 1.0 : 0.905, GraphicsApi.DX12 => 0.95, _ => 0.97 };
+            if (c.Tweaks.HasFlag(GameTweak.Animation)) { avg *= 1.08; low *= 1.06; }
+            if (c.Tweaks.HasFlag(GameTweak.HotkeyIcons)) { avg *= 1.055; low *= 1.04; }
             if (c.IsStock) return (avg * api / 1.055, low * api / 1.065);
             int bestW = c.Api == GraphicsApi.DX11 ? 2 : 4;
             avg *= api * (1 - 0.025 * Math.Abs(c.Workers - bestW));

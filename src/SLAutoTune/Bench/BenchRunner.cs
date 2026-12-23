@@ -34,7 +34,7 @@ public sealed class BenchRunner : IRunExecutor
     }
 
     /// <summary>
-    /// Writes the config's boot.config (in place), graphics API and, for one in borderless full screen, display mode
+    /// Writes the config's boot.config (in place), graphics API and, for one that sets them, display mode and game settings
     /// (registry.txt, with the game's own frame-rate limits off), starting from the session snapshot. Extra keys an
     /// earlier apply left behind are reverted unless the config sets them (see ExtraLedger).
     /// </summary>
@@ -52,6 +52,7 @@ public sealed class BenchRunner : IRunExecutor
         // The game settings test: the run's video settings (values the game itself wrote) on top of the snapshot.
         if (!string.IsNullOrEmpty(cfg.GameSettings)) GameVideoSettings.ApplyTo(registry, cfg.GameSettings);
         if (cfg.Borderless) ScreenModes.SetBorderless(registry);
+        GameTweaks.Apply(registry, cfg.Tweaks);
         _screen = ScreenModes.Read(registry);
         // Never under a frame-rate limit: the game's VSync and FPS limiter are off in every run, and yours come back with
         // the snapshot when the session ends.
@@ -114,7 +115,7 @@ public sealed class BenchRunner : IRunExecutor
             // A program that keeps setting the game's priority (seen earlier in the session) is left to it: see Abort().
             bool leave = !cfg.HighPriority && _c.PriorityLeftToOther != null;
             client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, _c.GcLog ? Path.Combine(runDir, "gc.log") : null, cfg.AffinityMask,
-                cfg.HighPriority, leave);
+                cfg.HighPriority, leave, WithoutLayers(cfg, o));
             _c.CurrentClient = client;
             if (leave) o.PriorityLeft = _c.PriorityLeftToOther;
             NoteOtherPriority(o, client, client.FoundAtStart);
@@ -445,6 +446,30 @@ public sealed class BenchRunner : IRunExecutor
             }
             catch { }
         }
+    }
+
+    // ---- Vulkan layers -----------------------------------------------------------------------------------
+
+    /// <summary>
+    /// On Vulkan: the variables that keep OBS Studio's, Overwolf's and other capture and overlay layers out of this launch of
+    /// the game (see <see cref="VulkanLayer.KeptOut"/>), noted on the run and said once a session. Null when there are none, and
+    /// for the other graphics APIs. Only the game this tool starts gets them: nothing on the PC changes.
+    /// </summary>
+    private IReadOnlyDictionary<string, string>? WithoutLayers(TuneConfig cfg, RunOutcome o)
+    {
+        if (cfg.Api != GraphicsApi.Vulkan) return null;
+        // Not one that is off already (its variable is set, here or by the user): it stays out when you play, too.
+        var layers = VulkanLayer.KeptOut(VulkanLayers.Implicit()).Where(l => Environment.GetEnvironmentVariable(l.Layer.DisableVar!) == null).ToList();
+        if (layers.Count == 0) return null;
+        o.LayersKeptOut = layers.Select(l => l.Program).Distinct().ToList();
+        o.LayersKeptOutBy = layers.Select(l => l.Layer.Off!).ToList();
+        if (!_c.LayersKeptOutSaid)
+        {
+            _c.LayersKeptOutSaid = true;
+            _c.Ui.Note($"Vulkan runs without {PlayerLogParser.ProgramNames(o.LayersKeptOut)} in the game: {(o.LayersKeptOut.Count == 1 ? "its capture layer loads" : "their capture layers load")} " +
+                       $"into every Vulkan game, also with the program closed, and on {PriorRules.Evidence.VulkanLayerCrashPcs} users' PCs SCP:SL crashed in a call that went through such a layer");
+        }
+        return layers.ToDictionary(l => l.Layer.DisableVar!, l => l.Layer.DisableValue is { Length: > 0 } v ? v : "1", StringComparer.OrdinalIgnoreCase);
     }
 
     // ---- the game's log ----------------------------------------------------------------------------------
@@ -1062,7 +1087,7 @@ public sealed class BenchRunner : IRunExecutor
             // after measured runs that all fail.
             capture = new PresentCapture();
             capture.Start();
-            client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, null);
+            client = ClientSession.Start(_c.Game, playerLog, _c.Server.Port, cfg.Api, null, environment: WithoutLayers(cfg, new RunOutcome()));
             _c.CurrentClient = client;
             capture.AddTargetPid(client.Pid);
             _c.Ui.Progress("shader warm-up", 0, "starting the game");

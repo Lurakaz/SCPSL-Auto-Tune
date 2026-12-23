@@ -113,6 +113,23 @@ public sealed class RamInfo
     public int ConfiguredSpeed => Modules.Count == 0 ? 0 : Modules.Min(m => m.ConfiguredSpeed);
     /// <summary>Highest speed suggested by the part numbers (e.g. "F5-6000J3038F16G" = 6000), or 0.</summary>
     public int PartNumberSpeed => Modules.Count == 0 ? 0 : Modules.Max(m => MemoryParsing.SpeedFromPartNumber(m.PartNumber));
+    /// <summary>
+    /// The RAM runs at a speed its board fell back to because EXPO or XMP is off: the speed the modules are made for, or 0 when
+    /// their part numbers do not tell and DDR5 runs at 4800 or less. Null when nothing says so. Boards run RAM by themselves at
+    /// up to 5600 (DDR5) or 2933 (DDR4) MT/s. Above that a profile or the player set the speed (6400 sticks at 6000 on a Ryzen
+    /// 7000, say), and modules without a profile have none to turn on.
+    /// </summary>
+    [JsonIgnore]
+    public int? BelowRated
+    {
+        get
+        {
+            bool ddr5 = Type.Equals("DDR5", StringComparison.OrdinalIgnoreCase);   // not LPDDR5: soldered on, its speed is fixed
+            if (ConfiguredSpeed <= 0 || ConfiguredSpeed > (ddr5 ? 5600 : 2933) || Modules.Any(m => MemoryParsing.HasNoProfile(m.PartNumber))) return null;
+            if (PartNumberSpeed > 0) return ConfiguredSpeed < PartNumberSpeed - 100 ? PartNumberSpeed : null;
+            return ddr5 && ConfiguredSpeed <= 4800 ? 0 : null;
+        }
+    }
     public bool IsDdr5 => Type.Equals("DDR5", StringComparison.OrdinalIgnoreCase) || Type.Equals("LPDDR5", StringComparison.OrdinalIgnoreCase);
 }
 
@@ -121,12 +138,38 @@ public static class MemoryParsing
     private static readonly int[] KnownSpeeds =
         { 3200, 3466, 3600, 3733, 3800, 4000, 4266, 4400, 4800, 5200, 5600, 6000, 6200, 6400, 6600, 6800, 7000, 7200, 7600, 8000, 8200, 8400 };
 
+    /// <summary>
+    /// Part numbers with the speed in two digits before the latency: Kingston FURY "KF560C36-16" (DDR5-6000) and "KF432C16BB"
+    /// (DDR4-3200), Crucial "CT8G56C46S5" (5600), "CP16G60C36U5B" and Ballistix "BL16G36C16U4B".
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex ShortSpeed =
+        new(@"^(?:KF[45]|(?:CT|CP|BL)\d+G)(\d\d)C\d\d", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>The speeds whose first two digits those part numbers use without standing for a round number.</summary>
+    private static readonly Dictionary<int, int> OddSpeeds = new() { [26] = 2666, [29] = 2933, [33] = 3333, [37] = 3733, [42] = 4266, [51] = 5133, [53] = 5333 };
+
+    /// <summary>
+    /// Modules that come without an EXPO or XMP profile, by their part number: Crucial's standard ones ("CT8G56C46U5", not its
+    /// Pro "CP..." and Ballistix "BL..."), Kingston ValueRAM ("KVR56U46BS8-16") and those PC makers buy (Samsung "M323R...",
+    /// "M425R...", SK Hynix "HMC...", "HMA...", Micron "MTC...", "MTA...").
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex NoProfile =
+        new(@"^(?:CT\d|KVR\d|M3[27]\d[AR]|M4[27]\d[AR]|HM[ACT]\w\d|MT[AC]\d)", System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>The module with this part number is known to have no EXPO or XMP profile.</summary>
+    public static bool HasNoProfile(string? partNumber) => partNumber != null && NoProfile.IsMatch(partNumber.Trim());
+
     /// <summary>Best-effort rated speed from a module part number; 0 if none found.</summary>
     public static int SpeedFromPartNumber(string? partNumber)
     {
         if (string.IsNullOrWhiteSpace(partNumber)) return 0;
         int best = 0;
         var s = partNumber.Trim();
+        if (ShortSpeed.Match(s) is { Success: true } m)
+        {
+            int digits = int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            return digits is < 21 or > 90 ? 0 : OddSpeeds.TryGetValue(digits, out int odd) ? odd : digits * 100;
+        }
         for (int i = 0; i + 4 <= s.Length; i++)
         {
             if (!char.IsDigit(s[i])) continue;
@@ -208,6 +251,13 @@ public sealed class GameInfo
     public string? DriverLimit { get; set; }
     /// <summary>The game's display mode as you play (<see cref="ScreenModes"/>); null: no settings file yet, and in older sessions.</summary>
     public ScreenMode? Screen { get; set; }
+    /// <summary>Animation quality and the hotkey icons as you play (<see cref="GameTweaks"/>); null as above.</summary>
+    public GameTweakState? Tweaks { get; set; }
+    /// <summary>
+    /// The video settings in the game's settings file by name, as the game wrote them ("Shadows": "1"); one that is missing is
+    /// at the game's default. The frame rates of two tunes only compare when these are the same. Null as above.
+    /// </summary>
+    public Dictionary<string, string>? VideoSettings { get; set; }
     /// <summary>The resolution the game drew in when it last ran (Player.log), or null.</summary>
     public int? LastLogWidth { get; set; }
     public int? LastLogHeight { get; set; }

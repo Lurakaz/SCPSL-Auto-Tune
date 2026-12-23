@@ -26,15 +26,17 @@ public static partial class ReportBuilder
         "Each comparison takes turns: the best so far (the baseline), the test, the baseline, the test, the baseline. Every " +
         "test run is compared with the baseline runs around it, so slow drift (heat, background tasks) cancels out.",
         "FASTER: faster in every round (all but one from 3 rounds on), by at least 1.5% average FPS overall (1% lows at most " +
-        "2% worse), or with 1% lows at least 4% better (average at most 1% worse). The bar rises on a PC whose runs vary more " +
-        "(Noise, at the top) and falls on a steady one, down to 0.9%. A close call gets more rounds (up to 4). Anything else " +
-        "is noise, and the setting stays.",
+        "2% worse). SMOOTHER wins too: 1% lows at least 4% better (average at most 1% worse). The bar rises on a PC whose runs " +
+        "vary more (Noise, at the top) and falls on a steady one, down to 0.9%. A smaller gain counts too when it is certain: " +
+        "better in every round, by more than chance explains. A close call gets more rounds. Anything else is noise, and the " +
+        "setting stays.",
         "± after a difference: its 95% margin. A difference smaller than that can be chance.",
-        "Stopped after one round: so much slower (3% or more) or less smooth (1% lows 10% worse) that more rounds could not " +
-        "make it win.",
+        "Rounds: two for each setting. One that is not faster in its first round is dropped, because a win needs nearly every " +
+        "round; one whose gain is nearly certain gets up to six.",
         "Quick check: one round; only a setting that looks faster (+0.5% average or +3% 1% lows) gets a full comparison.",
         "Final check: the result against Northwood's stock config, and against your settings before the tune when you had " +
-        "your own, on fresh runs. Your settings are only replaced by something clearly faster.",
+        "your own, on fresh runs. Your settings are only replaced by something clearly faster; for a small gain, the rounds the " +
+        "search measured of the same two count as well.",
         "Not counted: a run that another program slowed down, or in which the game lost focus, is measured again. A failed " +
         "run is retried; a setting is dropped only when the game fails with it twice and runs fine without it.",
     };
@@ -45,10 +47,17 @@ public static partial class ReportBuilder
         "One round is enough there when the difference is 6% or more. Northwood's stock config and your own settings ran in " +
         "exclusive full screen, as your game was set.";
 
+    /// <summary>How the game settings step works, for the tunes that had one.</summary>
+    public const string GameSettingsHow =
+        "Game settings: measured because you said yes. One that is clearly faster in its first round (3% or more) needs no second " +
+        "one; one with less than 1% in it stays as you have it. Northwood's stock config and your own settings ran with the game " +
+        "settings you had.";
+
     /// <summary>The how-to-read lines that apply to this kind of session (tune, apitest, bench, affinity).</summary>
     public static IEnumerable<string> HowToReadFor(TuneState s) => TuneSummary.KindOf(s) switch
     {
-        "tune" => s.Comparisons.Any(c => c.Phase == Tuner.ScreenPhase) ? HowToRead.Append(ScreenHow) : HowToRead,
+        "tune" => HowToRead.Concat(new[] { (Tuner.ScreenPhase, ScreenHow), (Tuner.GameSettingsPhase, GameSettingsHow) }
+            .Where(x => s.Comparisons.Any(c => c.Phase == x.Item1)).Select(x => x.Item2)),
         "affinity" => HowToRead.Take(5).Append(
             $"This test ran {s.Rounds} rounds per set of CPUs, so " + (s.Rounds <= 2 ? "both rounds" : $"at least {s.Rounds - 1} of the {s.Rounds} rounds") +
             " must agree; a set that wins is measured once more on fresh runs and counts only if it wins again." +
@@ -117,6 +126,7 @@ public static partial class ReportBuilder
         if (TuneSummary.PriorityLeft(s) is string left) AppendWrapped(sb, "Priority ", "         ", Capital(left), 110);
         var crashes = TuneSummary.Crashes(s);
         for (int i = 0; i < crashes.Count; i++) sb.AppendLine((i == 0 ? "Crashes  " : "         ") + crashes[i]);
+        if (TuneSummary.VulkanLayers(s) is string layers) AppendWrapped(sb, "Vulkan   ", "         ", Capital(layers) + ".", 110);
         if (TuneSummary.Bottleneck(s) is { } limit) sb.AppendLine($"Limit    {Capital(limit.Text)}");
         if (TuneSummary.Held(s) is string held) AppendWrapped(sb, "Capped   ", "         ", Capital(held) + ".", 110);
         sb.AppendLine();
@@ -148,6 +158,13 @@ public static partial class ReportBuilder
             }
         }
 
+        if (MoreFps.Of(s) is { Count: > 0 } more)
+        {
+            Section(sb, "MORE FPS ON THIS PC");
+            foreach (var m in more) AppendWrapped(sb, $"  {m.Title.PadRight(18)}", new string(' ', 20), m.Text, 100);
+            sb.AppendLine();
+        }
+
         if (s.Applied && s.AppliedChanges.Count > 0)
         {
             Section(sb, "CHANGES APPLIED TO YOUR GAME");
@@ -164,6 +181,7 @@ public static partial class ReportBuilder
                 sb.AppendLine($"  {k}  (removed if present: {why})");
             sb.AppendLine($"  registry.txt: {GameSettingsKeys.GraphicsApiLegacy} and {GameSettingsKeys.GraphicsApi} = {(int)s.Final.Api} ({s.Final.Api.DisplayName()})");
             if (s.Final.Borderless) sb.AppendLine($"  registry.txt: {ScreenModes.Key} = 1 ({ScreenModes.Words(ScreenMode.Borderless)})");
+            if (s.Final.Tweaks != GameTweak.None) sb.AppendLine($"  registry.txt: {GameTweaks.Words(s.Final.Tweaks)}");
             sb.AppendLine("  Every other line of boot.config (build-guid included) is left as it was.");
             sb.AppendLine();
         }
@@ -226,7 +244,7 @@ public static partial class ReportBuilder
             sb.AppendLine($"               (short name: {s.Final.ShortName})");
         if (s.FinalVsCurrentPct is double vc && !s.KeptCurrent)
             sb.AppendLine($"  vs yours     {Pct(vc)} average FPS" + (s.FinalVsCurrentLow1Pct is double vl ? $", {Pct(vl)} 1% lows" : "") +
-                          (s.Final.Borderless ? " (your settings before the tune, in exclusive full screen)" : " (your boot.config before the tune)"));
+                          (ConfigText.AsYouHadIt(s.Final) is { Length: > 0 } yours ? $" (your settings before the tune, {yours})" : " (your boot.config before the tune)"));
         if (s.FinalVsPriorPct is double vp && s.Final.Hash != s.Prior.Hash)
             sb.AppendLine($"  vs rule-based config  {Pct(vp)} average FPS (the starting point of the search)");
         if (s.ExtrasGainPct is double eg && s.BeforeExtras != null && s.Final.Hash != s.BeforeExtras.Hash)

@@ -225,9 +225,9 @@ internal static class Entry
     };
 
     /// <summary>How long a quick and a full tune take (see TuneCommand.TimeQuick and TimeFull).</summary>
-    private const string QuickTime = "~20-50 min", FullTime = "~50-90 min";
+    private const string QuickTime = "~20-50 min", FullTime = "~40-90 min";
 
-    /// <summary>The width of the menu's time column ("~50-90 min" and a gap).</summary>
+    /// <summary>The width of the menu's time column ("~40-90 min" and a gap).</summary>
     private const int MenuTimeWidth = 13;
 
     /// <summary>
@@ -563,11 +563,13 @@ Tuning
                                on Vulkan or DX12 it can measure it against DX11 first). Full: Vulkan, DX12 and
                                DX11 compared first, and two more and two fewer job workers in a quick round.
                                Both: borderless full screen (if your game runs in exclusive and you say yes),
-                               job workers, threading mode (Vulkan, DX12), a final check against stock and
-                               your own settings, then high priority (and CPU cores on CPUs with two kinds).
+                               hotkey icons and animation quality (if you say yes), job workers, threading
+                               mode (Vulkan, DX12), a final check against stock and your own settings, then
+                               high priority (and CPU cores on CPUs with two kinds).
        [--extras all]          also job batching, graphics-jobs sync, the DX11 flip model, background workers
                                and the spin wait (never faster in the tunes users sent in)
        [--borderless|--no-borderless]   answers that question: measure borderless full screen, or don't
+       [--game-settings|--no-game-settings]   the same for hotkey icons and animation quality
        [--resume|--fresh] [--no-apply] [--no-priority-check] [--affinity-check|--no-affinity-check]
        [--game-priority|--no-game-priority] [--keep-boot-config] [--skip-shader-warmup] [--rounds N]
   apitest [--rounds N]         Vulkan, DX12 and DX11 compared, each with the settings that suit it (menu 3).
@@ -577,7 +579,8 @@ Tuning
        [--priority-only]       by itself; offers Game priority.
   bench <configA> <configB>    A/B test (A B A B A). Configs like "vulkan,w4,m6", "dx11,w2,m3", "stock,vulkan",
                                "current", "current,nobatch", key=value pairs, "cpus=2-11", "prio=high",
-                               "borderless" (for a game set to exclusive full screen).
+                               "borderless" (for a game set to exclusive full screen), "noicons" (hotkey icons
+                               hidden), "anim0" (animation quality Very low).
   settingstest [--rounds N]    What in-game video settings cost in FPS (menu 4): the game starts, you change
        [--keep-a|--keep-b]     settings in it and quit, then your old (A) and new (B) settings are measured in
                                turns. Afterwards you choose which to keep.
@@ -609,14 +612,14 @@ Options
   --other-account    go on when the tool runs as another Windows user than the one signed in
 
 More options
-  tune       --extras none|<check ids>  --game-settings|--no-game-settings  --remove-harmful|--keep-harmful
+  tune       --extras none|<check ids>  --remove-harmful|--keep-harmful
              --no-keep-boot-config  --strict-spec-rule (the win rule without its confirming round)
   priority   --every-cpu  --cpus-only  --insist  --no-keep-boot-config  --keep-boot-config-only
   record     --start join|restart  --stop round|manual
   warmup     --backup-cache|--restore-cache (NVIDIA's shader cache)
   report     --session <dir>  --full-text
   buildname  --color <c>  --color2 <c>  --style solid|gradient|rainbow|plain  --bold  --italic
-  settings   the game settings the tool can set (AnimationQuality on 14.x, hotkey icons); --game-settings sets them
+  settings   the game settings the tool can set (hotkey icons, animation quality); --game-settings sets them
   windows    resume [ids]
   every one  --server-dir <dir>  --port <n> (7790)  --rounds <n> (2)  --verbose
              --ignore-cap (go on when a frame-rate limit outside the game holds the runs)

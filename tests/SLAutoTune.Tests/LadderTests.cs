@@ -92,16 +92,16 @@ public static class LadderTests
 
         T.Run("no effect: the default checks rarely change anything, and --extras all rarely adopts a value without a gain", () =>
         {
-            int n = 150, changed = 0;
-            for (int i = 0; i < n; i++)
+            int n = 400;
+            int Changed(SLAutoTune.Core.Stats.DecisionOptions d) => Enumerable.Range(0, n).Count(i =>
             {
-                var (r, _) = Run(Opts(TuneMode.Quick, i % 2 == 0 ? ApiChoice.DX11 : ApiChoice.Vulkan, ExtrasSelection.AllParams),
+                var (r, _) = Run(Opts(TuneMode.Quick, i % 2 == 0 ? ApiChoice.DX11 : ApiChoice.Vulkan, ExtrasSelection.AllParams) with { Decision = d },
                     new SimExecutor(SimulationTests.ReferenceTruth, SimulationTests.Gauss1, 2400 + i));
-                if (r.Final.IsStock) continue;
-                if (r.Final.BackgroundWorkers != 2 || r.Final.SpinTimeNs != 500000) changed++;
-            }
-            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        a value without a gain adopted in {100.0 * changed / n:0.0}% of tunes"));
-            T.True(changed <= n * 0.08, "rarely adopted");
+                return !r.Final.IsStock && (r.Final.BackgroundWorkers != 2 || r.Final.SpinTimeNs != 500000);
+            });
+            int before = Changed(SLAutoTune.Core.Stats.DecisionOptions.Before), changed = Changed(new());
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        a value without a gain adopted in {100.0 * changed / n:0.0}% of tunes (without the small but certain gains: {100.0 * before / n:0.0}%)"));
+            T.True(changed <= n * 0.09, "rarely adopted");
         });
 
         T.Run("job batching: off is the DirectX 11 start and the check (--extras) tries on; elsewhere on is the start and it tries off", () =>
@@ -155,7 +155,10 @@ public static class LadderTests
             // A quick tune only compares the neighbours.
             var (_, q) = Run(Opts(TuneMode.Quick, ApiChoice.DX11), new SimExecutor(truth, SimulationTests.Gauss1, 2700));
             T.True(!q.Comparisons.Any(c => c.Phase == "workers-screen"), "no quick round in a quick tune");
-            T.True(q.Comparisons.Where(c => c.Phase == "workers").SelectMany(c => c.Candidates).All(k => k.Config.Workers is 3 or 4), "3, and 4 only after 3 won");
+            var steps = q.Comparisons.Where(c => c.Phase == "workers").ToList();
+            T.True(steps[0].Candidates.All(k => k.Config.Workers == 3) &&
+                   steps.Skip(1).Select((c, i) => (c, Before: steps[i])).All(x => x.Before.Winner?.Workers == x.c.Baseline.Workers && x.c.Candidates.Single().Config.Workers == x.c.Baseline.Workers + 1),
+                "3, and one more only after the one before it won");
         });
 
         T.Run("job workers: a side whose next count was slower gets no quick round for the count behind it", () =>

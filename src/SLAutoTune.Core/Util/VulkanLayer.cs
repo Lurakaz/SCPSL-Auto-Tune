@@ -55,8 +55,33 @@ public sealed record VulkanLayer(string Name, string LibraryFile, string? Disabl
         {
             var hook = PlayerLogParser.KnownHooks.FirstOrDefault(h => h.Text == text);
             if (hook == null) continue;
-            var layer = layers.FirstOrDefault(l => l.AlwaysOn && l.LibraryFile.Equals(hook.Dll, StringComparison.OrdinalIgnoreCase));
+            var layer = layers.FirstOrDefault(l => l.AlwaysOn && IsLayerOf(l, hook));
             if (layer != null) found.Add((text, layer));
+        }
+        return found;
+    }
+
+    private static bool IsLayerOf(VulkanLayer layer, PlayerLogParser.Hook hook)
+        => layer.LibraryFile.Equals(hook.Dll, StringComparison.OrdinalIgnoreCase) || layer.LibraryFile.Equals(hook.LayerDll, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Of the <paramref name="installed"/> layers, the always-on ones of overlay, capture and clip-recording programs that
+    /// name a variable to keep them out: what a benchmark run on Vulkan starts the game without. In eight tunes users sent in,
+    /// on five PCs, SCP:SL crashed on Vulkan in a call that went through OBS Studio's capture layer (through Overwolf's too on
+    /// three of them), and seven of those tunes never got to measure Vulkan. With DirectX these programs are closed for the
+    /// session, so their hooks are not in the game either. ReShade is no such program: it is in the game because the player
+    /// wants it there.
+    /// </summary>
+    /// <returns>Each layer with the program behind it ("OBS Studio"), every variable once.</returns>
+    public static List<(string Program, VulkanLayer Layer)> KeptOut(IReadOnlyList<VulkanLayer> installed)
+    {
+        var found = new List<(string, VulkanLayer)>();
+        foreach (var layer in installed)
+        {
+            if (!layer.AlwaysOn || layer.DisableVar is not { Length: > 0 } variable) continue;
+            var hook = PlayerLogParser.KnownHooks.FirstOrDefault(h => IsLayerOf(layer, h));
+            if (hook == null || hook.Program == "ReShade" || found.Any(f => string.Equals(f.Item2.DisableVar, variable, StringComparison.OrdinalIgnoreCase))) continue;
+            found.Add((hook.Program, layer));
         }
         return found;
     }

@@ -11,7 +11,8 @@ namespace SLAutoTune.Core.Config;
 /// batching: on, unless "nobatch")
 /// ("current": from the game's boot.config as it is). "cpus=2-11" (ranges joined with '+', "cpus=0-7+16-23") or
 /// "aff=FFC" (a hexadecimal mask, as start /affinity takes it) keeps the game on those CPUs; "prio=high" runs it at
-/// high priority (<see cref="GamePriority"/>); "borderless" runs it in borderless full screen (<see cref="ScreenModes"/>).
+/// high priority (<see cref="GamePriority"/>); "borderless" runs it in borderless full screen (<see cref="ScreenModes"/>);
+/// "noicons" hides the hotkey icons and "anim0" sets animation quality to Very low (<see cref="GameTweaks"/>).
 /// </summary>
 public static class ConfigSpec
 {
@@ -46,9 +47,11 @@ public static class ConfigSpec
         ulong affinity = 0;
         bool high = false;
         bool borderless = tokens.RemoveAll(t => t == TuneConfig.BorderlessToken) > 0;
+        var tweaks = GameTweak.None;
         foreach (var t in tokens.ToList())
         {
             if (GraphicsApiExtensions.TryParse(t, out var a)) { api = a; tokens.Remove(t); }
+            else if (GameTweaks.OfToken(t) is { } tweak) { tweaks |= tweak; tokens.Remove(t); }
             else if (AffinityToken(t, profile.Cpu) is ulong mask) { affinity = mask; tokens.Remove(t); }
             else if (PriorityToken(t) is bool h) { high = h; tokens.Remove(t); }
         }
@@ -66,7 +69,7 @@ public static class ConfigSpec
 
         var settings = new List<KeySetting>();
         foreach (var t in tokens) settings.AddRange(Token(t, spec));
-        cfg = cfg.WithSettings(settings) with { AffinityMask = affinity, HighPriority = high, Borderless = borderless };
+        cfg = cfg.WithSettings(settings) with { AffinityMask = affinity, HighPriority = high, Borderless = borderless, Tweaks = tweaks };
         return Validate(cfg, spec);
     }
 
@@ -163,7 +166,7 @@ public static class ConfigSpec
             if (!ExtraSet.IsValidValue(value)) throw new FormatException($"invalid value '{value}' for {key}");
             return One(key, value);
         }
-        throw new FormatException($"unknown token '{t}' in config spec '{spec}'. Examples: \"vulkan,w4,m6\", \"dx11,w2,m3,late,flip\", \"current,nobatch\", \"current,borderless\"; " +
+        throw new FormatException($"unknown token '{t}' in config spec '{spec}'. Examples: \"vulkan,w4,m6\", \"dx11,w2,m3,late,flip\", \"current,nobatch\", \"current,borderless\", \"current,noicons\"; " +
                                   "any boot.config key=value or -key works too ('scpsl-auto-tune params --all' lists them).");
     }
 

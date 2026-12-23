@@ -143,6 +143,12 @@ public static class CrashTests
             T.True(ReportBuilder.Html(state).Contains("<div>Crashes</div><div>2 launches", StringComparison.Ordinal), "html report");
             var back = Json.Deserialize<TuneState>(Json.Serialize(state))!;
             T.Eq(lines.Count, TuneSummary.Crashes(back).Count, "kept in session.json");
+            // The driver is only where a capture layer's call ended: the row names the layers too.
+            int av = unchecked((int)0xC0000005);
+            Add(12, av, "nvoglv64.dll", av, "Windows");
+            state.Runs[^1].CrashHooks = new() { "OBS Studio (game capture)", "Overwolf (game capture)" };
+            string layers = TuneSummary.Crashes(state).Single(l => l.Contains("run 12", StringComparison.Ordinal));
+            T.True(layers.Contains("nvoglv64.dll", StringComparison.Ordinal) && layers.EndsWith("; the crash went through OBS Studio's game capture and Overwolf's game capture", StringComparison.Ordinal), layers);
         });
 
         T.Run("a crash without a record says why when Windows Error Reporting is off", () =>

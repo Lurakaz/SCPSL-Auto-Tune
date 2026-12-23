@@ -9,15 +9,16 @@
 
 **SCPSL Auto-Tune finds the settings that make SCP: Secret Laboratory run fastest on *your* PC.**
 
-> ✅ **Player-tested:** built on 28 tunes from 17 players' PCs. Every starting point and every rule comes from them.
+> ✅ **Player-tested:** built on 29 tunes from 17 players' PCs. Every starting point and every rule comes from them.
 
 > 🤖 **SCPSL Auto-Tune is vibecoded:** its code was written with AI (Claude).
 
 The game reads a hidden settings file, `boot.config`, that decides how it uses your CPU. The best settings differ from
 PC to PC, so the tool measures them: it plays the same short benchmark match again and again with different settings
-and keeps only what is clearly faster. It does the same with the graphics API and, if you agree, with borderless full screen.
+and keeps only what is clearly faster. It does the same with the graphics API and, if you agree, with borderless full screen
+and two game settings that cost a lot of FPS: the hotkey icons and animation quality.
 
-In 24 of the 28 finished tunes users sent in (17 PCs), the result beat the game's default settings by **2.0% to 14.6%**
+In 25 of the 29 finished tunes users sent in (17 PCs), the result beat the game's default settings by **2.0% to 14.6%**
 average FPS. In the other 4 nothing was clearly faster, so the defaults stayed.
 
 <p align="center">
@@ -49,7 +50,7 @@ charts of every step, your FPS before and after, and a picture or text to share.
 | Option | What it does | Time |
 |---|---|---|
 | **1** Quick tune | Tunes the graphics API you choose. **Start here.** | ~20-50 min |
-| **2** Full tune | Also compares Vulkan, DirectX 12 and DirectX 11, and tries more job worker counts | ~50-90 min |
+| **2** Full tune | Also compares Vulkan, DirectX 12 and DirectX 11, and tries more job worker counts | ~40-90 min |
 | **R** Resume | Continues a stopped tune (shown only when there is one) | |
 | **3** Graphics API test | Which graphics API is fastest on your PC | ~12-30 min |
 | **4** Game settings test | What an in-game setting (shadows, ambient occlusion, resolution...) costs in FPS on your PC | ~12-17 min |
@@ -73,12 +74,16 @@ Press **0** to go back. **Ctrl+C** stops safely and puts your files back.
 | Setting | Quick tune | Full tune |
 |---|---|---|
 | Screen mode (if your game runs in exclusive full screen; it asks first) | borderless vs exclusive | borderless vs exclusive |
+| Hotkey icons on the HUD (it asks first; the hotkeys keep working) | hidden vs shown | hidden vs shown |
+| Animation quality (it asks first) | Very low vs yours | Very low vs yours |
 | Graphics API | yours (or yours vs DirectX 11) | Vulkan, DirectX 12 and DirectX 11 |
 | Job workers (threads for Unity's jobs) | 1 more and 1 fewer | also 2 more and 2 fewer |
-| Threading mode (Vulkan and DirectX 12) | 3 vs 6 | 3, 6 and 2 |
+| Threading mode (Vulkan and DirectX 12) | 3 vs 6 | 3 vs 6 |
 
 Then a **final check** against the game's defaults (and against your own settings, if you had some), and a quick
 check of **high priority**. On CPUs with P- and E-cores or two CCDs it also checks keeping the game on its best cores.
+
+The report also lists **what else would give FPS on your PC**, such as RAM that runs below its rated speed.
 
 ## The game settings test
 
@@ -93,13 +98,16 @@ sets the frame rate. That is what it costs you in such a match.
 
 ## Player-tested: what users' tunes showed
 
-These numbers decide where a tune starts and what it skips (28 finished tunes on 17 PCs; one more is left out,
+These numbers decide where a tune starts and what it skips (29 finished tunes on 17 PCs; one more is left out,
 because VSync was on in it):
 
-- **Exclusive full screen** (the game's default) slows DirectX 11 down: on 3 PCs the game waited 0.7 to 1.0 ms in every frame, while DirectX 12 and Vulkan did not wait. One of them switched to borderless full screen between two tunes and went from 129 to 141 FPS. These PCs have NVIDIA GPUs; the tune measures it on yours.
-- **DirectX 11** was the fastest or tied in 21 of 24 tunes that compared the APIs, and in all 20 that ran it in borderless full screen. DirectX 12 won the other three, each time against DirectX 11 in exclusive full screen.
-- **Vulkan on NVIDIA** had worse 1% lows in 12 of 13 tunes. **Vulkan on AMD Radeon** crashed as the game started in 4 of 7 tunes.
-- **DirectX 12** was slower than DirectX 11 in 16 of 24 tunes.
+- **Exclusive full screen** (the game's default) slows DirectX 11 down: on 3 PCs the game waited 0.7 to 1.1 ms in every frame, while DirectX 12 and Vulkan did not wait. One of them switched to borderless full screen between two tunes and went from 129 to 141 FPS. These PCs have NVIDIA GPUs; the tune measures it on yours.
+- **Hotkey icons** cost as much as everything in `boot.config`. A Ryzen 7 7800X3D ran 13 to 15% faster in its next tune after its 6 icons were hidden and no other setting had changed. A Ryzen 7 7700 ran 13% slower with 5 icons shown than without them days before and after. 13 of the 19 PCs that sent in a tune had icons on.
+- **Animation quality** decides how often other players' animations update. A Core i7-14700K ran 5 to 10% faster in its next tune after it went from Medium to Very low.
+- **DirectX 11** was the fastest or tied in 21 of 25 tunes that compared the APIs, and in all 20 that ran it in borderless full screen. DirectX 12 won the other four, each time against DirectX 11 in exclusive full screen.
+- **Vulkan** had worse 1% lows in 12 of 13 tunes on NVIDIA, and was 4 to 6% slower in all 3 that measured it on AMD Radeon. On 5 PCs the game crashed as it started, in a call that went through the capture layer OBS Studio (or Overwolf) loads into every Vulkan game, so the tune now runs Vulkan without those layers.
+- **DirectX 12** was slower than DirectX 11 in 16 of 25 tunes.
+- **RAM** ran below its rated speed on 3 of the 17 PCs (XMP or EXPO was off). The report says so.
 - **High priority** was faster on 3 of the 13 PCs that measured it.
 - **Job batching, graphics-jobs sync, the DX11 flip model, background workers and the spin wait** were never faster
   (18 to 45 checks each). A tune leaves them out; `--extras all` still tests them.
@@ -108,8 +116,8 @@ Your PC can differ, which is why everything is measured, not assumed.
 
 ## Is it safe?
 
-- It changes only a few lines in `boot.config`, the game's graphics API setting and, if you agree, its display mode. No
-  DLLs, no injection. It asks before changing anything you would see in game. The game settings test puts your settings back after it and lets
+- It changes only a few lines in `boot.config`, the game's graphics API setting and, if you agree, its display mode, hotkey
+  icons and animation quality. No DLLs, no injection. It asks before changing anything you would see in game. The game settings test puts your settings back after it and lets
   you choose; Windows fixes ask before each change and can be undone (`scpsl-auto-tune windows undo all`).
 - VSync and the game's FPS limiter are off while the benchmark runs (they would hide what a setting gains), and come back
   with your files afterwards.
@@ -128,6 +136,7 @@ Your PC can differ, which is why everything is measured, not assumed.
 | Runs "not counted" | Leave the PC alone, and close browsers, launchers and downloads during the tune. |
 | The game crashes or freezes | Close programs that hook into games (OBS game capture, Overwolf, Discord overlay, RivaTuner, Medal, ReShade). The tool names them and offers to close them. Option **15** shows where each crash happened. |
 | A graphics API keeps crashing | The tune sets it aside after two crashes and goes on with the others. The report says why. |
+| Vulkan won, but the game crashes as it starts | OBS Studio and Overwolf load a capture layer into every Vulkan game, also when they are closed. The tool offers to turn it off when it applies a Vulkan result; restart Steam afterwards. Option **13** turns it on again. |
 | "no frames captured" with Vulkan | NVIDIA: Control Panel > Manage 3D settings > *Vulkan/OpenGL present method* > *Prefer layered on DXGI swapchain*. Other GPUs: tune DirectX 11 or 12. |
 | Lower refresh rate, or no G-SYNC, in borderless full screen | It uses the refresh rate Windows is set to: raise it in Settings > System > Display > Advanced display. G-SYNC: "windowed and full screen mode" in the NVIDIA Control Panel. |
 | You want exclusive full screen back | Choose it in the game's Video settings, or option **13** undoes everything. |
@@ -153,7 +162,8 @@ Everything in the menu also works from an admin terminal:
 ```
 scpsl-auto-tune tune --quick       quick tune (--api vulkan, dx11 or dx12 skips the question)
 scpsl-auto-tune tune --full        full tune (--extras all: also the checks a tune leaves out)
-                                   (--borderless or --no-borderless answers the question about the screen mode)
+                                   (--borderless or --no-borderless answers the question about the screen mode,
+                                    --game-settings or --no-game-settings the one about the game settings)
 scpsl-auto-tune tune --resume      continue a stopped tune
 scpsl-auto-tune apitest            graphics API test
 scpsl-auto-tune settingstest       game settings test
@@ -172,7 +182,8 @@ scpsl-auto-tune help               every command and option
 Each run is the same 40-second scripted fight on a fixed map, with bots, grenades and effects. Two settings take
 turns (A, B, A, B, A), so a PC that warms up or slows down affects both alike. A setting wins only if it is faster in
 (nearly) every round, by at least 1.5% average FPS or 4% in the 1% lows. On a PC whose runs vary a lot, the bar is
-higher. Clearly slower settings stop after one round; close calls get more rounds.
+higher. A smaller gain counts when it is certain: better in every round, by more than chance explains. A setting that is
+not faster in its first round is dropped; a close call gets up to six rounds.
 
 A run that another program slowed down is not counted and is measured again. A frame-rate limit would make every setting
 look the same, so the runs have the game's own off, and the tool stops if a driver or another program holds the frame

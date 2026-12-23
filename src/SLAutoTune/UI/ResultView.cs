@@ -48,7 +48,8 @@ public static class ResultView
             if (ReportBuilder.KeptSettings(s) is string keptText)
                 rows.Add(new[] { S("         ", Dim), S($"({keptText})", Text) });
             if (s.FinalVsCurrentPct is double vc && !s.KeptCurrent && s.FinalVsStockPct is double vs)
-                rows.Add(new[] { S("Stock    ", Dim), S($"{(vs >= 0 ? "+" : "")}{vs.ToString("0.0", Ci)}% average FPS vs Northwood's stock {(s.Final.Borderless ? "settings (in exclusive full screen)" : "boot.config")}", Text) });
+                rows.Add(new[] { S("Stock    ", Dim), S($"{(vs >= 0 ? "+" : "")}{vs.ToString("0.0", Ci)}% average FPS vs {ConfigText.StockWords(s.Final)}" +
+                    (ConfigText.AsYouHadIt(s.Final) is { Length: > 0 } yours ? $" ({yours})" : ""), Text) });
             rows.Add(new[] { S("Applied  ", Dim), s.KeptCurrent
                 ? S("nothing to change: your boot.config stays as it is", Neutral)
                 : s.Applied ? S("yes: active the next time you start SCP:SL", Good) : S("no (see Next below)", Neutral) });
@@ -76,6 +77,8 @@ public static class ResultView
         var crashes = TuneSummary.Crashes(s);
         for (int i = 0; i < crashes.Count; i++)
             rows.Add(new[] { S(i == 0 ? "Crashes  " : "         ", Dim), S(crashes[i], Text) });
+        if (TuneSummary.VulkanLayers(s) is string layers)
+            rows.Add(new[] { S("Vulkan   ", Dim), S(Cap(layers), Text) });
         if (TuneSummary.Bottleneck(s) is { } limit)
             rows.Add(new[] { S("Limit    ", Dim), S(Cap(limit.Text), Text) });
         // An unfinished tune: what it had found so far (a finished one shows its config above).
@@ -104,6 +107,7 @@ public static class ResultView
             foreach (var c in s.AppliedChanges) ui.Line(S("    " + Arrows(ui, TuneSummary.ChangeLine(c)), Text));
         }
 
+        More(ui, s);
         ui.Heading("Next");
         var next = new List<(string Text, string? Option)>();
         if (s.KeptCurrent) next.Add(("Play as before: your settings measured as fast as anything the tune tried.", null));
@@ -126,6 +130,15 @@ public static class ResultView
             else LaunchOption(ui, text, option);
         }
         if (s.Final?.Api == GraphicsApi.DX12) ui.Warn(ConfigText.Dx12Caveat);
+    }
+
+    /// <summary>What else would give FPS on this PC, when there is something (see <see cref="MoreFps"/>).</summary>
+    private static void More(ConsoleUi ui, TuneState s)
+    {
+        var more = MoreFps.Of(s);
+        if (more.Count == 0) return;
+        ui.Heading("More FPS on this PC");
+        foreach (var m in more) ui.Term(m.Title, m.Text, Text);
     }
 
     /// <summary>
@@ -228,6 +241,8 @@ public static class ResultView
             }).ToList(),
             new[] { true, false, false, true, true, true, false });
         if (TuneSummary.ScreenResult(s) is string screen) ui.Wrapped("    ", screen + ".", Text);
+        if (TuneSummary.VulkanLayers(s) is string layers) ui.Wrapped("    ", layers + ".", Text);
+        More(ui, s);
         Footnote(ui, s, sessionDir, "Each API ran with the settings that suit it on this PC.");
         if (pick.Api == GraphicsApi.DX12) ui.Warn(ConfigText.Dx12Caveat);
     }

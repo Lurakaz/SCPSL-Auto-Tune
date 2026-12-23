@@ -64,7 +64,7 @@ public static class DetectCommand
         if (r.Modules.Count > 0)
         {
             ui.KeyValue("RAM", $"{r.TotalMB / 1024} GB {r.Type}, configured {r.ConfiguredSpeed} MT/s" + (r.PartNumberSpeed > 0 ? $", part number suggests {r.PartNumberSpeed}" : ""),
-                r.IsDdr5 && r.ConfiguredSpeed <= 4800 ? ConsoleColor.Yellow : null);
+                r.BelowRated != null ? ConsoleColor.Yellow : null);
             foreach (var m in r.Modules)
                 ui.KeyValue("", $"{m.Locator}: {m.SizeMB / 1024} GB {m.Manufacturer} {m.PartNumber} (rated {m.RatedSpeed}, running {m.ConfiguredSpeed})");
         }
@@ -117,6 +117,15 @@ public static class DetectCommand
                 ui.KeyValue("screen mode", ScreenModes.Words(screen) + (screen == ScreenMode.Exclusive ? ": it holds DirectX 11 back (a tune measures borderless full screen too)" : "") +
                                            (g.LastLogWidth is int lw && g.LastLogHeight is int lh ? $"; last drawn in {lw} x {lh}" : ""),
                     screen == ScreenMode.Exclusive && (g.RegistryApi ?? GraphicsApi.DX11) == GraphicsApi.DX11 ? ConsoleColor.Yellow : null);
+            if (g.Tweaks is { } tweaks)
+            {
+                if (tweaks.Hotkeys > 0)
+                    ui.KeyValue("hotkey icons", tweaks.IconsShown == 0 ? "hidden" : $"{tweaks.IconsShown} of {tweaks.Hotkeys} shown: they cost FPS (a tune measures the game without them)",
+                        tweaks.IconsShown == 0 ? null : ConsoleColor.Yellow);
+                ui.KeyValue("animation quality", GameTweaks.LevelName(tweaks.AnimationQuality) +
+                                                 (tweaks.AnimationQuality == GameTweaks.AnimationVeryLow ? "" : ": it costs FPS (a tune measures Very low)"),
+                    tweaks.AnimationQuality == GameTweaks.AnimationVeryLow ? null : ConsoleColor.Yellow);
+            }
             if (g.Limits is { } limits)
                 ui.KeyValue("frame limits", limits.Any ? $"{limits.Words} (the benchmark runs without {(limits is { VSync: true, Fps: not null } ? "them" : "it")})" : "none on in the game");
             if (g.DriverLimit is string driverLimit)

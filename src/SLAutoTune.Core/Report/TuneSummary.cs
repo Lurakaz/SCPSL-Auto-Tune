@@ -238,6 +238,21 @@ public static class TuneSummary
     }
 
     /// <summary>
+    /// The runs on Vulkan left out capture layers that Steam starts the game with (<see cref="RunRecord.LayersKeptOut"/>):
+    /// whose, why, and what playing on Vulkan needs when it is the result and the game ran on another API. Null without such runs.
+    /// </summary>
+    public static string? VulkanLayers(TuneState s)
+    {
+        if (s.Runs.LastOrDefault(r => r.LayersKeptOut is { Count: > 0 }) is not { } run) return null;
+        string text = $"the Vulkan runs left out the capture layers of {PlayerLogParser.ProgramNames(run.LayersKeptOut!)}: they load into every Vulkan game, also with the " +
+                      $"program closed, and on {PriorRules.Evidence.VulkanLayerCrashPcs} users' PCs SCP:SL crashed in a call that went through such a layer";
+        bool result = (s.Final ?? s.Comparisons.LastOrDefault(c => c.Phase == "apitest")?.Winner)?.Api == GraphicsApi.Vulkan && s.GameApi != GraphicsApi.Vulkan;
+        if (!result || run.LayersKeptOutBy is not { Count: > 0 } off || off.All(o => s.AppliedChanges.Any(c => c.Contains(o, StringComparison.Ordinal)))) return text;
+        return text + $". To play on Vulkan, keep them out too: set the environment variable{(off.Count == 1 ? "" : "s")} {string.Join(" and ", off)} (Windows: \"Edit environment " +
+               "variables for your account\"), then restart Steam";
+    }
+
+    /// <summary>
     /// The GPU alone limits the frame rate: busy (nearly) all the time while the game's main thread had time left. On none
     /// of the PCs users tuned: their main threads were 85-100% busy, their GPUs at most 90%.
     /// </summary>
@@ -246,23 +261,25 @@ public static class TuneSummary
     /// <summary>
     /// The launches where the game crashed or closed by itself, grouped by what Windows or Unity recorded about it:
     /// "3 launches: exit code 0xC0000005, an access violation; Windows logged the crash in nvwgf2umx.dll, NVIDIA's
-    /// DirectX 11 driver". Most frequent first; empty when there were none (or the session is older than the records).
+    /// DirectX 11 driver", with the overlay and capture hooks the crash went through. Most frequent first; empty when there
+    /// were none (or the session is older than the records).
     /// </summary>
     public static List<string> Crashes(TuneState s)
     {
         var groups = s.Runs
             .Where(r => r.FailReason != null && (r.ExitCode != null || r.CrashModule != null || r.CrashCode != null))
-            .GroupBy(r => (r.ExitCode, r.CrashModule, r.CrashCode, r.CrashSource, r.CrashNote))
+            .GroupBy(r => (r.ExitCode, r.CrashModule, r.CrashCode, r.CrashSource, r.CrashNote, Through: string.Join(" and ", (r.CrashHooks ?? new()).Select(PlayerLogParser.Possessive))))
             .OrderByDescending(g => g.Count())
             .ThenBy(g => g.Min(r => r.Index));
         var lines = new List<string>();
         foreach (var g in groups)
         {
-            var (exit, module, code, source, note) = g.Key;
+            var (exit, module, code, source, note, through) = g.Key;
             var crash = module != null || code != null ? new CrashInfo(source ?? "Windows", module, code) : null;
             string details = CrashParsing.Details(exit, crash);
             // Why there is no record, when that is known (Windows Error Reporting turned off).
             if (crash == null) details += (details.Length > 0 ? "; " : "") + (note ?? "no crash record from Windows or Unity");
+            if (through.Length > 0) details += $"; the crash went through {through}";
             int n = g.Count();
             lines.Add($"{n} launch{(n == 1 ? "" : "es")} (run {string.Join(", ", g.Select(r => r.Index.ToString(Ci)))}): {details}");
         }
@@ -434,8 +451,8 @@ public static class TuneSummary
                         (s.FinalVsCurrentPct is double kc ? $" ({Pct(kc)} average FPS vs them)" : ""), Tone.Neutral);
             if (s.StockReplacesYours)
                 return ("Northwood's stock config measured fastest: it replaces your settings before the tune", Tone.Neutral);
-            // In borderless full screen the gain is over all of stock, its exclusive full screen included.
-            string stockWords = s.Final.Borderless ? "Northwood's stock settings" : "Northwood's stock boot.config";
+            // With a screen mode or game settings of its own the gain is over all of stock, not over its boot.config alone.
+            string stockWords = ConfigText.StockWords(s.Final);
             if (s.FinalVsCurrentPct is double vc)
             {
                 string lows = s.FinalVsCurrentLow1Pct is double l ? $" and {Pct(l)} 1% lows" : "";
@@ -467,6 +484,7 @@ public static class TuneSummary
 
         // In the order they are measured.
         AddSearchRow(rows, s, keptInstead, "Screen mode", new[] { Tuner.ScreenPhase }, ConfigText.ScreenWords, c => ScreenModes.Words(c.Borderless ? ScreenMode.Borderless : ScreenMode.Exclusive, brief: true), lows: true);
+        if (GameSettingsRow(s, keptInstead) is { } game) rows.Add(game);
         var api = s.Comparisons.LastOrDefault(c => c.Phase == "api");
         if (api != null) rows.Add(ApiRow(s, api));
         else if (s.PriorReasons.Count > 0)
@@ -559,8 +577,8 @@ public static class TuneSummary
         return new StepRow("High priority", "normal vs high priority", result, tone, details);
     }
 
-    /// <summary>"Northwood's stock config" or "the rule-based config": what the final check kept instead of the tuned config.</summary>
-    private static string KeptWords(TuneConfig kept) => kept.IsStock ? "Northwood's stock config" : "the rule-based config";
+    /// <summary>"Northwood's stock config", "your settings" or "the rule-based config": what the final check kept instead of the tuned config.</summary>
+    private static string KeptWords(TuneConfig kept) => kept.IsStock ? "Northwood's stock config" : kept.IsCurrent ? "your settings" : "the rule-based config";
 
     /// <summary>The CPU affinity check: the result on every CPU vs the game kept on some (informational).</summary>
     private static StepRow AffinityRow(TuneState s, AffinityResult a)
@@ -802,6 +820,22 @@ public static class TuneSummary
             others.Any() ? "others vs it: " + string.Join(", ", others) : "");
     }
 
+    /// <summary>The game settings step (<see cref="Tuner.GameSettingsPhase"/>): what each setting gained and which stay; null without one.</summary>
+    private static StepRow? GameSettingsRow(TuneState s, TuneConfig? keptInstead)
+    {
+        if (s.Comparisons.LastOrDefault(c => c.Phase == Tuner.GameSettingsPhase && c.Candidates.Count > 0) is not { } rec) return null;
+        GameTweak Of(TuneConfig c) => c.Tweaks & ~rec.Baseline.Tweaks;
+        string tried = string.Join(", ", rec.Candidates.Select(c => GameTweaks.Words(Of(c.Config))));
+        string details = string.Join("; ", rec.Candidates.Select(c => $"{GameTweaks.Words(Of(c.Config))}: " + (c.FailReason != null
+            ? c.EnvironmentFailure ? "not measured (the game kept failing to start, also with other settings)" : "dropped (the game could not run it)"
+            : $"{Pct(c.Decision.MeanAvgPct)} avg, {Pct(c.Decision.MeanLow1Pct)} 1% lows")));
+        var won = rec.Winner is { } w ? Of(w) : GameTweak.None;
+        if (won == GameTweak.None) return new StepRow("Game settings", tried, "yours stay (no clear gain)", Tone.Neutral, details);
+        if (keptInstead != null && (keptInstead.Tweaks & won) != won)
+            return new StepRow("Game settings", tried, $"{GameTweaks.Words(won)}, not kept", Tone.Neutral, $"not in the result: the final check kept {KeptWords(keptInstead)}; {details}");
+        return new StepRow("Game settings", tried, GameTweaks.Words(won), Tone.Good, details);
+    }
+
     /// <summary>"default", "late-update" (after-script-late-update) or another gfx-jobs-sync value.</summary>
     private static string SyncValue(TuneConfig c)
         => c.JobsSync == null ? "default" : c.JobsSync == ManagedKeys.LateUpdateSync ? "late-update" : c.JobsSync;
@@ -932,6 +966,7 @@ public static class TuneSummary
             else if (!e.Base && ConfigText.IsWorseLowsStop(e.C!.Decision)) { verdict = "much worse 1% lows"; tone = Tone.Bad; }
             else if (e.Base || e.C!.Decision.Verdict == Verdict.Loss) { verdict = "slower"; tone = Tone.Bad; }
             else if (e.C.Decision.Verdict == Verdict.Win) { verdict = $"also beats {rec.Baseline.Api.DisplayName()}"; tone = Tone.Neutral; }
+            else if (ConfigText.IsNotFasterStop(e.C.Decision)) { verdict = "not faster"; tone = Tone.Neutral; }
             else { verdict = "no clear difference"; tone = Tone.Neutral; }
             var (avg, low) = MeanFps(s, rec, e.Cfg);
             list.Add(new ApiRank(e.Cfg.Api, e.Cfg, e.Base, isPick, failed, avg, low, failed ? 0 : rel, failed ? 0 : relLow, verdict, tone));

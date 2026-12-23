@@ -10,9 +10,9 @@ namespace SLAutoTune.Core.Config;
 public static class GameSettingsKeys
 {
     /// <summary>
-    /// What the game settings the tool offers (AnimationQuality 0, hidden hotkey HUD icons) do. Tunes never measure them
-    /// (the benchmark scene does not), so no gain is claimed: wherever they are offered or listed, they say what they do
-    /// and that the tune did not measure them (1.4 wrote "measured +10% FPS" into every report).
+    /// What animation quality "Very low" and hidden hotkey icons save (see <see cref="GameTweaks"/>), without a number: the tune
+    /// measures it on each PC. Also what reports of tunes from before 1.9 say of them, which only offered them at the end (1.4
+    /// wrote "measured +10% FPS" into every report, a number from another PC).
     /// </summary>
     public const string AnimationQualityGain = "simpler animation of other players, less CPU work";
     public const string HotkeyIconsGain = "fewer HUD updates";
@@ -61,6 +61,9 @@ public static class GameSettingsKeys
     /// <summary>Hotkey HUD definitions (list).</summary>
     public const string CustomHotkeyDefinitions = "27CustomHotkeyDefinitions";
 
+    /// <summary>A hotkey definition's icon hidden (see <see cref="SetHotkeyAppearance"/>).</summary>
+    public const int HotkeyHidden = 2;
+
     /// <summary>Separator between list items in registry.txt lists.</summary>
     public const string ListSeparator = ";;`'.+=;;";
 
@@ -89,5 +92,32 @@ public static class GameSettingsKeys
             }
         }
         return (string.Join(ListSeparator, items), changed, total);
+    }
+
+    /// <summary>
+    /// Shows the icons in <paramref name="list"/> again that <paramref name="original"/> showed: every hidden definition gets
+    /// the appearance the same one had there. Hotkeys set up or changed since then are left as they are. Returns the new list
+    /// value and how many icons came back.
+    /// </summary>
+    public static (string Value, int Shown) RestoreHotkeyAppearance(string list, string original)
+    {
+        static string Same(string item) => AppearanceField.Replace(item, "");
+        static string? Appearance(string item) => AppearanceField.Match(item) is { Success: true } m ? m.Value[(m.Value.IndexOf(':') + 1)..].Trim() : null;
+        string hidden = HotkeyHidden.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var before = original.Split(ListSeparator).Where(x => Appearance(x) != null).ToList();
+        var items = list.Split(ListSeparator);
+        int shown = 0;
+        for (int i = 0; i < items.Length; i++)
+        {
+            if (Appearance(items[i]) is not { } now) continue;
+            int at = before.FindIndex(x => Same(x) == Same(items[i]));
+            if (at < 0) continue;
+            string was = Appearance(before[at])!;
+            before.RemoveAt(at);   // two hotkeys alike: each has its own
+            if (now != hidden || was == hidden) continue;
+            items[i] = AppearanceField.Replace(items[i], $"\"Apperance\":{was}");
+            shown++;
+        }
+        return (string.Join(ListSeparator, items), shown);
     }
 }

@@ -8,11 +8,12 @@ if (args.Length >= 2 && args[0] == "--write-session")
     // "disturbed" (a quiet PC with disturbed runs that are measured again), "startup" (launches that fail before the
     // benchmark starts: one by one, and a spell that leaves a setting not measured), "affinity" (a quick DX11 tune on
     // an i9-13900K that is 4% faster on its P-cores), "affinity-test" (the CPU affinity test on a Ryzen 7 7700), "screen" (a
-    // full tune of a game set to exclusive full screen, 10% faster borderless) or "screen-apitest" (the same, graphics API test).
+    // full tune of a game set to exclusive full screen, 10% faster borderless), "screen-apitest" (the same, graphics API test)
+    // or "game" (a full tune in which animation quality and the hotkey icons are measured, and win).
     string kind = args.Length > 2 ? args[2] : "quick";
-    if (kind is "screen" or "screen-apitest")
+    if (kind is "screen" or "screen-apitest" or "game")
     {
-        var sc = ScreenModeTests.Session(kind == "screen-apitest");
+        var sc = kind == "game" ? GameSettingsTests.Session() : ScreenModeTests.Session(kind == "screen-apitest");
         sc.SessionId = "simulated-" + kind;
         sc.SessionDir = args[1];
         sc.CreatedUtc = DateTime.UtcNow;
@@ -129,5 +130,6 @@ LineTests.All();
 SettingsTestTests.All();
 LimitTests.All();
 ScreenModeTests.All();
+GameSettingsTests.All();
 ReportTests.All();
 return T.Summary();

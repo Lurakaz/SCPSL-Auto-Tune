@@ -109,10 +109,8 @@ public sealed class RamExpoFix : Fix
     {
         var r = p.Ram;
         if (r.Modules.Count == 0) return new FixStatus(false, "unknown");
-        if (r.IsDdr5 && r.ConfiguredSpeed <= 4800)
-            return new FixStatus(true, $"DDR5-{r.ConfiguredSpeed}", "likely EXPO/XMP off or failed memory training");
-        if (r.PartNumberSpeed > 0 && r.ConfiguredSpeed < r.PartNumberSpeed - 100)
-            return new FixStatus(true, $"{r.ConfiguredSpeed} MT/s", $"part number suggests {r.PartNumberSpeed}");
+        if (r.BelowRated is int rated)
+            return new FixStatus(true, $"{r.Type}-{r.ConfiguredSpeed}", rated > 0 ? $"the sticks are made for {rated}" : "likely EXPO/XMP off or failed memory training");
         return new FixStatus(false, $"{r.Type}-{r.ConfiguredSpeed}", "at rated speed");
     }
 }

@@ -1004,6 +1004,7 @@ public sealed class ConsoleUi : ITunerUi, IDisposable
             "affinity-screen" or "priority-screen" or "bg-screen" or "spin-screen" or "affinity-test-screen" => "",
             _ when ConfigText.IsInformational(c.Phase) => "",   // informational: the tuner or the command says what it means
             _ when c.Winner != null => "switches to " + ConfigText.Change(c.Baseline, c.Winner),
+            Tuner.GameSettingsPhase => "keeps your game settings",
             _ => "keeps " + (c.Candidates.Select(x => ConfigText.Kept(c.Baseline, x.Config)).FirstOrDefault(k => k != null) ?? "the current setting"),
         };
         if (outcome.Length > 0)

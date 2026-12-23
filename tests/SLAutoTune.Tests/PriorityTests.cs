@@ -119,7 +119,7 @@ public static class PriorityTests
 
         T.Run("the tune's check: no effect costs one quick round most of the time", () =>
         {
-            int fullComparisons = 0, wins = 0, n = 40;
+            int fullComparisons = 0, wins = 0, slower = 0, n = 40;
             for (int i = 0; i < n; i++)
             {
                 var state = NewState(ProfileTests.Ryzen7600X());
@@ -127,9 +127,11 @@ public static class PriorityTests
                 Run(Opts(), state, e);
                 if (state.Comparisons.Any(c => c.Phase == "priority")) fullComparisons++;
                 if (state.Priority!.Outcome == AffinityOutcome.Faster) wins++;
+                if (state.Priority.Outcome == AffinityOutcome.Slower) slower++;
                 T.True(PriorityLaunches(e) >= 1, "measured");
             }
             T.True(wins <= 2, $"no false wins ({wins}/{n})");
+            T.True(slower <= 3, $"nor called slower by chance, which would advise against Game priority ({slower}/{n})");
             T.True(fullComparisons <= n * 0.7, $"a full comparison in {fullComparisons}/{n}");
         });
 

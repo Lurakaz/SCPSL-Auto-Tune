@@ -66,6 +66,8 @@ public sealed class BenchContext
     public string? PriorityLeftToOther { get; set; }
     /// <summary>What may have set it (<see cref="PriorityLeftToOther"/>): "Process Lasso (running)" and the like, or "".</summary>
     public string PriorityLeftBy { get; set; } = "";
+    /// <summary>The console has said that Vulkan runs without capture layers (once a session; see BenchRunner.WithoutLayers).</summary>
+    public bool LayersKeptOutSaid { get; set; }
 
     private StatusLogTail? _serverTail;
     private string _serverState = "";

@@ -135,6 +135,44 @@ public static class StatsTests
             T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(1.6, 0.2), D(1.5, 2.2), D(1.3, 1.0), D(1.5, 1.2) }, pc).Verdict, "four rounds of +1.5% win");
         });
 
+        T.Run("a small gain counts once it is certain: better in every round by more than its margins", () =>
+        {
+            // The i7-14700K from the report: 4 job workers vs 6, four rounds at 0.5% noise, margins 0.71% and 2.22%. The
+            // thresholds alone (+1.1%: the session had not shown yet how quiet the PC is) left it a tie.
+            var four = new[] { D(1.01, 4.7), D(0.95, 3.5), D(0.71, 0.5), D(0.72, 3.7) };
+            var pc = new DecisionOptions { NoiseAvgPct = 0.53, NoiseLow1Pct = 1.66, MarginAvgPct = 0.71, MarginLow1Pct = 2.22, MaxCertainRounds = 6 };
+            var r = DecisionRule.Decide(four, pc);
+            T.Eq(Verdict.Win, r.Verdict, "certain on both figures");
+            T.True(r.Reason.StartsWith(DecisionRule.CertainReason, StringComparison.Ordinal) && r.Reason.Contains("all 4 rounds", StringComparison.Ordinal), r.Reason);
+            T.Eq(Verdict.Tie, DecisionRule.Decide(four, pc with { MarginAvgPct = null, MarginLow1Pct = null }).Verdict, "without the margins: a tie, as before");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(four, pc with { ConfirmMarginalWins = false }).Verdict, "--strict-spec-rule: a tie");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(1.01, 4.7), D(0.95, 3.5), D(-0.1, -0.5), D(1.5, 3.7) }, pc).Verdict, "one slower round: not certain");
+            T.True(DecisionRule.Decide(four.Take(2).ToList(), pc with { MarginAvgPct = 0.9, MarginLow1Pct = 3.1 }).Verdict == Verdict.NeedExtraRound, "never on two rounds");
+            // One figure alone needs 1.3 times its margin, and the other one may not have paid for it.
+            T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(1.0, 0.4), D(0.9, -0.2), D(1.0, 0.9) }, pc with { MarginAvgPct = 0.7 }).Verdict, "the average alone: +0.97% at a margin of 0.7%");
+            T.True(DecisionRule.Decide(new[] { D(0.9, 0.4), D(0.8, -0.2), D(0.9, 0.9) }, pc with { MarginAvgPct = 0.7 }).Verdict != Verdict.Win, "+0.87% is not 1.3 times 0.7%");
+            T.True(DecisionRule.Decide(new[] { D(1.0, -1.4), D(0.9, -0.8), D(1.0, -1.2) }, pc with { MarginAvgPct = 0.7 }).Verdict != Verdict.Win, "1% lows 1.1% worse: no win for a gain this small");
+            T.Eq(Verdict.Win, DecisionRule.Decide(new[] { D(0.1, 3.1), D(-0.2, 2.8), D(0.2, 3.3) }, pc with { MarginLow1Pct = 2.3 }).Verdict, "the 1% lows alone, the average about the same");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(-0.6, 3.1), D(-0.7, 2.8), D(-0.5, 3.3) }, pc with { MarginLow1Pct = 2.3 }).Verdict, "not when the average pays for it");
+        });
+
+        T.Run("a gain that is nearly certain gets two more rounds, up to six", () =>
+        {
+            // 5 job workers vs 6 in that PC's earlier tune: +0.8% and +4% in both rounds, and no third one.
+            var pc = new DecisionOptions { NoiseAvgPct = 0.5, NoiseLow1Pct = 2.6, MarginAvgPct = 0.86, MarginLow1Pct = 4.5, MaxCertainRounds = 6 };
+            var two = new[] { D(0.78, 4.2), D(0.88, 3.9) };
+            var r = DecisionRule.Decide(two, pc);
+            T.True(r is { Verdict: Verdict.NeedExtraRound, ExtraRounds: 2 }, r.Reason);
+            T.True(r.Reason.StartsWith("close", StringComparison.Ordinal) && r.Reason.Contains("beyond chance", StringComparison.Ordinal), r.Reason);
+            T.Eq(Verdict.Tie, DecisionRule.Decide(two, pc with { MaxCertainRounds = 3 }).Verdict, "no room for two more");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(two, pc with { EscalateNearMisses = false }).Verdict, "not in the phases without near misses");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(0.3, 2.3), D(0.36, 0.5) }, pc).Verdict, "+0.33% is a third of its margin: enough rounds");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(new[] { D(0.78, -2), D(0.88, 1) }, pc).Verdict, "1% lows worse: no more rounds");
+            var four = new[] { D(0.78, 1.2), D(0.5, 0.9), D(0.6, 0.4), D(0.4, 1.0) };
+            T.Eq(Verdict.NeedExtraRound, DecisionRule.Decide(four, pc with { MarginAvgPct = 0.7, MarginLow1Pct = 3.0 }).Verdict, "four rounds, +0.57% at a margin of 0.7%: two more");
+            T.Eq(Verdict.Tie, DecisionRule.Decide(four.Concat(new[] { D(0.1, 0.2), D(0.2, 0.3) }).ToList(), pc with { MarginAvgPct = 0.58, MarginLow1Pct = 2.5 }).Verdict, "six rounds are the end");
+        });
+
         T.Run("noise estimate: interpolated baselines and candidate spreads with exact weights", () =>
         {
             // A straight-line drift is no noise at all.

@@ -266,6 +266,99 @@ public static class Experiments
     }
 
     /// <summary>
+    /// A PC from users' tunes as a simulation: what each setting measured there (percent of average FPS and of the 1% lows
+    /// against the values in the middle, the means over its rounds) and its noise per run.
+    /// </summary>
+    public sealed record PlayerPc(string Name, CpuInfo Cpu, GraphicsApi Api, NoiseModel Noise, Dictionary<int, (double Avg, double Low)> Workers,
+        (double Avg, double Low) Stock, (double Avg, double Low) OtherApis)
+    {
+        /// <summary>The settings' real difference against the best worker count's reference, in percent.</summary>
+        public (double Avg, double Low) Effect(TuneConfig c, Dictionary<string, string?>? had = null)
+        {
+            if (c.IsStock) return Stock;
+            if (c.IsCurrent) return had == null ? Stock : Workers[int.Parse(had[ManagedKeys.JobWorkerCount]!, CultureInfo.InvariantCulture)];
+            var w = Workers.TryGetValue(c.Workers, out var x) ? x : (-3.0, -2.0);
+            // Split graphics jobs and the render thread alone were slower on every PC that measured them with DirectX 12.
+            var m = c.ThreadingMode == 6 ? (-4.2, 1.5) : c.GfxJobs == 0 ? (-7.0, -5.0) : (0.0, 0.0);
+            var a = c.Api == Api ? (0.0, 0.0) : OtherApis;
+            return (w.Item1 + m.Item1 + a.Item1, w.Item2 + m.Item2 + a.Item2);
+        }
+
+        public (double, double, double) Truth(TuneConfig c, Dictionary<string, string?>? had = null)
+        {
+            var (a, l) = Effect(c, had);
+            return (120 * (1 + a / 100), 76 * (1 + l / 100), 60 * (1 + l / 100));
+        }
+    }
+
+    /// <summary>Noise of <paramref name="avg"/>% per run, 1% lows of about <paramref name="low"/>% that move with it in part.</summary>
+    private static NoiseModel Real(double avg, double low) =>
+        new(string.Create(CultureInfo.InvariantCulture, $"{avg:0.0}/{low:0.0}%"), avg / 100, Math.Sqrt(Math.Max(0, low * low - 0.25 * avg * avg)) / 100, 0.05, false, _ => 1.0);
+
+    public static PlayerPc[] PlayerPcs() => new[]
+    {
+        // Two tunes, 21 rounds: fewer workers than the start of 1.8 (6) are better.
+        new PlayerPc("i7-14700K, DX12", AffinityTests.I13900K(), GraphicsApi.DX12, Real(0.5, 1.6),
+            new() { [2] = (-1.5, -1), [3] = (0.5, 2.0), [4] = (0.8, 3.0), [5] = (0.6, 2.7), [6] = (0, 0), [7] = (-0.9, 0), [8] = (-2.3, -0.4) }, (-11, -5.5), (-10, -5)),
+        new PlayerPc("7800X3D, DX11", AffinityTests.R7800X3D(2), GraphicsApi.DX11, Real(1.2, 1.6),
+            new() { [2] = (-0.4, -0.4), [3] = (0, 0), [4] = (-1.0, -1.1), [5] = (-1.1, -1.5), [6] = (-3, -3) }, (-8, -7), (-6.5, -7)),
+        new PlayerPc("7700 no SMT, DX11", AffinityTests.R7700(1), GraphicsApi.DX11, Real(0.8, 1.1),
+            new() { [2] = (-1.2, -0.8), [3] = (0.1, -0.3), [4] = (0, 0), [5] = (-0.3, -0.6), [6] = (0.3, -0.6), [7] = (-1.5, -1.5) }, (-2.3, -1.3), (-3, -5)),
+        new PlayerPc("5600X, DX11", ProfileTests.Cpu("AMD Ryzen 5 5600X 6-Core Processor", CpuVendor.Amd, Enumerable.Repeat((2, (byte)0), 6).ToArray(), new[] { (0, 6, 32) }),
+            GraphicsApi.DX11, Real(0.8, 1.9), new() { [2] = (0, 0), [3] = (0.8, 1.5), [4] = (0.3, 0.8), [5] = (-0.5, -0.5) }, (-5, -5), (-1.5, -5)),
+        new PlayerPc("13900KS no HT, DX11", AffinityTests.I13900K(1), GraphicsApi.DX11, Real(0.55, 0.9),
+            new() { [2] = (-4.2, -4.5), [3] = (-3.4, -3.2), [4] = (-1.6, -1.1), [5] = (0, 0), [6] = (-0.3, 0.2), [7] = (-1, -1) }, (-2, -2), (-2, -8)),
+    };
+
+    /// <summary>
+    /// Whole tunes on <see cref="PlayerPcs"/> ('--experiment players [n]'), with the rule as it was and as it is: what they end
+    /// with, how far that is from the best (average FPS and 1% lows), and the runs they take; on a game that was never tuned,
+    /// and on one with an earlier tune's result (the start of 1.8).
+    /// </summary>
+    public static void Players(int n)
+    {
+        foreach (var pc in PlayerPcs())
+        {
+            var profile = AffinityTests.Prof(pc.Cpu);
+            var best = pc.Workers.Values.MaxBy(v => v.Avg + 0.25 * v.Low);
+            foreach (var had in new[] { false, true })
+            {
+                var start = PriorRules.For(pc.Api, profile).Config;
+                int hadWorkers = pc.Api == GraphicsApi.DX12 ? 6 : start.Workers;
+                var values = had
+                    ? KeepTests.File((ManagedKeys.GfxEnableGfxJobs, "1"), (ManagedKeys.GfxThreadingMode, "3"), (ManagedKeys.JobWorkerCount, hadWorkers.ToString(CultureInfo.InvariantCulture)),
+                        (ManagedKeys.BackgroundJobWorkerCount, "2"), (ManagedKeys.JobSystemWaitSpinTimeNs, "500000"), (ManagedKeys.JobBatching, start.JobBatching.ToString(CultureInfo.InvariantCulture)))
+                    : KeepTests.StockFile();
+                foreach (var (name, d) in new[] { ("before", DecisionOptions.Before), ("now", new DecisionOptions()) })
+                foreach (var mode in new[] { TuneMode.Quick, TuneMode.Full })
+                {
+                    var counts = new SortedDictionary<string, int>();
+                    double avg = 0, low = 0, runs = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        var exec = new SimExecutor(c => pc.Truth(c, had ? values : null), pc.Noise, 130000 + i);
+                        var state = new TuneState { SessionId = "pc", Profile = profile };
+                        var res = new Tuner(Opts(d) with
+                        {
+                            Api = mode == TuneMode.Full ? ApiChoice.Auto : QuickApi.ToChoice(pc.Api), CurrentApi = pc.Api, Mode = mode, AssumeYes = true, CurrentValues = values, BaseExtraValues = values,
+                        }, state, exec, new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+                        var f = res.Final;
+                        string what = f.IsStock ? "stock" : f.IsCurrent ? $"kept {hadWorkers}" : $"w{f.Workers}" + (f.Api != pc.Api ? " " + f.Api.Id() : "") + (f.ThreadingMode != 3 ? " m" + f.ThreadingMode : "");
+                        counts[what] = counts.GetValueOrDefault(what) + 1;
+                        var (a, l) = pc.Effect(f, had ? values : null);
+                        avg += best.Avg - a;
+                        low += best.Low - l;
+                        runs += exec.MeasuredRuns;
+                    }
+                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"{pc.Name,-20} {(had ? "tuned before" : "stock before"),-12} {mode,-5} {name,-6} behind the best {avg / n:0.00}% avg {low / n:0.00}% lows | runs {runs / n,4:0.0} | ") +
+                        string.Join(", ", counts.OrderByDescending(kv => kv.Value).Take(6).Select(kv => $"{kv.Key} {100.0 * kv.Value / n:0}%")));
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Simulated tune lengths ('--experiment durations [n]'): the default tunes (CPU affinity check where the CPU gets
     /// one, high priority check in the full tune; rows ending in "-": without them) on several CPUs, 1% noise,
     /// <see cref="SLAutoTune.Core.Util.BenchScene.RunMinutes"/> a launch, on the reference PC's truth and on one where
@@ -280,8 +373,14 @@ public static class Experiments
         };
         var truths = new (string Name, Func<TuneConfig, (double, double, double)> Truth)[]
         {
-            // Borderless full screen (the rows with "+b"): 10% faster with DirectX 11 here, the same in the other truth.
-            ("reference PC", c => SimulationTests.ReferenceTruth(c) is var (a, l, l01) && c.Borderless ? (a * 1.10, l * 1.05, l01 * 1.05) : SimulationTests.ReferenceTruth(c)),
+            // Borderless full screen (the rows with "+b"): 10% faster with DirectX 11 here, the same in the other truth. The two
+            // game settings (the rows with "+g"): 7% each here, nothing in the other truth.
+            ("reference PC", c =>
+            {
+                var (a, l, l01) = SimulationTests.ReferenceTruth(c with { Tweaks = GameTweak.None });
+                double g = Math.Pow(1.07, GameTweaks.Each(c.Tweaks).Count()), b = c.Borderless ? 1.10 : 1;
+                return (a * g * b, l * g * (1 + (b - 1) / 2), l01 * g * (1 + (b - 1) / 2));
+            }),
             ("nothing wins", c => c.IsStock ? (97.0, 58.0, 40.0) : (100.0, 60.0, 40.0)),
         };
         var all = new Dictionary<string, List<double>>();
@@ -298,6 +397,8 @@ public static class Experiments
                          ("full on DX11", TuneMode.Full, ApiChoice.Auto, null, true, false),
                          ("quick DX11 +b", TuneMode.Quick, ApiChoice.DX11, null, true, false),
                          ("full on DX11 +b", TuneMode.Full, ApiChoice.Auto, null, true, false),
+                         ("quick DX11 +g", TuneMode.Quick, ApiChoice.DX11, null, true, false),
+                         ("full on DX11 +g", TuneMode.Full, ApiChoice.Auto, null, true, false),
                          ("quick DX11 -", TuneMode.Quick, ApiChoice.DX11, null, false, false),
                          ("quick VKvDX11 -", TuneMode.Quick, ApiChoice.Auto, GraphicsApi.Vulkan, false, false),
                          ("quick Vulkan -", TuneMode.Quick, ApiChoice.Vulkan, GraphicsApi.Vulkan, false, false),
@@ -321,6 +422,7 @@ public static class Experiments
                                 AffinityCheck = checks ? AffinityCheck.Auto : AffinityCheck.Off, PriorityCheck = checks,
                                 Extras = extras ? ExtrasSelection.AllParams : ExtrasSelection.Default,
                                 TryBorderless = label.EndsWith("+b", StringComparison.Ordinal),
+                                TryTweaks = label.EndsWith("+g", StringComparison.Ordinal) ? GameTweak.Animation | GameTweak.HotkeyIcons : GameTweak.None,
                             },
                             state, exec, new SilentUi(), new NullStore())
                         .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
@@ -379,6 +481,11 @@ public static class Experiments
         if (args.Length > 1 && args[1] == "durations")
         {
             Durations(args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 40);
+            return;
+        }
+        if (args.Length > 1 && args[1] == "players")
+        {
+            Players(args.Length > 2 ? int.Parse(args[2], CultureInfo.InvariantCulture) : 300);
             return;
         }
         if (args.Length > 1 && args[1] == "workers")

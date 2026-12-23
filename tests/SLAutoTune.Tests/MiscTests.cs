@@ -180,6 +180,20 @@ public static class MiscTests
             var screen = Cand(vk with { JobBatching = 0 }, false, (-2.0, -3.0));
             screen.Decision = screen.Decision with { Reason = "no gain in the quick check" };
             T.Eq("one quick round: not worth a full comparison", R(screen), "screen");
+            // One round of a setting without any effect is often 1.5% slower: only more than its margin is called slower.
+            string Word() => SLAutoTune.Core.Report.ConfigText.Verdict(rec, screen).Word;
+            T.Eq("SLOWER", Word(), "-2.0% in a session that did not record margins");
+            screen.MarginAvgPct = 2.4;
+            T.Eq("NO GAIN", Word(), "-2.0% within a margin of 2.4%");
+            screen.MarginAvgPct = 1.2;
+            T.Eq("SLOWER", Word(), "-2.0% on a quiet PC");
+            screen.Rounds[0] = screen.Rounds[0] with { DAvgPct = -1.4 };
+            T.Eq("NO GAIN", Word(), "-1.4% is too little to matter, also when it is certain");
+            rec.Phase = "mode";
+            var smoother = Cand(vk with { ThreadingMode = 3 }, false, (-0.5, 9.0), (0.2, 8.0));
+            T.Eq("SMOOTHER", SLAutoTune.Core.Report.ConfigText.Verdict(rec, smoother).Word, "won by its 1% lows, the average a little lower");
+            T.Eq("smoother: 1% lows at least 4% better in both rounds", R(smoother), "and why");
+            T.Eq("FASTER", SLAutoTune.Core.Report.ConfigText.Verdict(rec, Cand(vk with { ThreadingMode = 3 }, false, (3.0, 6.0), (2.5, 5.0))).Word, "won by its average");
             rec.Phase = "workers";
             T.True(SLAutoTune.Core.Report.ConfigText.Explain(rec, Cand(vk with { Workers = 5 }, false, (-2.0, -1.0), (-3.0, -2.0))).EndsWith("(-2.5% avg, -1.5% 1% lows)"), "explain adds the means");
         });

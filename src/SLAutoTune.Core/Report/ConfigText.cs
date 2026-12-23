@@ -40,6 +40,7 @@ public static class ConfigText
     {
         string text = DescribeSettings(c);
         if (c.Borderless) text += ", " + ScreenModes.Words(ScreenMode.Borderless);
+        if (c.Tweaks != GameTweak.None) text += ", " + GameTweaks.Words(c.Tweaks);
         if (c.AffinityMask != 0) text += ", " + AffinityWords(c.AffinityMask);
         if (c.HighPriority) text += ", " + PriorityWords(true);
         return string.IsNullOrEmpty(c.GameSettings) ? text : text + ", game settings: " + GameVideoSettings.Words(c.GameSettings);
@@ -100,6 +101,7 @@ public static class ConfigText
         if (settings != "same settings") parts.Add(settings);
         // With another graphics API only when it is borderless: Vulkan always is, and DirectX 12 runs the same in both.
         if (c.Borderless != b.Borderless && (c.Borderless || c.Api == b.Api)) parts.Add(ScreenWords(c));
+        if (c.Tweaks != b.Tweaks) parts.Add(TweakWords(b, c));
         if (c.AffinityMask != b.AffinityMask) parts.Add(AffinityWords(c.AffinityMask, brief));
         if (c.HighPriority != b.HighPriority) parts.Add(PriorityWords(c.HighPriority, brief));
         if ((c.GameSettings ?? "") != (b.GameSettings ?? ""))
@@ -113,12 +115,40 @@ public static class ConfigText
     /// </summary>
     public static string ScreenWords(TuneConfig c) => ScreenModes.Words(c.Borderless ? ScreenMode.Borderless : ScreenMode.Exclusive);
 
+    /// <summary>
+    /// How <paramref name="c"/>'s game settings differ from <paramref name="b"/>'s: "hotkey icons hidden", "your own animation
+    /// quality" (where only <paramref name="b"/> sets it).
+    /// </summary>
+    private static string TweakWords(TuneConfig b, TuneConfig c)
+    {
+        var parts = new List<string>();
+        if ((c.Tweaks & ~b.Tweaks) is var sets && sets != GameTweak.None) parts.Add(GameTweaks.Words(sets));
+        if ((b.Tweaks & ~c.Tweaks) is var yours && yours != GameTweak.None) parts.Add("your own " + GameTweaks.Names(yours));
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// What Northwood's stock config and your settings kept of yours in the final check against <paramref name="tuned"/>: "in
+    /// exclusive full screen", "with your own animation quality", both, or "" when nothing outside boot.config differs.
+    /// </summary>
+    public static string AsYouHadIt(TuneConfig tuned)
+    {
+        var parts = new List<string>();
+        if (tuned.Borderless) parts.Add("in " + ScreenModes.Words(ScreenMode.Exclusive));
+        if (tuned.Tweaks != GameTweak.None) parts.Add("with your own " + GameTweaks.Names(tuned.Tweaks));
+        return string.Join(" and ", parts);
+    }
+
+    /// <summary>"Northwood's stock boot.config", or "Northwood's stock settings" when <paramref name="tuned"/> also changes settings of the game.</summary>
+    public static string StockWords(TuneConfig tuned)
+        => AsYouHadIt(tuned).Length > 0 ? "Northwood's stock settings" : "Northwood's stock boot.config";
+
     private static string SettingsChange(TuneConfig b, TuneConfig c, bool brief)
     {
         if (c.IsStock && !b.IsStock) return "Northwood's stock config";
         if (c.IsCurrent && !b.IsCurrent) return "your boot.config as it is";
         bool bPlain = !b.IsStock && !b.IsCurrent, cPlain = !c.IsStock && !c.IsCurrent;
-        if (!bPlain && cPlain) return brief ? (c with { AffinityMask = 0, HighPriority = false, Borderless = false }).ShortName : DescribeSettings(c);
+        if (!bPlain && cPlain) return brief ? (c with { AffinityMask = 0, HighPriority = false, Borderless = false, Tweaks = GameTweak.None }).ShortName : DescribeSettings(c);
         var parts = new List<string>();
         if (c.Api != b.Api)
         {
@@ -166,6 +196,7 @@ public static class ConfigText
         if (c.BackgroundWorkers != b.BackgroundWorkers) parts.Add($"{b.BackgroundWorkers} background workers");
         if (c.SpinTimeNs != b.SpinTimeNs) parts.Add("spin wait " + SpinWords(b.SpinTimeNs));
         if (c.Borderless != b.Borderless) parts.Add(ScreenWords(b));
+        if (c.Tweaks != b.Tweaks) parts.Add(TweakWords(c, b));
         return parts.Count == 0 ? null : string.Join(", ", parts);
     }
 
@@ -211,6 +242,7 @@ public static class ConfigText
     public static string PhaseName(string phase) => phase switch
     {
         Tuner.ScreenPhase => "Screen mode",
+        Tuner.GameSettingsPhase => "Game settings",
         "api" => "Graphics API",
         "workers" => "Job workers",
         "workers-recheck" => "Job workers (re-check)",
@@ -255,8 +287,9 @@ public static class ConfigText
         => phase is "bench" or "apitest" or "affinity" or "affinity-test" or "affinity-confirm" or "priority" or "priority-test";
 
     /// <summary>
-    /// Short verdict for a candidate of a finished comparison. In inverted comparisons (final check, combined check)
-    /// the verdict is about the baseline: FASTER means the tuned config beat this candidate.
+    /// Short verdict for a candidate of a finished comparison: SMOOTHER for a win by the 1% lows, whose average may even be a
+    /// little lower. In inverted comparisons (final check, combined check) the verdict is about the baseline: FASTER means
+    /// the tuned config beat this candidate.
     /// </summary>
     public static (string Word, Tone Tone) Verdict(ComparisonRecord rec, CandidateResult c)
     {
@@ -264,21 +297,23 @@ public static class ConfigText
         if (IsScreen(rec.Phase))
         {
             if (c.Decision.Reason.StartsWith("promising", StringComparison.Ordinal)) return ("PROMISING", Tone.Good);
-            return c.Decision.MeanAvgPct <= -1.5 ? ("SLOWER", Tone.Bad) : ("NO GAIN", Tone.Neutral);
+            return c.SlowerInQuickRound ? ("SLOWER", Tone.Bad) : ("NO GAIN", Tone.Neutral);
         }
+        string won = IsSmootherWin(c.Decision) ? "SMOOTHER" : "FASTER";
         if (c.DecisionIsInverted)
         {
             return c.Decision.Verdict switch
             {
-                Stats.Verdict.Win => ("FASTER", Tone.Good),
+                Stats.Verdict.Win => (won, Tone.Good),
                 Stats.Verdict.Loss => ("SLOWER", Tone.Bad),
                 _ => ("NO CLEAR DIFFERENCE", Tone.Neutral),
             };
         }
         if (IsWorseLowsStop(c.Decision)) return ("WORSE 1% LOWS", Tone.Bad);
+        if (IsNotFasterStop(c.Decision)) return ("NO GAIN", Tone.Neutral);
         return c.Decision.Verdict switch
         {
-            Stats.Verdict.Win => ("FASTER", Tone.Good),
+            Stats.Verdict.Win => (won, Tone.Good),
             Stats.Verdict.Loss => ("SLOWER", Tone.Bad),
             Stats.Verdict.NeedExtraRound => ("UNDECIDED", Tone.Neutral),
             _ => ("NO CLEAR GAIN", Tone.Neutral),
@@ -288,6 +323,22 @@ public static class ConfigText
     /// <summary>A candidate stopped after its first round (see Tuner.Futile): its decision's reason says why.</summary>
     public static bool IsEarlyStop(DecisionResult d)
         => d.Verdict == Stats.Verdict.Loss && d.Reason.StartsWith("clearly ", StringComparison.Ordinal) && d.Reason.Contains("in the first round", StringComparison.Ordinal);
+
+    /// <summary>Stopped after its first round because it was not faster in it, by too little to call it slower (see Tuner.Futile).</summary>
+    public static bool IsNotFasterStop(DecisionResult d)
+        => d.Verdict == Stats.Verdict.Tie && (d.Reason.StartsWith("not faster in the first round", StringComparison.Ordinal) || IsHardlyFasterStop(d));
+
+    /// <summary>Stopped after its first round because its gain was too small to change what the player sees for it (the game settings step).</summary>
+    public static bool IsHardlyFasterStop(DecisionResult d)
+        => d.Verdict == Stats.Verdict.Tie && d.Reason.StartsWith("hardly faster in the first round", StringComparison.Ordinal);
+
+    /// <summary>A gain below the usual thresholds that is certain all the same (see <see cref="DecisionOptions.MarginAvgPct"/>).</summary>
+    public static bool IsCertainWin(DecisionResult d)
+        => d.Verdict == Stats.Verdict.Win && d.Reason.StartsWith(DecisionRule.CertainReason, StringComparison.Ordinal);
+
+    /// <summary>A win by better 1% lows (at least 4% in nearly every round, or a smaller gain there that is certain), not by the average.</summary>
+    public static bool IsSmootherWin(DecisionResult d)
+        => d.Verdict == Stats.Verdict.Win && (d.Reason.StartsWith("1% low", StringComparison.Ordinal) || (IsCertainWin(d) && d.Reason.Contains(": 1% low", StringComparison.Ordinal)));
 
     /// <summary>Decided after its first round as clearly faster (see Tuner.Settled): its decision's reason says so.</summary>
     public static bool IsEarlyWin(DecisionResult d)
@@ -317,6 +368,11 @@ public static class ConfigText
         double minGain = o.MinGainPct * o.AvgScale, maxLowLoss = o.MaxLow1LossPct * o.LowScale, lowsWin = o.LowsWinPct * o.LowScale;
         string Of(int k) => k == n ? (n == 2 ? "both rounds" : $"all {n} rounds") : $"{k} of {n} rounds";
         bool lowsRule = d.Reason.StartsWith("1% low", StringComparison.Ordinal);
+        // Small but certain: which figure carries it, in how many rounds.
+        bool bySmoothness = d.Reason.Contains(": 1% lows better in ", StringComparison.Ordinal);
+        string? certain = !IsCertainWin(d) ? null
+            : bySmoothness ? $"smoother in {Of(c.Rounds.Count(r => (c.DecisionIsInverted ? -r.DLow1Pct : r.DLow1Pct) > 0))}: a small gain, but certain"
+            : $"faster in {Of(c.Rounds.Count(r => (c.DecisionIsInverted ? -r.DAvgPct : r.DAvgPct) > 0))}: a small gain, but certain";
         if (c.DecisionIsInverted)
         {
             // The rounds are the candidate's; the tuned config (the baseline) was faster where the candidate was slower.
@@ -325,6 +381,10 @@ public static class ConfigText
             string who = rec.Phase == "extras-check" ? "with the fine-tuning settings the game is" : "the tuned config is";
             return d.Verdict switch
             {
+                Stats.Verdict.Win when c.WithEarlier is { } p =>
+                    $"{who} faster: a small gain, but certain with the {p.Earlier} round{(p.Earlier == 1 ? "" : "s")} measured before " +
+                    $"({PctPm(p.AvgPct, p.MarginAvgPct)} avg, {PctPm(p.Low1Pct, p.MarginLow1Pct)} 1% lows over all {p.Rounds})",
+                Stats.Verdict.Win when certain != null => $"{who} {certain}",
                 Stats.Verdict.Win when lowsRule => $"{who} smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(tunedSmoother)}",
                 Stats.Verdict.Win => $"{who} faster in {Of(tunedFaster)}",
                 Stats.Verdict.Loss => $"{who} slower in every round",
@@ -340,9 +400,12 @@ public static class ConfigText
         // Stopped after one round: the reason names the numbers too, the console shows them; just what it was.
         if (IsEarlyStop(d))
             return IsWorseLowsStop(d) ? "much worse 1% lows in the first round, so no more rounds" : "clearly slower in the first round, so no more rounds";
+        if (IsHardlyFasterStop(d)) return "hardly faster in the first round: not worth changing what you see";
+        if (IsNotFasterStop(d)) return "not faster in the first round, so it could not win any more" + keep;
         if (IsEarlyWin(d)) return "clearly faster in the first round, so one was enough";
         return d.Verdict switch
         {
+            Stats.Verdict.Win when certain != null => certain,
             Stats.Verdict.Win when lowsRule => $"smoother: 1% lows at least {lowsWin.ToString("0.#", Ci)}% better in {Of(smoother)}",
             Stats.Verdict.Win => $"faster in {Of(faster)}",
             Stats.Verdict.Loss => "slower in every round",
@@ -358,6 +421,9 @@ public static class ConfigText
             _ when o.LowScale > 1 && d.MeanLow1Pct >= o.LowsWinPct && c.Rounds.Count(r => r.DLow1Pct >= o.LowsWinPct) >= required &&
                    d.MeanAvgPct >= o.LowsWinAvgFloorPct * o.AvgScale =>
                 $"smoother, but within this PC's run-to-run noise of the 1% lows (about {NoiseLow(rec)}% per run)" + keep,
+            // Beyond the margin the report shows beside it: a difference, not noise, but too small a one to act on.
+            _ when c.MarginAvgPct is double m && d.MeanAvgPct <= -m => "a little slower" + keep,
+            _ when c.MarginAvgPct is double m && d.MeanAvgPct >= m => "a little faster, but too little to count" + keep,
             _ => "within run-to-run noise" + keep,
         };
     }
@@ -371,6 +437,8 @@ public static class ConfigText
     {
         string reason = Reason(rec, c);
         if (c.FailReason != null || c.Rounds.Count == 0) return reason;
+        // The figures behind it are in the reason: these rounds and the ones before.
+        if (c.WithEarlier != null) return reason;
         string who = !c.DecisionIsInverted || c.Decision.Verdict is Stats.Verdict.Win or Stats.Verdict.Loss ? ""
             : rec.Phase == "extras-check" ? " with the fine-tuning settings" : " for the tuned config";
         return $"{reason} ({PctPm(c.Decision.MeanAvgPct, c.MarginAvgPct)} avg, {PctPm(c.Decision.MeanLow1Pct, c.MarginLow1Pct)} 1% lows{who})";
@@ -388,7 +456,9 @@ public static class ConfigText
         string r = c.Decision.Reason;
         if (r.StartsWith("marginal", StringComparison.Ordinal)) return $"{what}: a small gain ({avg} avg); one confirming round before it counts";
         if (r.StartsWith("close", StringComparison.Ordinal))
-            return $"{what}: faster in every round ({avg} avg), just under what this PC's noise needs; two more rounds decide";
+            return r.Contains("beyond chance", StringComparison.Ordinal)
+                ? $"{what}: faster in every round ({avg} avg), by nearly more than chance; two more rounds show whether it is real"
+                : $"{what}: faster in every round ({avg} avg), just under what this PC's noise needs; two more rounds decide";
         return $"{what}: the two rounds disagree ({avg} avg); one more round decides";
     }
 

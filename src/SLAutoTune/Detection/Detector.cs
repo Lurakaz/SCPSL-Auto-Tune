@@ -245,6 +245,9 @@ public static unsafe class Detector
         {
             gi.Limits = FrameLimits.Read(registry);
             gi.Screen = ScreenModes.Read(registry);
+            var settings = RegistryTxtDocument.Parse(registry);
+            gi.Tweaks = GameTweaks.Read(settings);
+            gi.VideoSettings = GameVideoSettings.Named(settings);
         }
         var log = PlayerLogParser.ParseFile(AppPaths.PlayerLogDefault);
         gi.UnityVersion = log.UnityVersion;

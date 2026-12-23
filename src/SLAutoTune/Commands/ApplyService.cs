@@ -4,7 +4,10 @@ using SLAutoTune.UI;
 
 namespace SLAutoTune.Commands;
 
-/// <summary>Writes a config's managed keys in place and the API (and borderless full screen) into registry.txt, with a timestamped backup.</summary>
+/// <summary>
+/// Writes a config's managed keys in place and the API (with borderless full screen and the game settings it sets) into
+/// registry.txt, with a timestamped backup.
+/// </summary>
 public static class ApplyService
 {
     public sealed record ApplyResult(List<string> Changes, string BackupDir);
@@ -53,7 +56,14 @@ public static class ApplyService
             screen = SetBorderless(rd, out screenBefore);
             if (screen != null) regAfter = rd.ToBytes();
         }
-        if (apiChanged || screen != null) files.WriteRegistry(regAfter);
+        var tweaked = new List<string>();
+        if (cfg.Tweaks != GameTweak.None)
+        {
+            var rd = RegistryTxtDocument.Parse(regAfter);
+            tweaked = GameTweaks.Apply(rd, cfg.Tweaks);
+            if (tweaked.Count > 0) regAfter = rd.ToBytes();
+        }
+        if (apiChanged || screen != null || tweaked.Count > 0) files.WriteRegistry(regAfter);
         if (screen != null) RememberScreenMode(tool, screenBefore);
         if (apiChanged)
         {
@@ -64,6 +74,7 @@ public static class ApplyService
                 : $"registry.txt graphics API: {oldApi ?? "(unset)"} -> {target} ({cfg.Api.DisplayName()})");
         }
         if (screen != null) changes.Add(screen);
+        changes.AddRange(tweaked);
 
         if (changes.Count == 0) ui.Info("Nothing to change: the game already uses this config.");
         else
@@ -143,61 +154,25 @@ public static class ApplyService
         return ($"boot.config {key}: {before ?? "(absent)"} -> {value ?? "(removed)"}", before);
     }
 
-    /// <summary>Spec section 8 game settings (only with explicit consent): AnimationQuality 0, hotkey HUD icons hidden.</summary>
-    /// <summary>Which of the measured game settings registry.txt has now.</summary>
-    public sealed record GameSettingsState(bool RegistryFound, bool AnimationQualityZero, string? AnimationQuality, int HotkeysTotal, int HotkeysVisible)
-    {
-        /// <summary>The player has hotkeys set up, so there are HUD icons to hide.</summary>
-        public bool HotkeysApplicable => HotkeysTotal > 0;
-        public bool HotkeysHidden => HotkeysTotal > 0 && HotkeysVisible == 0;
-    }
+    /// <summary>The settings of <see cref="GameTweaks"/> as registry.txt has them (null: no file yet, the game was never started).</summary>
+    public static GameTweakState? ReadTweaks(GameInstall game)
+        => new GameFiles(game).ReadRegistry() is { } reg ? GameTweaks.Read(RegistryTxtDocument.Parse(reg)) : null;
 
-    public static GameSettingsState ReadGameSettings(GameInstall game)
-    {
-        var reg = new GameFiles(game).ReadRegistry();
-        if (reg == null) return new GameSettingsState(false, false, null, 0, 0);
-        var doc = RegistryTxtDocument.Parse(reg);
-        string? aq = doc.Get(GameSettingsKeys.AnimationQuality)?.Trim();
-        int total = 0, visible = 0;
-        if (doc.Get(GameSettingsKeys.CustomHotkeyDefinitions) is string hk)
-        {
-            var (_, notHidden, all) = GameSettingsKeys.SetHotkeyAppearance(hk, 2);
-            total = all;
-            visible = notHidden;
-        }
-        return new GameSettingsState(true, aq == "0", aq, total, visible);
-    }
-
-    public static List<string> ApplyGameSettings(GameInstall game, ConsoleUi ui)
+    /// <summary>Sets game settings alone, without a tune, with a backup first. Returns the changes made.</summary>
+    public static List<string> ApplyTweaks(GameInstall game, GameTweak tweaks, ConsoleUi ui)
     {
         var files = new GameFiles(game);
-        var reg = files.ReadRegistry();
-        if (reg == null)
+        if (files.ReadRegistry() is not { } reg)
         {
             ui.Warn("registry.txt not found; start the game once first.");
             return new List<string>();
         }
-        files.CreateBackup("game-settings");
         var doc = RegistryTxtDocument.Parse(reg);
-        var changes = new List<string>();
-        string? aq = doc.Get(GameSettingsKeys.AnimationQuality)?.Trim();
-        if (aq != "0")
-        {
-            doc.Set(GameSettingsKeys.AnimationQuality, "0");
-            changes.Add($"AnimationQuality: {aq ?? "(default)"} -> 0 ({GameSettingsKeys.AnimationQualityGain}; not measured in the tune)");
-        }
-        string? hk = doc.Get(GameSettingsKeys.CustomHotkeyDefinitions);
-        if (hk != null)
-        {
-            var (v, changed, total) = GameSettingsKeys.SetHotkeyAppearance(hk, 2);
-            if (changed > 0)
-            {
-                doc.Set(GameSettingsKeys.CustomHotkeyDefinitions, v);
-                changes.Add($"hotkey HUD icons: {changed} of {total} hidden ({GameSettingsKeys.HotkeyIconsGain}, not measured in the tune; hotkeys keep working)");
-            }
-        }
-        // No hotkeys set up: no icons to hide (the callers say so before asking).
-        if (changes.Count > 0) files.WriteRegistry(doc.ToBytes());
+        var changes = GameTweaks.Apply(doc, tweaks);
+        if (changes.Count == 0) return changes;
+        files.EnsureOriginalBackup();
+        files.CreateBackup("game-settings");
+        files.WriteRegistry(doc.ToBytes());
         foreach (var c in changes) ui.Bullet(c.Replace(" -> ", " " + ui.G.To + " ", StringComparison.Ordinal));
         return changes;
     }

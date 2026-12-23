@@ -75,7 +75,14 @@ public static class ApplyCommand
         app.Ui.Title("apply a tune result", "SCPSL Auto-Tune " + App.Version);
         app.Ui.Wrapped("  ", $"{ConfigText.Describe(s.Final)} (from {dir})", ConsoleUi.Text);
         if (s.Final.Api == Core.Config.GraphicsApi.DX12) app.Ui.Warn(ConfigText.Dx12Caveat);
+        var layers = new List<string>();
+        if (!VulkanLayersStep.BeforeApply(app, s.Final.Api, new GameFiles(game).CurrentApi(), layers))
+        {
+            app.Ui.Info("Not applied.");
+            return 2;
+        }
         var res = ApplyService.Apply(game, s.Final, app.Ui, keys, removeHarmful: app.Args.Has("remove-harmful"), app.Tool);
+        res.Changes.AddRange(layers);
         if (s.Affinity is { Outcome: Core.Search.AffinityOutcome.Faster } faster)
             ResultView.LaunchOption(app.Ui, "Optional: " + ReportBuilder.AffinityFinding(faster) + " boot.config cannot set this.", faster.LaunchOption);
         // A set of only a few cores with a job worker count of its own: this result (measured on every CPU) replaced the count.
@@ -124,6 +131,8 @@ public static class RestoreCommand
                          ": turned off first (its scheduled task and its folder in Program Files removed)");
         if (app.Tool.IfeoRemoved.Count > 0)
             priority.Add("Image File Execution Options for SCPSL.exe: the values Game priority removed put back");
+        var layers = VulkanLayersStep.Ours(app.Tool);
+        if (layers.Count > 0) priority.Add($"Windows account: Vulkan capture layers on again ({string.Join(", ", layers)} removed)");
         if (!haveFiles && priority.Count == 0)
         {
             ui.Ok("Nothing to restore: the tool has not changed this game yet.");
@@ -152,6 +161,7 @@ public static class RestoreCommand
         {
             changes.AddRange(Priority.GamePriorityService.Remove());
             changes.AddRange(Priority.GamePriorityConflicts.RestoreIfeo(app.Tool));
+            changes.AddRange(VulkanLayersStep.Undo(app.Tool));
         }
         if (haveFiles) changes.InsertRange(0, Restore(app, files, orig, write: true));
         if (changes.Count == 0) ui.Ok("Nothing to restore: the files already match the original.");
@@ -243,13 +253,19 @@ public static class RestoreCommand
                 changes.Add($"registry.txt: display mode back to {ScreenModes.Words(ScreenModes.Of(mode))}");
                 regChanged = true;
             }
-            foreach (var key in new[] { GameSettingsKeys.GraphicsApiLegacy, GameSettingsKeys.GraphicsApi, GameSettingsKeys.AnimationQuality, GameSettingsKeys.CustomHotkeyDefinitions })
+            // Animation quality and the hotkey icons: the same.
+            if (GameTweaks.Restore(c, o) is { Count: > 0 } tweaks)
+            {
+                changes.AddRange(tweaks);
+                regChanged = true;
+            }
+            foreach (var key in new[] { GameSettingsKeys.GraphicsApiLegacy, GameSettingsKeys.GraphicsApi })
             {
                 var ov = o.Get(key);
                 var cv = c.Get(key);
                 if (ov == cv) continue;
                 if (ov == null) c.Remove(key); else c.Set(key, ov);
-                changes.Add($"registry.txt: {SettingName(key)} restored");
+                changes.Add("registry.txt: graphics API setting restored");
                 regChanged = true;
             }
             if (regChanged && write) files.WriteRegistry(c.ToBytes());
@@ -267,13 +283,6 @@ public static class RestoreCommand
         .Replace(": original restored byte-for-byte", ": the original file, byte-for-byte", StringComparison.Ordinal)
         .Replace(" restored", "", StringComparison.Ordinal)
         .Replace(": removed", ": removed (not in the original)", StringComparison.Ordinal);
-
-    /// <summary>The registry.txt keys the tool sets, in words (the API has an old and a new key: both are "the graphics API").</summary>
-    private static string SettingName(string key)
-        => key == GameSettingsKeys.GraphicsApiLegacy || key == GameSettingsKeys.GraphicsApi ? "graphics API setting"
-         : key == GameSettingsKeys.AnimationQuality ? "AnimationQuality"
-         : key == GameSettingsKeys.CustomHotkeyDefinitions ? "hotkey HUD icons"
-         : key;
 }
 
 public static class ReportCommand
@@ -308,53 +317,49 @@ public static class SettingsCommand
         var ui = app.Ui;
         ui.Title("game settings the tool can set", "SCPSL Auto-Tune " + App.Version);
         var game = app.LocateGame();
-        var gs = game == null ? null : ApplyService.ReadGameSettings(game);
-        bool known = gs is { RegistryFound: true };
-        bool aqDone = known && gs!.AnimationQualityZero;
-        bool hkDone = known && gs!.HotkeysHidden;
-        bool hkNone = known && !gs!.HotkeysApplicable;
-        string aqNow = !known ? "unknown" : aqDone ? "0" : gs!.AnimationQuality ?? "default";
-        string hkNow = !known ? "unknown" : hkNone ? "no hotkeys set up" : hkDone ? "hidden" : $"{gs!.HotkeysVisible} of {gs.HotkeysTotal} shown";
+        var now = game == null ? null : ApplyService.ReadTweaks(game);
+        bool animDone = now is { AnimationQuality: GameTweaks.AnimationVeryLow };
+        bool iconsDone = now is { Hotkeys: > 0, IconsShown: 0 };
 
         ui.Heading("Set by this tool (it asks first)");
-        Row(ui, "AnimationQuality", aqNow, "0", aqDone, GameSettingsKeys.AnimationQualityGain);
-        Row(ui, "Hotkey HUD icons", hkNow, "hidden", hkDone, hkNone ? "nothing to hide" : GameSettingsKeys.HotkeyIconsGain + "; the hotkeys keep working");
+        Row(ui, "Hotkey icons", now == null ? "unknown" : now.Hotkeys == 0 ? "no hotkeys set up" : iconsDone ? "hidden" : $"{now.IconsShown} of {now.Hotkeys} shown", "hidden", iconsDone,
+            now is { Hotkeys: 0 } ? "nothing to hide" : GameSettingsKeys.HotkeyIconsGain + "; the hotkeys keep working");
+        Row(ui, "Animation quality", now == null ? "unknown" : GameTweaks.LevelName(now.AnimationQuality), GameTweaks.LevelName(GameTweaks.AnimationVeryLow), animDone,
+            GameSettingsKeys.AnimationQualityGain);
         ui.Heading("Set these yourself in the game's settings");
         ui.Line(ConsoleUi.S("    " + "VSync and FPS limiter".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("Off", ConsoleUi.Text),
             ConsoleUi.S("   For more FPS than your monitor shows; tunes switch them off by themselves", ConsoleUi.Dim));
-        if (known && ScreenModes.Read(new GameFiles(game!).ReadRegistry()) == ScreenMode.Exclusive)
+        if (now != null && ScreenModes.Read(new GameFiles(game!).ReadRegistry()) == ScreenMode.Exclusive)
             ui.Line(ConsoleUi.S("    " + "Display mode".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("Borderless", ConsoleUi.Text),
                 ConsoleUi.S("   Exclusive full screen slows DirectX 11 down; a tune measures both and sets the faster", ConsoleUi.Dim));
         ui.Line(ConsoleUi.S("    " + "Shadows, AO, bloom, AA".PadRight(26), ConsoleUi.Strong), ConsoleUi.S("Your choice", ConsoleUi.Text),
             ConsoleUi.S("   The Game settings test (menu 4) measures what each costs on your PC", ConsoleUi.Dim));
         ui.Line();
-        ui.Wrapped("    ", "Tunes do not measure these settings; they change what you see in game. 'scpsl-auto-tune restore' undoes what the tool set.", ConsoleUi.Dim);
+        ui.Wrapped("    ", "A tune (menu 1 or 2) measures the first two on your PC, if you say yes, and keeps them only if they are faster. They change what you see " +
+                           "in game. 'scpsl-auto-tune restore' undoes what the tool set.", ConsoleUi.Dim);
 
-        if (!known)
+        if (now == null)
         {
             ui.Line();
             ui.Info(game == null ? "  SCP:SL was not found (menu G sets its folder)." : "  registry.txt was not found: start the game once first.");
             return game == null ? 1 : 0;
         }
-        var pending = new List<string>();
-        if (!aqDone) pending.Add("AnimationQuality 0");
-        if (!hkDone && !hkNone) pending.Add("hidden hotkey HUD icons");
         ui.Line();
-        if (pending.Count == 0)
+        if (now.Open == GameTweak.None)
         {
-            ui.Ok(hkNone
-                ? "AnimationQuality is already 0. You have no hotkeys set up, so there are no hotkey icons to hide."
+            ui.Ok(now.Hotkeys == 0
+                ? "Animation quality is already Very low. You have no hotkeys set up, so there are no icons to hide."
                 : "Both settings the tool can set are already set.");
             return 0;
         }
         if (!app.Args.Has("game-settings"))
         {
-            ui.Info($"  Run 'scpsl-auto-tune settings --game-settings' to set {string.Join(" and ", pending)} (it asks first).");
+            ui.Wrapped("  ", $"Run 'scpsl-auto-tune settings --game-settings' to set {GameTweaks.Words(now.Open)} without a tune (it asks first).", ConsoleUi.Text);
             return 0;
         }
         if (BenchSession.RefuseIfClientRunning(app, game!)) return 1;
-        if (!ui.AskYesNo($"Set {string.Join(" and ", pending)}? This changes what you see in game.", defaultYes: false)) return 2;
-        var changes = ApplyService.ApplyGameSettings(game!, ui);
+        if (!ui.AskYesNo($"Set {GameTweaks.Words(now.Open)}? This changes what you see in game.", defaultYes: false)) return 2;
+        var changes = ApplyService.ApplyTweaks(game!, now.Open, ui);
         if (changes.Count == 0) ui.Info("Already set.");
         ui.Info("Undo: scpsl-auto-tune restore");
         app.JsonResult = new { changes };

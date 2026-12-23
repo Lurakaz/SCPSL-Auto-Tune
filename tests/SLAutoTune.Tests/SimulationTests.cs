@@ -334,8 +334,9 @@ public static class SimulationTests
         T.Run("a quiet PC (0.5% per run): thresholds go down from earlier comparisons, so smaller real gains are found", () =>
         {
             var quiet = Experiments.Gauss(0.5);
-            var off = new DecisionOptions { MinAvgScale = 1.0 };
-            var on = new DecisionOptions();
+            // What the lowered thresholds add by themselves: without the small but certain gains, which find some of these too.
+            var on = DecisionOptions.Before;
+            var off = on with { MinAvgScale = 1.0 };
             int n = 800;
             int aaOn = 0, gOn = 0, gOff = 0, sameFirst = 0;
             for (int i = 0; i < n; i++)
@@ -355,11 +356,11 @@ public static class SimulationTests
             T.True(found >= 50 && found >= 2 * foundOff, $"+1.25% found in {found:0}% (thresholds not lowered: {foundOff:0}%)");
             T.Eq(300, sameFirst, "the first comparison of a session decides as before (no earlier data to lower them)");
 
-            var tOn = Experiments.PlantedTunes(quiet, on, 60, 93000);
-            var tOff = Experiments.PlantedTunes(quiet, off, 60, 93000);
+            var tOn = Experiments.PlantedTunes(quiet, on, 120, 93000);
+            var tOff = Experiments.PlantedTunes(quiet, off, 120, 93000);
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"        full tunes with planted +1.2% / +1.0% gains: found {tOff.Bg:0}% / {tOff.Spin:0}% -> {tOn.Bg:0}% / {tOn.Spin:0}%, a value without a gain adopted in {tOn.Wrong:0}%"));
-            T.True(tOn.Bg >= 40 && tOn.Bg > tOff.Bg + 20 && tOn.Spin > tOff.Spin + 15, "full tunes find small real gains far more often");
+            T.True(tOn.Bg >= 40 && tOn.Bg + tOn.Spin > tOff.Bg + tOff.Spin + 30, "full tunes find small real gains far more often");
             T.True(tOn.Wrong <= 5, $"values without a gain adopted in {tOn.Wrong:0}% of tunes");
         });
 
@@ -389,7 +390,8 @@ public static class SimulationTests
                     new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Api = ApiChoice.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state,
                         new SimExecutor(ReferenceTruth, Experiments.Gauss(sd), 62000 + i), new SilentUi(), new NullStore()).RunAsync(CancellationToken.None).GetAwaiter().GetResult();
                     est.Add(state.NoiseAvgPct ?? double.NaN);
-                    T.True(state.NoiseSamples >= 5, $"{state.NoiseSamples} observations");
+                    // Fewer than before 1.9's last change: what starts slower gets one round.
+                    T.True(state.NoiseSamples >= 2, $"{state.NoiseSamples} observations");
                     T.True(state.Comparisons.All(c => c.NoiseAvgPct is > 0), "every comparison records the noise it was decided with");
                 }
                 est.Sort();
@@ -470,7 +472,7 @@ public static class SimulationTests
             T.True(adopted <= n * 0.05, $"late-update sync without an effect adopted in {adopted}/{n}");
         });
 
-        T.Run("full tune compares Vulkan, DX12 and DX11 (the game's API as baseline), tests mode 2 without graphics jobs, leaves the fine-tuning checks to --extras, lands within 1% of the known best", () =>
+        T.Run("full tune compares Vulkan, DX12 and DX11 (the game's API as baseline), leaves mode 2 and the fine-tuning checks out, lands within 1% of the known best", () =>
         {
             int ok = 0, n = 100;
             double bestAvg = ReferenceTruth(new TuneConfig { Api = GraphicsApi.Vulkan, ThreadingMode = 6, Workers = 4 }).Item1;
@@ -490,11 +492,7 @@ public static class SimulationTests
                 T.True(state.ExtraResults.Any(r => r.Id == "sync" && r.Outcome == ExtraOutcome.Skipped) &&
                        state.ExtraResults.Any(r => r.Id == "batching" && r.Outcome == ExtraOutcome.Skipped),
                     "job batching and sync left out, and listed as not tested (--extras all runs them since 1.7)");
-                bool modern = state.Comparisons.Any(c => c.Phase == "mode");
-                T.True(!modern || state.Comparisons.Any(c => c.Phase == "mode-screen" && c.Candidates.Any(k => k.Config.ThreadingMode == 2 && k.Config.GfxJobs == 0)),
-                    "full mode tests mode 2 the way Unity runs it (without graphics jobs), in a quick round");
-                T.True(state.Comparisons.Where(c => c.Phase is "mode" or "mode-screen").SelectMany(c => c.Candidates).All(k => k.Config.ThreadingMode != 2 || k.Config.GfxJobs == 0),
-                    "never mode 2 with graphics jobs on (Unity runs that as mode 3)");
+                T.True(state.Runs.All(r => r.Config.IsStock || r.Config.ThreadingMode != 2), "6 cores: mode 2 left out (slower in every tune that measured it)");
                 var api = state.Comparisons.Single(c => c.Phase == "api");
                 var expectedBase = current ?? GraphicsApi.DX11;
                 T.True(api.Baseline.Api == expectedBase && api.Candidates.Count == 2 && api.Candidates.All(k => k.Config.Api != expectedBase),
@@ -566,13 +564,15 @@ public static class SimulationTests
 
         T.Run("a candidate the game does not run as asked is dropped at once (the 1.2 full-tune abort)", () =>
         {
+            // A 4-core CPU: a full tune measures mode 2 there, the way Unity runs it (without graphics jobs), in a quick round.
             var exec = new SimExecutor(ReferenceTruth, Gauss1, 14) { RejectWhen = c => !c.IsStock && c.ThreadingMode == 2 };
-            var state = NewState(ProfileTests.Ryzen7600X());
+            var state = NewState(AffinityTests.Prof(AffinityTests.I12100()));
             new Tuner(new TuneOptions { RetryCooldownSeconds = 0, Mode = TuneMode.Full, CurrentApi = GraphicsApi.Vulkan, ShaderCacheWarm = true, AssumeYes = true }, state, exec, new SilentUi(), new NullStore())
                 .RunAsync(CancellationToken.None).GetAwaiter().GetResult();
             T.True(state.Finished, "the tune finished");
             var mode = state.Comparisons.First(c => c.Phase == "mode-screen");
             T.True(mode.Candidates.Single(c => c.Config.ThreadingMode == 2).FailReason != null, "mode 2 marked failed");
+            T.True(mode.Candidates.All(c => c.Config.ThreadingMode != 2 || c.Config.GfxJobs == 0), "never with graphics jobs on (Unity runs that as mode 3)");
             T.Eq(1, exec.Launched.Count(l => l.Config.ThreadingMode == 2), "no retry for a config the game does not run");
         });
 

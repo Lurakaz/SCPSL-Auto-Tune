@@ -22,8 +22,8 @@ public enum ScreenMode
 /// (0 when there is none) and hands it to Unity's Screen.SetResolution (read from the 14.2 game's code,
 /// UserSettings.VideoSettings.DisplayVideoSettings), and its log then names the mode it got ("Fullscreen: ...").
 /// <para>
-/// Exclusive full screen holds DirectX 11 back. In the tunes users sent in, the game's main thread waited 0.7 to 1.0 ms
-/// in every frame on 3 PCs that ran DirectX 11 in exclusive full screen (9 to 10% of the frame), while DirectX 12 and
+/// Exclusive full screen holds DirectX 11 back. In the tunes users sent in, the game's main thread waited 0.7 to 1.1 ms
+/// in every frame on 3 PCs that ran DirectX 11 in exclusive full screen (9 to 12% of the frame), while DirectX 12 and
 /// Vulkan waited less than 0.15 ms in the same sessions (but for one session in which every API waited). A fourth PC
 /// waited 0.9 ms, but its graphics card was 90% busy, which explains it too. All four have NVIDIA GPUs. In borderless
 /// full screen DirectX 11 waited 0.1 ms on most PCs and 0.5 ms at most.

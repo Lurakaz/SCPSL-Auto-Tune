@@ -156,12 +156,13 @@ public static class ApiTestCommand
                 bool decisive = rec.Winner != null;
                 bool yes = ui.AskYesNo($"Switch the game to {pick.Api.DisplayName()}{(pick.Borderless ? " in borderless full screen" : "")} with the settings it was measured with ({pick.ShortName})? " +
                                        $"A quick tune on {pick.Api.DisplayName()} can refine them later.", defaultYes: decisive && pick.Api != GraphicsApi.DX12);
-                if (yes)
+                var layers = new List<string>();
+                if (yes && VulkanLayersStep.BeforeApply(app, pick.Api, current ?? GraphicsApi.DX11, layers))
                 {
                     ui.Section("Switching the graphics API", ConfigText.Describe(pick));
                     var applied = ApplyService.Apply(game, pick, ui, keys, removeHarmful: false, app.Tool);
                     state.Applied = true;
-                    state.AppliedChanges = applied.Changes;
+                    state.AppliedChanges = applied.Changes.Concat(layers).ToList();
                     if (pick.Borderless) ui.Info(SLAutoTune.Core.Util.UiText.Cap(TuneSummary.BorderlessNote(profile.Monitor, profile.Gpu.Vendor)) + ".");
                     store.Save(state);
                 }

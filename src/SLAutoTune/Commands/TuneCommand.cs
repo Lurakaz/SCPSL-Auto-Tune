@@ -62,8 +62,8 @@ public static class TuneCommand
                     {
                         GpuVendor.Nvidia => $"on NVIDIA GPUs its 1% lows were worse in {PriorRules.Evidence.VulkanNvidiaWorseLows} of " +
                                             $"{PriorRules.Evidence.VulkanNvidiaTunes} tunes users sent in",
-                        GpuVendor.Amd => $"on AMD Radeon GPUs the game crashed as it started in {PriorRules.Evidence.VulkanAmdCrashed} of " +
-                                         $"{PriorRules.Evidence.VulkanAmdTunes} tunes users sent in",
+                        GpuVendor.Amd => $"on AMD Radeon GPUs it was {PriorRules.Evidence.VulkanAmdRange} slower than DirectX 11 in all " +
+                                         $"{PriorRules.Evidence.VulkanAmdTunes} tunes that measured it",
                         _ => "the tune warms its shaders up first (about 8 minutes)",
                     },
                     _ => $"slower than DirectX 11 in {PriorRules.Evidence.Dx12Slower} of {PriorRules.Evidence.Dx12VsDx11Tunes} tunes users sent in",
@@ -122,6 +122,11 @@ public static class TuneCommand
         if (a.Has("borderless") && a.Has("no-borderless"))
         {
             ui.Error("--borderless and --no-borderless cannot be combined.");
+            return 1;
+        }
+        if (a.Has("game-settings") && a.Has("no-game-settings"))
+        {
+            ui.Error("--game-settings and --no-game-settings cannot be combined.");
             return 1;
         }
         if (a.Has("priority-check") && a.Has("no-priority-check"))
@@ -230,6 +235,8 @@ public static class TuneCommand
         bool screenStep = apiChoice == ApiChoice.DX11 || (apiChoice == ApiChoice.Auto && dx11Now);
         bool tryBorderless = resumed ? state!.TryBorderless
             : dx11Measured && ScreenModeStep.Ask(app, profile, screenStep ? "About 5-10 minutes more" : null);
+        // Animation quality and the hotkey icons, which cost FPS too: measured if the user agrees.
+        var tryTweaks = resumed ? state!.TryTweaks : GameSettingsStep.Ask(app, profile);
 
         var keys = UnityKeyScanner.Scan(game, app.Tool);
         var bootNow = BootConfigDocument.Parse(files.ReadBoot());
@@ -254,7 +261,7 @@ public static class TuneCommand
         bool vulkanInvolved = apiChoice == ApiChoice.Vulkan ||
                               (apiChoice == ApiChoice.Auto && (mode == TuneMode.Full || (currentApi ?? GraphicsApi.DX11) == GraphicsApi.Vulkan));
         ShowPlan(ui, mode, apiChoice, chosenHow, currentApi, measured, warm && vulkanInvolved, vulkanInvolved && !a.Has("skip-shader-warmup"), profile, keys,
-            affinityCheck, priorityCheck, extras, tryBorderless);
+            affinityCheck, priorityCheck, extras, tryBorderless, tryTweaks);
         await ReadyCheck.RunAsync(app, game, profile, ct, screenAsked: true);
         ui.ConfirmStart($"{(resumed ? "resume" : "start")} the {mode.ToString().ToLowerInvariant()} tune");
         app.ClosedForSession = HookCheck.BeforeSession(app, game);
@@ -307,6 +314,7 @@ public static class TuneCommand
             AffinityCheck = affinityCheck,
             PriorityCheck = priorityCheck,
             TryBorderless = tryBorderless,
+            TryTweaks = tryTweaks,
         };
 
         var session = new BenchSession { App = app, Game = game, Profile = profile, SessionDir = sessionDir };
@@ -371,13 +379,17 @@ public static class TuneCommand
                         return;
                     }
                 }
+                var layers = new List<string>();
+                if (!VulkanLayersStep.BeforeApply(app, r.Final.Api, currentApi, layers))
+                {
+                    ui.Info($"  Not applied. Apply later with: scpsl-auto-tune apply --from \"{sessionDir}\"");
+                    return;
+                }
                 ui.Section("Applying the result", ConfigText.Describe(r.Final));
                 var applied = ApplyService.Apply(game, r.Final, ui, keys, removeHarmful, app.Tool);
                 state.Applied = true;
-                state.AppliedChanges = applied.Changes;
+                state.AppliedChanges = applied.Changes.Concat(layers).ToList();
                 // Saved before the next question, so a window closed there still knows the result is applied.
-                store.Save(state);
-                OfferGameSettings(app, game, state);
                 store.Save(state);
             }
         }
@@ -385,7 +397,7 @@ public static class TuneCommand
         {
             if (state.Finished)
             {
-                // Ctrl+C at a question after the tune (apply DX12? game settings?): the result is kept.
+                // Ctrl+C at a question after the tune (apply DX12?): the result is kept.
                 try { File.Delete(AppPaths.ActiveSessionFile); } catch { }
                 if (!state.Applied)
                     ui.Info($"Not applied. Apply later with: scpsl-auto-tune apply --from \"{sessionDir}\"");
@@ -465,35 +477,6 @@ public static class TuneCommand
     private const string ResumedNote = "Resumed after a stop: finished comparisons were reused, the interrupted one ran again.";
 
     /// <summary>
-    /// After a tune is applied: offers the measured game settings that registry.txt does not have yet (AnimationQuality
-    /// 0, hidden hotkey HUD icons). Settings that are already set are not asked about again.
-    /// </summary>
-    private static void OfferGameSettings(App app, GameInstall game, TuneState state)
-    {
-        var ui = app.Ui;
-        var a = app.Args;
-        var gs = ApplyService.ReadGameSettings(game);
-        if (!gs.RegistryFound) return;
-        var pending = new List<string>();
-        var done = new List<string>();
-        if (gs.AnimationQualityZero) done.Add("AnimationQuality is already 0");
-        else pending.Add($"AnimationQuality 0 ({GameSettingsKeys.AnimationQualityGain})");
-        if (gs.HotkeysHidden) done.Add("the hotkey HUD icons are already hidden");
-        else if (gs.HotkeysApplicable) pending.Add($"hidden hotkey HUD icons ({GameSettingsKeys.HotkeyIconsGain})");
-        if (pending.Count == 0)
-        {
-            ui.Ok("The game settings this tool offers are already set (" + string.Join("; ", done) + ").");
-            return;
-        }
-        if (a.Has("no-game-settings") || (a.Has("yes") && !a.Has("game-settings"))) return;
-        string already = done.Count > 0 ? " (" + string.Join("; ", done) + ")" : "";
-        bool apply = a.Has("game-settings") ||
-                     ui.AskYesNo($"Also apply the game setting{(pending.Count > 1 ? "s" : "")} {string.Join(" and ", pending)}{already}? " +
-                                 "The tune did not measure them on this PC, and they change what you see in game.", defaultYes: false);
-        if (apply) state.AppliedChanges.AddRange(ApplyService.ApplyGameSettings(game, ui));
-    }
-
-    /// <summary>
     /// How long a tune takes (the checks after the final check included for the full tune). From simulated tunes with the
     /// real sessions' noise and <see cref="BenchScene.RunMinutes"/> a launch: see '--experiment durations'.
     /// </summary>
@@ -501,16 +484,17 @@ public static class TuneCommand
         => full ? TimeFull : versusDx11 ? TimeQuickVersusDx11 : TimeQuick;
 
     // From simulated tunes ('SLAutoTune.Tests --experiment durations'), 10th to 90th percentile, high priority check
-    // included: 21-50 minutes for a quick tune on DirectX 11 (1.8: 26-62, 1.6: 44-100), 40-69 with another API against it,
-    // 48-97 for a full tune (1.8: 60-119, 1.6: 74-146, where the real ones users sent in took 77-111).
-    public const string TimeFull = "about 50-90 minutes";
+    // included: 21-51 minutes for a quick tune on DirectX 11 (1.8: 26-62, 1.6: 44-100), 36-71 with another API against it,
+    // 41-88 for a full tune (1.8: 60-119, 1.6: 74-146, where the real ones users sent in took 77-111). The game settings step
+    // adds about 10 minutes for both settings, the screen mode step about 9.
+    public const string TimeFull = "about 40-90 minutes";
     public const string TimeQuick = "about 20-50 minutes";
-    public const string TimeQuickVersusDx11 = "about 40-70 minutes";
+    public const string TimeQuickVersusDx11 = "about 35-70 minutes";
 
     /// <summary>What the tune is about to do, how long it takes, and what happens to the game files.</summary>
     private static void ShowPlan(ConsoleUi ui, TuneMode mode, ApiChoice api, string chosenHow, GraphicsApi? current, ApiMeasurement? measured,
         bool cacheWarm, bool shaderWarmup, SystemProfile profile, IReadOnlySet<string> keys, AffinityCheck affinityCheck, bool priorityCheck,
-        ExtrasSelection extras, bool tryBorderless)
+        ExtrasSelection extras, bool tryBorderless, GameTweak tryTweaks)
     {
         bool full = mode == TuneMode.Full;
         var now = current ?? GraphicsApi.DX11;
@@ -537,6 +521,7 @@ public static class TuneCommand
                 : $"{final.DisplayName()} ({chosenHow})";
         var steps = new List<string>();
         if (screenStep) steps.Add("screen mode");
+        if (tryTweaks != GameTweak.None) steps.Add(GameTweaks.Names(tryTweaks));
         if (compare || versusDx11) steps.Add("graphics API");
         steps.Add("job workers");
         if (compare || versusDx11) steps.Add("threading mode (if Vulkan or DX12 wins)");
@@ -557,7 +542,8 @@ public static class TuneCommand
         if (priorityCheck) steps.Add("high priority");
         // The full tune's time includes the CPU cores check (the simulation's CPUs with two kinds of cores), the quick
         // tune's does not. --extras all adds 32-60 simulated minutes for five checks: 6-10 real ones each.
-        string time = TuneTime(full, versusDx11) + (screenStep ? ", plus about 5-10 minutes for the screen mode" : "") + (affinity != null && !full ? ", plus about 5-10 minutes for the CPU cores check" : "") +
+        string time = TuneTime(full, versusDx11) + (screenStep ? ", plus about 5-10 minutes for the screen mode" : "") +
+                      (tryTweaks == GameTweak.None ? "" : $", plus about {(GameTweaks.Each(tryTweaks).Count() > 1 ? 10 : 5)} minutes for the game settings") + (affinity != null && !full ? ", plus about 5-10 minutes for the CPU cores check" : "") +
                       (fineTuning > 0 ? $", plus about {(fineTuning == 1 ? "8" : $"{6 * fineTuning}-{10 * fineTuning}")} minutes for the fine-tuning checks" : "");
         var rows = new List<Span[]>
         {
@@ -607,6 +593,16 @@ public static class BenchCommand
         {
             ui.Error($"'{TuneConfig.BorderlessToken}' is for a game set to {ScreenModes.Words(ScreenMode.Exclusive)}; yours runs in {ScreenModes.Words(screen)}.");
             return 1;
+        }
+        // A game setting the game has already is no difference to measure.
+        if (profile.Game?.Tweaks is { } nowSet && GameTweaks.Each((cfgA.Tweaks | cfgB.Tweaks) & ~nowSet.Open).ToList() is { Count: > 0 } idle)
+        {
+            foreach (var t in idle)
+            {
+                ui.Warn($"'{GameTweaks.Token(t)}' changes nothing: {GameTweaks.WhyNothing(t, nowSet)}.");
+                (cfgA, cfgB) = (cfgA with { Tweaks = cfgA.Tweaks & ~t }, cfgB with { Tweaks = cfgB.Tweaks & ~t });
+            }
+            if (cfgA.Hash == cfgB.Hash) { ui.Error("Both configs are the same then."); return 1; }
         }
         foreach (var x in cfgA.ExtraSettings.Concat(cfgB.ExtraSettings).Where(x => x.Value != null).Select(x => x.Key).Distinct())
         {

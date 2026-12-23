@@ -48,6 +48,7 @@ public sealed class Tuner
         _s.Rounds = _o.Rounds;
         _s.Extras = _o.Extras.Text;
         _s.TryBorderless = _o.TryBorderless;
+        _s.TryTweaks = _o.TryTweaks;
         if (_s.CreatedUtc == default) _s.CreatedUtc = DateTime.UtcNow;
 
         // ---- Prepare: rule-based starting config ------------------------------------------------
@@ -90,6 +91,13 @@ public sealed class Tuner
             Checkpoint(best, ScreenPhase);
         }
 
+        // ---- Game settings (animation quality, hotkey icons), if the player agreed ---------------
+        if (_o.TryTweaks != GameTweak.None)
+        {
+            best = await GameSettingsPhaseAsync(best, ct);
+            Checkpoint(best, GameSettingsPhase);
+        }
+
         // ---- Graphics API (full tune) ----------------------------------------------------------
         if (compareApis)
             best = await ApiPhaseAsync(best, ct);
@@ -109,9 +117,10 @@ public sealed class Tuner
         {
             var cands = new[] { 3, 6 }.Where(m => m != best.ThreadingMode).Select(m => best with { ThreadingMode = m }).ToList();
             // Mode 2 (render thread) only exists without graphics jobs: with gfx-enable-gfx-jobs=1 Unity runs it as mode 3
-            // (seen in a 1.2 full tune), so the full tune tests it the way the engine can run it: one quick round, as it was
-            // slower in all 4 tunes that measured it (by 1.8-6.4%).
-            var renderThread = _o.Mode == TuneMode.Full && best.GfxJobs == 1 ? best with { ThreadingMode = 2, GfxJobs = 0 } : null;
+            // (seen in a 1.2 full tune), so a full tune tests it the way the engine can run it, in one quick round. Only on a CPU
+            // with few cores, where nobody has measured it: with 6 to 20 cores it was slower in all 6 tunes that did (by 1.8-7.4%).
+            var renderThread = _o.Mode == TuneMode.Full && best.GfxJobs == 1 && P.Cpu.PhysicalCores <= RenderThreadMaxCores
+                ? best with { ThreadingMode = 2, GfxJobs = 0 } : null;
             _ui.Phase("Threading mode", $"gfx-threading-mode: {ModeWords(best)} (start) vs {Words(cands.Select(ModeWords))}" +
                                         (renderThread != null ? $", then {ModeWords(renderThread)} in a quick round" : "") +
                                         ". Clearly better 1% lows count as a win too.");
@@ -181,6 +190,9 @@ public sealed class Tuner
     /// <summary>The API the game uses now; not set means the game's default, DirectX 11.</summary>
     private GraphicsApi CurrentApi => _o.CurrentApi ?? GraphicsApi.DX11;
 
+    /// <summary>A full tune on Vulkan or DirectX 12 measures threading mode 2 without graphics jobs on CPUs with up to this many cores.</summary>
+    public const int RenderThreadMaxCores = 4;
+
     /// <summary>"6 = split graphics jobs", "2 = render thread with graphics jobs off".</summary>
     private static string ModeWords(TuneConfig c)
         => $"{c.ThreadingMode} = {ConfigText.ModeName(c.ThreadingMode)}" + (c.GfxJobs == 0 ? " with graphics jobs off" : "");
@@ -207,6 +219,29 @@ public sealed class Tuner
         return rec.Winner ?? yours;
     }
 
+    /// <summary>The game settings step's phase name in session files.</summary>
+    public const string GameSettingsPhase = "game";
+
+    /// <summary>
+    /// The game settings the player agreed to change if that is faster (<see cref="GameTweaks"/>), each against the settings so
+    /// far. Measured before everything in boot.config: they can be worth more than all of it, and what is best there is then
+    /// found for the game as it will be played. The two save different work, so every one that is faster is kept. A clear
+    /// first round decides one, from <see cref="SettledTweakPct"/> on, and one with less than <see cref="LeastTweakPct"/> in it
+    /// is left: what the player sees is not changed for that.
+    /// </summary>
+    /// <returns><paramref name="best"/> with the ones that were clearly faster.</returns>
+    public async Task<TuneConfig> GameSettingsPhaseAsync(TuneConfig best, CancellationToken ct)
+    {
+        var tweaks = GameTweaks.Each(_o.TryTweaks & ~best.Tweaks).ToList();
+        _ui.Phase("Game settings", $"{Cap(string.Join(" and ", tweaks.Select(GameTweaks.Words)))} vs as you have {(tweaks.Count == 1 ? "it" : "them")}. " +
+                                   (tweaks.Count == 1 ? "It stays" : "Each one stays") + " only if it is clearly faster; one round is enough when the difference is clear.");
+        _futureRunsEstimate = EstimateAfter(GameSettingsPhase, best);
+        var rec = await CompareAsync(GameSettingsPhase, "game settings", best, tweaks.Select(t => best with { Tweaks = best.Tweaks | t }).ToList(), ct,
+            tolerateCandidateFailures: true, settleEarly: true, settleAtPct: SettledTweakPct, leastPct: LeastTweakPct,
+            combine: winners => best with { Tweaks = winners.Aggregate(best.Tweaks, (t, w) => t | w.Config.Tweaks) });
+        return rec.Winner ?? best;
+    }
+
     /// <summary>
     /// Vulkan vs DX12 vs DX11 (full tune), or the API the game uses now vs DX11 (quick tune), each with its rule-based
     /// settings for this PC. DirectX 11 runs in the screen mode that won (<paramref name="start"/>); a game on DirectX 12 or
@@ -217,7 +252,7 @@ public sealed class Tuner
     {
         var apis = _o.Mode == TuneMode.Full ? ApiOrder(CurrentApi) : new[] { CurrentApi, GraphicsApi.DX11 };
         bool borderless = start.Api == GraphicsApi.DX11 ? start.Borderless : _o.TryBorderless;
-        var configs = apis.Select(a => PriorRules.For(a, P, Keys).Config with { Borderless = borderless && a == GraphicsApi.DX11 }).ToList();
+        var configs = apis.Select(a => PriorRules.For(a, P, Keys).Config with { Borderless = borderless && a == GraphicsApi.DX11, Tweaks = start.Tweaks }).ToList();
         var baseline = configs[0];
         var cands = configs.Skip(1).ToList();
         _ui.Phase("Graphics API", $"{string.Join(" vs ", configs.Select(c => c.Api.DisplayName()))}, each with the settings that suit it on this PC " +
@@ -341,7 +376,7 @@ public sealed class Tuner
     /// Whether the worker count behind <paramref name="next"/> (two from the start) is worth a quick round: only when the
     /// one next to the start was no slower on average, or smoother (1% lows 2% better or more), or could not be measured. In
     /// 36 cases users' tunes measured both. Where the nearer count was slower (20), the farther one was 1.2% slower on average,
-    /// 0.2% faster at best, and never won; where it was not (16), the farther one won twice.
+    /// 0.2% faster at best, and never won; where it was not (16), the farther one won three times.
     /// </summary>
     private static bool WorthGoingOn(CandidateResult next)
         => next.FailReason != null || next.Rounds.Count == 0 || next.Decision.MeanAvgPct >= 0 || next.Decision.MeanLow1Pct >= 2.0;
@@ -365,10 +400,11 @@ public sealed class Tuner
 
     private async Task<TuneResult> ConfirmAsync(TuneConfig best, CancellationToken ct)
     {
-        // Northwood's stock config and your settings run in the screen mode the game is set to; a tuned config in borderless
-        // full screen (it won the screen mode or the graphics API step) keeps that, and so does its starting config.
+        // Northwood's stock config and your settings run in the screen mode and with the game settings the game has; a tuned
+        // config in borderless full screen or with other game settings (they won their step) keeps those, and so does its
+        // starting config.
         var stock = TuneConfig.Stock(best.Api);
-        var priorForApi = PriorRules.For(best.Api, P, Keys).Config with { Borderless = best.Borderless };
+        var priorForApi = PriorRules.For(best.Api, P, Keys).Config with { Borderless = best.Borderless, Tweaks = best.Tweaks };
         // What the game had before the tune decides whether anything changes: measured here when it is none of the configs
         // measured anyway (it then takes the rule-based config's place, which only served as a fallback).
         var had = WhatTheGameHad(best, stock, priorForApi, out var hadIs);
@@ -378,7 +414,8 @@ public sealed class Tuner
         string Named(TuneConfig c) => c.IsStock ? "Northwood's stock config"
             : c.IsCurrent ? $"your settings before the tune (your boot.config as it was, on {c.Api.DisplayName()})"
             : "the rule-based starting config (" + c.ShortName + ")";
-        string inYourMode = !best.Borderless ? "" : cands.Count(c => !c.Borderless) == 1 ? ", in exclusive full screen as the game is set" : ", both in exclusive full screen as the game is set";
+        int asYouHadIt = cands.Count(c => c.Borderless != best.Borderless || c.Tweaks != best.Tweaks);
+        string inYourMode = asYouHadIt == 0 ? "" : $", {(asYouHadIt == 1 ? "" : "both ")}{ConfigText.AsYouHadIt(best)}";
         _ui.Phase("Final check", $"The tuned config ({best.ShortName}) vs {string.Join(" and ", cands.Select(Named))}{inYourMode}, on fresh runs. " +
                                  (had != null || hadIs == HadIs.Prior
                                      ? "Your settings are only replaced by something clearly faster than them."
@@ -404,6 +441,9 @@ public sealed class Tuner
             if (!_s.Notes.Contains(note)) _s.Notes.Add(note);
             hadRes = null;
         }
+
+        // A small gain over your settings that these rounds alone leave open can be certain with the rounds the search measured.
+        if (hadRes != null) WithEarlierRounds(rec, best, hadRes);
 
         TuneConfig final;
         string reason;
@@ -501,6 +541,57 @@ public sealed class Tuner
         return new TuneResult(final, reason, _s.FinalVsStockPct, _s.FinalVsPriorPct, kept);
     }
 
+    /// <summary>Fresh rounds that point the same way: the average FPS and the 1% lows, each in units of its margin, add up to this at least.</summary>
+    private const double FreshAgrees = 1.0;
+
+    /// <summary>
+    /// The final check found no clear difference between the tuned config and your settings (<paramref name="had"/>), but the
+    /// search has often measured the same two against each other already, which is why the tuned config is the tuned one: 4
+    /// job workers against your 6, say, over five rounds. Its fresh rounds must point the same way by themselves (the
+    /// search picked what looked best, so its rounds alone prove less than they seem to); then all of them together decide by
+    /// the same rule. Without this a small gain the search had found for certain was dropped in every other tune: a second
+    /// proof from two to six rounds alone often fails for a gain of 1% (simulated on an i7-14700K's figures).
+    /// </summary>
+    private void WithEarlierRounds(ComparisonRecord confirm, TuneConfig best, CandidateResult had)
+    {
+        if (had.Decision.Verdict != Verdict.Tie || !_o.Decision.ConfirmMarginalWins || _o.Decision.CertainRounds == int.MaxValue) return;
+        if (had.MarginAvgPct is not > 0 || had.MarginLow1Pct is not > 0) return;
+        double avg = had.Decision.MeanAvgPct, low = had.Decision.MeanLow1Pct;   // inverted: the tuned config against your settings
+        if (!(avg > 0) || !(low >= 0) || avg / had.MarginAvgPct.Value + low / had.MarginLow1Pct.Value < FreshAgrees) return;
+
+        var noise = CurrentNoise(null);
+        var all = new List<RoundDelta>();
+        double varAvg = 0, varLow = 0;
+        void Add(ComparisonRecord rec, TuneConfig baseline, TuneConfig cand, bool invert)
+        {
+            var (rounds, points) = Deltas(rec, baseline, cand);
+            if (rounds.Count == 0) return;
+            all.AddRange(invert ? rounds.Select(Invert) : rounds);
+            varAvg += Math.Pow(rounds.Count * SessionNoise.Margin95(rounds, points, noise.AvgPct), 2);
+            varLow += Math.Pow(rounds.Count * SessionNoise.Margin95(rounds, points, noise.Low1Pct), 2);
+        }
+        foreach (var rec in _s.Comparisons.Where(r => !ReferenceEquals(r, confirm) && !r.CandidateAround))
+            foreach (var c in rec.Candidates.Where(c => c.FailReason == null))
+            {
+                if (rec.Baseline.Hash == best.Hash && SameAsTheGameHad(c.Config)) Add(rec, rec.Baseline, c.Config, invert: true);
+                else if (c.Config.Hash == best.Hash && SameAsTheGameHad(rec.Baseline)) Add(rec, rec.Baseline, c.Config, invert: false);
+            }
+        int earlier = all.Count;
+        if (earlier == 0) return;
+        Add(confirm, best, had.Config, invert: true);
+        double marginAvg = Math.Sqrt(varAvg) / all.Count, marginLow = Math.Sqrt(varLow) / all.Count;
+        if (!double.IsFinite(marginAvg) || !double.IsFinite(marginLow)) return;
+        var d = DecisionRule.Decide(all, _o.Decision with
+        {
+            NoiseAvgPct = noise.AvgPct, NoiseLow1Pct = noise.Low1Pct, QuietAvgPct = noise.Samples >= MinQuietSamples ? noise.AvgPct : null,
+            EscalateNearMisses = false, MarginAvgPct = marginAvg, MarginLow1Pct = marginLow,
+        });
+        if (d.Verdict != Verdict.Win) return;
+        had.WithEarlier = new PooledRounds(all.Count, earlier, d.MeanAvgPct, Math.Round(marginAvg, 2), d.MeanLow1Pct, Math.Round(marginLow, 2));
+        had.Decision = had.Decision with { Verdict = Verdict.Win, Reason = $"{DecisionRule.CertainReason} with the {earlier} rounds measured before: {d.Reason}" };
+        Save();
+    }
+
     /// <summary>What the game had before the tune is the same as one of the configs the final check measures anyway.</summary>
     private enum HadIs { Unknown, Other, Stock, Prior, Tuned }
 
@@ -546,7 +637,7 @@ public sealed class Tuner
     /// </summary>
     private bool SameAsTheGameHad(TuneConfig c)
     {
-        if (_o.CurrentValues == null || c.Api != HadApi || c.AffinityMask != 0 || c.HighPriority || c.Borderless) return false;
+        if (_o.CurrentValues == null || c.Api != HadApi || c.AffinityMask != 0 || c.HighPriority || c.Borderless || c.Tweaks != GameTweak.None) return false;
         if (c.IsCurrent) return c.Extras.Length == 0;
         foreach (var key in ManagedKeys.All.Concat(ExtraParameters.OwnedKeys).Distinct())
         {
@@ -831,7 +922,7 @@ public sealed class Tuner
         }
         if (!IsPromising(r1))
         {
-            bool slower = r1.DAvgPct <= -_o.Decision.MinGainPct;
+            bool slower = sc.SlowerInQuickRound;
             res.Outcome = slower ? AffinityOutcome.Slower : AffinityOutcome.NoGain;
             res.Note = slower ? "slower in the quick check" : "no gain in the quick check";
             return;
@@ -975,8 +1066,8 @@ public sealed class Tuner
                     res.ScreenAvgPct = Math.Round(c.Rounds[0].DAvgPct, 2);
                     res.ScreenLow1Pct = Math.Round(c.Rounds[0].DLow1Pct, 2);
                     res.Rounds = 1;
-                    res.Outcome = c.Rounds[0].DAvgPct <= -_o.Decision.MinGainPct ? AffinityOutcome.Slower : AffinityOutcome.NoGain;
-                    res.Note = $"slower in the quick round ({DecisionRule.Fmt(c.Rounds[0].DAvgPct)} avg, {DecisionRule.Fmt(c.Rounds[0].DLow1Pct)} 1% lows), " +
+                    res.Outcome = c.SlowerInQuickRound ? AffinityOutcome.Slower : AffinityOutcome.NoGain;
+                    res.Note = $"{(c.SlowerInQuickRound ? "slower" : "not faster")} in the quick round ({DecisionRule.Fmt(c.Rounds[0].DAvgPct)} avg, {DecisionRule.Fmt(c.Rounds[0].DLow1Pct)} 1% lows), " +
                                "so not measured further";
                     decided.Add(res.ConfigHash);
                 }
@@ -1332,7 +1423,7 @@ public sealed class Tuner
                     res.Note = (first.EnvironmentFailure ? "not measured: " : "the game failed with this setting: ") + first.FailReason;
                     if (res.Candidates.All(x => x.EnvironmentFailure)) res.Outcome = ExtraOutcome.NotMeasured;
                 }
-                else if (res.Candidates.Where(x => x.FailReason == null).All(x => x.ScreenAvgPct <= -_o.Decision.MinGainPct))
+                else if (screen.Candidates.Where(x => x.FailReason == null).All(x => x.SlowerInQuickRound))
                 {
                     res.Outcome = ExtraOutcome.Slower;
                     res.Note = "slower in the quick check";
@@ -1507,20 +1598,26 @@ public sealed class Tuner
     /// <paramref name="candidateAround"/>, for a single candidate: it runs first and after every baseline run instead (A, B,
     /// A, B, A), so the baseline's runs are compared with the candidate's course. As exact, and when the candidate is
     /// expected to win, the next comparison starts from its last run. <paramref name="settleEarly"/>: a first round that is
-    /// clear enough decides (<see cref="Settled"/>).
+    /// clear enough decides (<see cref="Settled"/>), from a difference of <paramref name="settleAtPct"/> on.
+    /// <paramref name="leastPct"/>: a first round with less than this gain ends a candidate (else only one that was not faster
+    /// does, see <see cref="Futile"/>). <paramref name="combine"/>: when several candidates win, the config that has what each
+    /// of them changes (else the best of them wins).
     /// </para>
     /// </summary>
     public async Task<ComparisonRecord> CompareAsync(string phase, string title, TuneConfig baseline,
         IReadOnlyList<TuneConfig> candidates, CancellationToken ct, bool decideWinner = true, bool invertDecision = false,
         int? rounds = null, bool tolerateCandidateFailures = false, Func<TuneConfig, bool>? mayFail = null,
-        bool candidateAround = false, bool settleEarly = false)
+        bool candidateAround = false, bool settleEarly = false, double settleAtPct = SettledAvgPct,
+        double? leastPct = null, Func<IReadOnlyList<CandidateResult>, TuneConfig>? combine = null)
     {
         // Candidates the comparison may drop when the game fails with them (all of them, or the ones mayFail names).
         bool Tolerate(TuneConfig c) => tolerateCandidateFailures || (mayFail?.Invoke(c) ?? false);
         int nRounds = Math.Max(1, rounds ?? _o.Rounds);
-        // A screening round (1) never gets more; a full comparison up to two more (see DecisionOptions.MaxRounds).
-        _maxRounds = nRounds < 2 ? nRounds : nRounds + 2;
+        // A screening round (1) never gets more; a full comparison up to two more (see DecisionOptions.MaxRounds), and up to
+        // four more for a gain that is nearly certain (DecisionOptions.MaxCertainRounds), where near misses get more rounds.
         _nearMisses = NearMissPhases.Contains(phase);
+        _maxRounds = nRounds < 2 ? nRounds : nRounds + 2;
+        _maxCertainRounds = nRounds < 2 || !_nearMisses ? 0 : nRounds + 4;
         var cands = candidates.Where(c => c.Hash != baseline.Hash).DistinctBy(c => c.Hash).ToList();
         string id = $"{phase}|{baseline.Hash}|{string.Join(",", cands.Select(c => c.Hash))}|r{nRounds}";
         var cached = _s.Comparisons.FirstOrDefault(c => c.Id == id);
@@ -1599,7 +1696,7 @@ public sealed class Tuner
         }
 
         // Candidates that cannot win any more after their first round (see Futile), or that it settled: no more rounds.
-        var futile = new Dictionary<string, string>();
+        var futile = new Dictionary<string, (Verdict Verdict, string Reason)>();
         var settled = new Dictionary<string, (Verdict Verdict, string Reason)>();
         bool stopEarly = nRounds >= 2 && decideWinner && !invertDecision && !around;
         for (int round = 1; round <= nRounds; round++)
@@ -1608,18 +1705,18 @@ public sealed class Tuner
             {
                 if (failed.ContainsKey(c.Hash) || futile.ContainsKey(c.Hash) || settled.ContainsKey(c.Hash)) continue;
                 if (!await RoundAsync(c, round, Tolerate(c))) continue;
-                if (settleEarly && round == 1 && nRounds >= 2 && Settled(rec, baseline, c) is { } clear)
+                if (settleEarly && round == 1 && nRounds >= 2 && Settled(rec, baseline, c, settleAtPct) is { } clear)
                 {
                     settled[c.Hash] = clear;
                     _blockTotal = Math.Max(_blockIndex, _blockTotal - 2 * (nRounds - 1));
                     _ui.Note($"{ConfigText.Change(baseline, c, brief: true)}: {clear.Reason}, so one round is enough");
                     continue;
                 }
-                if (stopEarly && round == 1 && Futile(rec, baseline, c) is string hopeless)
+                if (stopEarly && round == 1 && Futile(rec, baseline, c, leastPct) is { } hopeless)
                 {
                     futile[c.Hash] = hopeless;
                     _blockTotal = Math.Max(_blockIndex, _blockTotal - 2 * (nRounds - 1));
-                    _ui.Note($"{ConfigText.Change(baseline, c, brief: true)}: {hopeless}, so it gets no more rounds");
+                    _ui.Note($"{ConfigText.Change(baseline, c, brief: true)}: {hopeless.Reason}, so it gets no more rounds");
                 }
             }
         }
@@ -1633,7 +1730,7 @@ public sealed class Tuner
             }
             var res = Evaluate(rec, baseline, c, invertDecision);
             if (futile.TryGetValue(c.Hash, out var hopeless))
-                res.Decision = res.Decision with { Verdict = Verdict.Loss, Reason = hopeless };
+                res.Decision = res.Decision with { Verdict = hopeless.Verdict, Reason = hopeless.Reason };
             if (settled.TryGetValue(c.Hash, out var clear))
                 res.Decision = res.Decision with { Verdict = clear.Verdict, Reason = clear.Reason };
             rec.Candidates.Add(res);
@@ -1652,11 +1749,12 @@ public sealed class Tuner
             }
         }
 
-        // Extra rounds for the candidates the rule asks them for (a marginal win to confirm, two rounds that disagree:
-        // one; a near miss: two), up to the most rounds a comparison gets; each is decided again after its last one.
+        // Extra rounds for the candidates the rule asks them for (a marginal win to confirm, two rounds that disagree: one; a
+        // near miss, a gain that is nearly certain: two), up to the most rounds a comparison gets; each is decided again
+        // after its last one.
         var pending = rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.NeedExtraRound)
                                     .ToDictionary(c => c.Config.Hash, c => c.Decision.ExtraRounds);
-        for (int extraRound = nRounds + 1; extraRound <= _maxRounds && pending.Count > 0; extraRound++)
+        for (int extraRound = nRounds + 1; extraRound <= Math.Max(_maxRounds, _maxCertainRounds) && pending.Count > 0; extraRound++)
         {
             var extra = rec.Candidates.Where(c => pending.ContainsKey(c.Config.Hash)).ToList();
             _blockTotal += extra.Count * 2;
@@ -1694,8 +1792,10 @@ public sealed class Tuner
         {
             var winners = rec.Candidates.Where(c => c.FailReason == null && c.Decision.Verdict == Verdict.Win).ToList();
             var w = PickBest(winners);
-            rec.Winner = w?.Config;
-            rec.Summary = w != null
+            rec.Winner = combine != null && winners.Count > 1 ? combine(winners) : w?.Config;
+            rec.Summary = combine != null && winners.Count > 1
+                ? $"switches to {rec.Winner!.ShortName} ({string.Join("; ", winners.Select(x => $"{ConfigText.Change(baseline, x.Config)}: {ConfigText.Explain(rec, x)}"))})"
+                : w != null
                 ? $"switches to {w.Config.ShortName} ({ConfigText.Change(baseline, w.Config)}): {ConfigText.Explain(rec, w)}"
                 : $"keeps {baseline.ShortName}: " + string.Join("; ", rec.Candidates.Select(c =>
                     $"{ConfigText.Change(baseline, c.Config, brief: true)} {ConfigText.Verdict(rec, c).Word.ToLowerInvariant()}" +
@@ -1718,17 +1818,21 @@ public sealed class Tuner
 
     /// <summary>The most rounds the comparison being measured may get (see <see cref="CompareAsync"/>).</summary>
     private int _maxRounds = 4;
+    /// <summary>The same for a gain that is nearly certain (0: no more than <see cref="_maxRounds"/>).</summary>
+    private int _maxCertainRounds;
 
     /// <summary>
     /// Phases whose near misses get two more rounds (<see cref="DecisionOptions.EscalateNearMisses"/>): the settings with
-    /// real effects of 1-5% or more (screen mode, graphics API, job workers, threading mode), the fine-tuning checks' full
+    /// real effects of 1-5% or more (screen mode, game settings, graphics API, job workers, threading mode), the fine-tuning checks' full
     /// comparisons (only what looked faster in a quick round gets one: job batching off measured +1.0% to +1.6% there in
     /// three of four tunes on 3D V-Cache CPUs, each just under the bar), the final check, which decides what is applied, and
     /// the full comparisons of the CPU affinity and high priority checks, whose gains are small when there are any.
     /// Background workers and the spin wait never had a near miss worth it: their values made no difference in any tune so far.
+    /// The same phases stop a candidate whose first round was not faster (<see cref="Futile"/>), but for the final check, whose
+    /// two rounds are the result's figures.
     /// </summary>
     public static readonly IReadOnlySet<string> NearMissPhases = new HashSet<string>
-        { ScreenPhase, "api", "workers", "workers-recheck", "mode", "extras", "confirm", "affinity", "priority" };
+        { ScreenPhase, GameSettingsPhase, "api", "workers", "workers-recheck", "mode", "extras", "confirm", "affinity", "priority" };
 
     /// <summary>The comparison being measured gives near misses more rounds (see <see cref="NearMissPhases"/>).</summary>
     private bool _nearMisses;
@@ -1812,13 +1916,16 @@ public sealed class Tuner
         // Lower thresholds on a quiet PC only from the comparisons before this one (see DecisionOptions.QuietAvgPct).
         var earlier = _o.FixedNoise ?? MeasureNoiseBefore(_s, rec, _o.Decision.NoisePriorWeight);
         double? quiet = scaled && (_o.FixedNoise != null || earlier.Samples >= MinQuietSamples) ? earlier.AvgPct : null;
+        double ma = SessionNoise.Margin95(deltas, basePts, noise.AvgPct), ml = SessionNoise.Margin95(deltas, basePts, noise.Low1Pct);
         var options = _o.Decision with
         {
             NoiseAvgPct = rec.NoiseAvgPct, NoiseLow1Pct = rec.NoiseLow1Pct, QuietAvgPct = quiet, MaxRounds = _maxRounds,
             EscalateNearMisses = _o.Decision.EscalateNearMisses && _nearMisses,
+            // The margins let a gain that is small but certain count (they mean nothing without the measured noise).
+            MarginAvgPct = scaled && double.IsFinite(ma) ? ma : null, MarginLow1Pct = scaled && double.IsFinite(ml) ? ml : null,
+            MaxCertainRounds = _maxCertainRounds,
         };
         rec.QuietAvgPct = options.AvgScale < 1 ? quiet : null;
-        double ma = SessionNoise.Margin95(deltas, basePts, noise.AvgPct), ml = SessionNoise.Margin95(deltas, basePts, noise.Low1Pct);
         return new CandidateResult
         {
             Config = cand,
@@ -1855,6 +1962,13 @@ public sealed class Tuner
 
     /// <summary>A first round at least this far from a tie (percent of average FPS) can settle a comparison, however quiet the PC.</summary>
     public const double SettledAvgPct = 6.0;
+    /// <summary>
+    /// The same for the game settings step: 3% there. A game that does less work per frame can hardly be slower, so a first
+    /// round that says faster, by four times what a round varies by, needs no second one.
+    /// </summary>
+    public const double SettledTweakPct = 3.0;
+    /// <summary>The least gain in its first round (percent of average FPS) for which that step goes on measuring a game setting.</summary>
+    public const double LeastTweakPct = 1.0;
     /// <summary>How many standard deviations of one round's difference that must be (see <see cref="Settled"/>).</summary>
     public const double SettledSigmas = 4.0;
 
@@ -1865,17 +1979,17 @@ public sealed class Tuner
     /// second round could only cost time. For the screen mode step, where the difference is about 10% or nothing; the final
     /// check measures the result again in any case.
     /// </summary>
-    private (Verdict Verdict, string Reason)? Settled(ComparisonRecord rec, TuneConfig baseline, TuneConfig c)
+    private (Verdict Verdict, string Reason)? Settled(ComparisonRecord rec, TuneConfig baseline, TuneConfig c, double atPct)
     {
         var (rounds, points) = Deltas(rec, baseline, c);
         // Only a round with a run on each side: one side alone is not the drift-free comparison the rule uses.
-        return rounds.Count == 1 && points.Count >= 2 && rounds[0].Basis == "interp" ? SettledBy(rounds[0], CurrentNoise(rec), _o.Decision) : null;
+        return rounds.Count == 1 && points.Count >= 2 && rounds[0].Basis == "interp" ? SettledBy(rounds[0], CurrentNoise(rec), _o.Decision, atPct) : null;
     }
 
     /// <summary>The rule of <see cref="Settled"/> for one first-round difference <paramref name="d"/> (public for the tests).</summary>
-    public static (Verdict Verdict, string Reason)? SettledBy(RoundDelta d, NoiseEstimate noise, DecisionOptions o)
+    public static (Verdict Verdict, string Reason)? SettledBy(RoundDelta d, NoiseEstimate noise, DecisionOptions o, double atPct = SettledAvgPct)
     {
-        double limit = Math.Max(SettledAvgPct, SettledSigmas * 1.25 * noise.AvgPct);
+        double limit = Math.Max(atPct, SettledSigmas * 1.25 * noise.AvgPct);
         double lowScale = noise.Low1Pct > o.NoiseReferenceLow1Pct ? noise.Low1Pct / o.NoiseReferenceLow1Pct : 1.0;
         string numbers = $"({DecisionRule.Fmt(d.DAvgPct)} avg, {DecisionRule.Fmt(d.DLow1Pct)} 1% lows)";
         if (d.DAvgPct >= limit && d.DLow1Pct >= -o.MaxLow1LossPct * lowScale) return (Verdict.Win, $"clearly faster in the first round {numbers}");
@@ -1883,26 +1997,36 @@ public sealed class Tuner
         return null;
     }
 
-    /// <summary>A first round at least this much slower (percent) stops a candidate, however quiet the PC.</summary>
-    public const double FutileAvgPct = 3.0;
+    /// <summary>
+    /// A first round at least this much slower (percent), and beyond its own 95% margin, stops a candidate of the search as
+    /// slower (the API and A/B tests: <see cref="FutileTestAvgPct"/> and <see cref="FutileSigmas"/> times its variation).
+    /// </summary>
+    public const double FutileAvgPct = 1.5;
+    /// <summary>A first round at least this much slower stops a candidate of the search as not faster (more on a noisy PC).</summary>
+    public const double NotFasterAvgPct = 0.5;
+    /// <summary>...unless its 1% lows were at least this much better: then a smoother-game win is still open.</summary>
+    public const double NotFasterLow1Pct = 2.0;
+    /// <summary>A first round at least this much slower stops a setting of a test the player asked for, however quiet the PC.</summary>
+    public const double FutileTestAvgPct = 3.0;
     /// <summary>First-round 1% lows at least this much worse (percent) stop a candidate, however quiet the PC.</summary>
     public const double FutileLow1Pct = 10.0;
     /// <summary>How many standard deviations of one round's difference the first round must be off by (see <see cref="Futile"/>).</summary>
     public const double FutileSigmas = 3.0;
 
     /// <summary>
-    /// Why candidate <paramref name="c"/> cannot win the comparison after its first round, or null. Winning needs it
-    /// faster in every round with 1% lows at most about 2% worse on average, or 1% lows clearly better in every round
-    /// (see <see cref="DecisionRule"/>). A first round that is slower by three times what one round varies by on this PC
-    /// (at least 3%), with 1% lows that are not clearly better, or with 1% lows worse by twice the allowed loss plus three
-    /// times their own variation (at least 10%), leaves no realistic way to that: a setting without any effect comes out
-    /// that much slower in about one comparison in a thousand, one with a real gain far more rarely still, so stopping
-    /// there costs no gain worth finding and saves its rounds. Replayed on the 15 tunes users sent in with comparisons
-    /// (170 candidates with two or more rounds) it stops 15, about 2 runs saved per tune, and none of them won in the
-    /// end: 14 lost, one tied (DirectX 12 with 26% worse 1% lows). They were graphics APIs 3-10% slower on NVIDIA GPUs,
-    /// 6 or 7 job workers on an 8-core CPU, and threading mode 2 with graphics jobs off.
+    /// Why candidate <paramref name="c"/> gets no more rounds after its first one, or null. A win needs it faster in every
+    /// round (all but one from three on), or 1% lows clearly better in every round (see <see cref="DecisionRule"/>), so a
+    /// candidate whose first round was slower has next to no way left. Checked on the 33 sessions users sent in (245 candidates
+    /// with two or more rounds): 132 were no faster in their first round without 1% lows that made up for it, and none of them
+    /// won; stopping the 100 that were 0.5% slower or more saves 204 runs, about 6 per session. Those runs go to the gains that
+    /// are nearly certain instead (<see cref="DecisionOptions.MaxCertainRounds"/>).
+    /// <para>
+    /// "Clearly slower" is a verdict (1.5% or more and beyond the round's own 95% margin), "not faster" is none: the setting
+    /// stays as it was. The final check always runs its rounds, and a test the player asked for only stops at 3% and three
+    /// times what a round varies by.
+    /// </para>
     /// </summary>
-    private string? Futile(ComparisonRecord rec, TuneConfig baseline, TuneConfig c)
+    private (Verdict Verdict, string Reason)? Futile(ComparisonRecord rec, TuneConfig baseline, TuneConfig c, double? leastPct = null)
     {
         var runs = rec.RunIndexes.Where(i => i >= 1 && i <= _s.Runs.Count).Select(i => _s.Runs[i - 1]).Where(r => r.Valid && r.Stats != null).ToList();
         var basePts = runs.Where(r => r.ConfigHash == baseline.Hash)
@@ -1913,21 +2037,26 @@ public sealed class Tuner
         var d = Interpolation.Delta(r1.Index, r1.TimeSec, r1.Stats!.AvgFps, r1.Stats.Low1Fps, r1.Stats.Low01Fps, basePts);
         // Only a round with a baseline run on each side: one side alone is not the drift-free comparison the rule uses.
         if (d.Basis != "interp") return null;
-        return FutileWhy(d, CurrentNoise(rec), _o.Decision);
+        return FutileWhy(d, CurrentNoise(rec), _o.Decision, search: _nearMisses && _o.Decision is { ConfirmMarginalWins: true, StopNotFaster: true }, leastPct);
     }
 
     /// <summary>The rule of <see cref="Futile"/> for one first-round difference <paramref name="d"/> (public for the tests).</summary>
-    public static string? FutileWhy(RoundDelta d, NoiseEstimate noise, DecisionOptions o)
+    public static (Verdict Verdict, string Reason)? FutileWhy(RoundDelta d, NoiseEstimate noise, DecisionOptions o, bool search, double? leastPct = null)
     {
         // One round's difference varies by about 1.22 times the per-run noise (the candidate run and the interpolated baseline).
-        double avgLimit = Math.Max(FutileAvgPct, FutileSigmas * 1.25 * noise.AvgPct);
+        double sigma = 1.25 * noise.AvgPct;
+        double avgLimit = search ? Math.Max(FutileAvgPct, 1.96 * sigma) : Math.Max(FutileTestAvgPct, FutileSigmas * sigma);
         double lowScale = noise.Low1Pct > o.NoiseReferenceLow1Pct ? noise.Low1Pct / o.NoiseReferenceLow1Pct : 1.0;
         double lowLimit = Math.Max(FutileLow1Pct, 2 * o.MaxLow1LossPct * lowScale + FutileSigmas * 1.25 * noise.Low1Pct);
         string Num(double v) => DecisionRule.Fmt(v);
         if (d.DAvgPct <= -avgLimit && d.DLow1Pct < o.LowsWinPct * lowScale)
-            return $"clearly slower in the first round ({Num(d.DAvgPct)} avg, {Num(d.DLow1Pct)} 1% lows)";
+            return (Verdict.Loss, $"clearly slower in the first round ({Num(d.DAvgPct)} avg, {Num(d.DLow1Pct)} 1% lows)");
         if (d.DLow1Pct <= -lowLimit)
-            return $"clearly worse 1% lows in the first round ({Num(d.DLow1Pct)} 1% lows, {Num(d.DAvgPct)} avg)";
+            return (Verdict.Loss, $"clearly worse 1% lows in the first round ({Num(d.DLow1Pct)} 1% lows, {Num(d.DAvgPct)} avg)");
+        if (search && d.DAvgPct <= -NotFasterAvgPct * Math.Max(1, noise.AvgPct) && d.DLow1Pct < NotFasterLow1Pct * lowScale)
+            return (Verdict.Tie, $"not faster in the first round ({Num(d.DAvgPct)} avg, {Num(d.DLow1Pct)} 1% lows)");
+        if (leastPct is double least && d.DAvgPct < least * Math.Max(1, noise.AvgPct) && d.DLow1Pct < o.LowsWinPct * lowScale)
+            return (Verdict.Tie, $"hardly faster in the first round ({Num(d.DAvgPct)} avg, {Num(d.DLow1Pct)} 1% lows)");
         return null;
     }
 
@@ -2093,8 +2222,8 @@ public sealed class Tuner
 
     /// <summary>
     /// The game crashed (or a fatal error check stopped it) before it began to connect to the benchmark server: where a
-    /// graphics API the GPU driver can't run fails (Vulkan in amdvlk64.dll on two AMD Radeon PCs, in nvoglv64.dll on an
-    /// NVIDIA one).
+    /// graphics API the GPU driver can't run fails (Vulkan on an AMD Radeon RX 6600, in amdvlk64.dll). Not with a capture hook
+    /// in the crash: the driver it ends in is then only where the hook's call went.
     /// </summary>
     private static bool IsDriverCrash(RunOutcome o)
         => o.StartupFailure && o.BeforeConnect && o.CrashHooks is not { Count: > 0 } &&
@@ -2459,6 +2588,8 @@ public sealed class Tuner
             PriorityLeft = o.PriorityLeft,
             Hooks = o.Hooks is { Count: > 0 } hooks ? hooks : null,
             CrashHooks = o.CrashHooks is { Count: > 0 } crashHooks ? crashHooks : null,
+            LayersKeptOut = o.LayersKeptOut is { Count: > 0 } keptOut ? keptOut : null,
+            LayersKeptOutBy = o.LayersKeptOutBy is { Count: > 0 } keptOutBy ? keptOutBy : null,
             Frozen = o.Frozen,
             CapFps = o.CapFps,
             Screen = o.Screen.Length > 0 ? o.Screen : null,
@@ -2584,20 +2715,23 @@ public sealed class Tuner
         bool full = _o.Mode == TuneMode.Full;
         // One more and one fewer (a full comparison each), and in a full tune two more and two fewer in a quick round.
         int workers = 2 * r * 2 + (full ? 5 : 0);
-        int modes = best.Api.IsModern() ? 2 * r + (full ? 3 : 0) : 0;
+        int modes = best.Api.IsModern() ? 2 * r + (full && P.Cpu.PhysicalCores <= RenderThreadMaxCores ? 3 : 0) : 0;
         int confirm = 2 * r * 2;
         int extras = _o.Extras.IsNone ? 0 : ExtrasRunsEstimate(best, ExtraParameters.All.Where(_o.Extras.Includes).ToList(), 0);
         int affinity = AffinityRunsEstimate();
         int priority = PriorityRunsEstimate();
-        // The other APIs (one in a quick tune), after the screen mode step only: elsewhere they are behind or being measured.
+        // The game settings after the screen mode step only, the other APIs (one in a quick tune) after either: elsewhere they
+        // are behind or being measured.
+        int game = 2 * GameTweaks.Each(_o.TryTweaks).Count();
         int apis = _o.Api != ApiChoice.Auto ? 0 : full ? 2 * r * 2 + 1 : CurrentApi != GraphicsApi.DX11 ? 2 * r + 1 : 0;
-        string[] order = { ScreenPhase, "api", "workers", "mode", "extras", "confirm", "affinity", "priority" };
+        string[] order = { ScreenPhase, GameSettingsPhase, "api", "workers", "mode", "extras", "confirm", "affinity", "priority" };
         int idx = Array.IndexOf(order, phase.StartsWith("workers") ? "workers" : phase);
         int total = 0;
         for (int i = idx + 1; i < order.Length; i++)
         {
             total += order[i] switch
             {
+                GameSettingsPhase => game,
                 "api" => apis,
                 "workers" => workers,
                 "mode" => modes,

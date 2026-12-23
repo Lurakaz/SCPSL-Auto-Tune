@@ -31,12 +31,17 @@ public static class ParamsCommand
         ui.Table(new[] { "Setting", "Quick tune", "Full tune" }, new List<IReadOnlyList<Span>>
         {
             Setting("Screen mode", "Borderless vs exclusive", "Borderless vs exclusive"),
+            Setting("Hotkey icons", "Hidden vs shown", "Hidden vs shown"),
+            Setting("Animation quality", "Very low vs yours", "Very low vs yours"),
             Setting("Graphics API", "Yours, or yours vs DX11", "Vulkan, DX12 and DX11"),
             Setting("Job workers", "1 more and 1 fewer", "Also 2 more and 2 fewer"),
-            Setting("Threading mode", "3 vs 6 (Vulkan, DX12)", "3, 6 and 2 (Vulkan, DX12)"),
+            Setting("Threading mode", "3 vs 6 (Vulkan, DX12)", "3 vs 6 (Vulkan, DX12)"),
         });
         Term(ui, "Screen mode", $"For a game in exclusive full screen, its default. In users' tunes it cost DirectX 11 about 10% of the FPS on {PriorRules.Evidence.ExclusivePcs} PCs. " +
                                 "The tune asks before it measures borderless full screen.");
+        Term(ui, "Hotkey icons", $"The icons of your item hotkeys on the HUD. Between two tunes of the same PC, {GameTweaks.SeenGain(GameTweak.HotkeyIcons)}. " +
+                                 "The hotkeys keep working. The tune asks first, since it changes what you see.");
+        Term(ui, "Animations", $"How often other players' animations update. Between two tunes of the same PC, {GameTweaks.SeenGain(GameTweak.Animation)}. The tune asks first.");
         Term(ui, "Graphics API", $"How the game draws. DirectX 11 was the fastest or tied in {PriorRules.Evidence.ApiDx11FastestOrTied} of " +
                                  $"{PriorRules.Evidence.ApiTunes} tunes users sent in, and in all {PriorRules.Evidence.BorderlessApiTunes} that ran it borderless.");
         Term(ui, "Job workers", "Threads for Unity's jobs (physics, animation). Too few and work waits; too many take cores from the game.");
@@ -56,7 +61,8 @@ public static class ParamsCommand
                   "and the best so far take turns, so a PC that warms up or slows down affects both alike.");
         ui.Bullet("To win, it must be faster in (nearly) every round and +1.5% average FPS overall, or +4% in the 1% lows. The bar " +
                   "is higher on a PC whose runs vary a lot, lower on a steady one.");
-        ui.Bullet("Clearly slower after one round: dropped. A close call: more rounds.");
+        ui.Bullet("A small gain counts too when it is certain: better in every round, by more than chance can explain.");
+        ui.Bullet("Not faster in its first round: dropped, since a win needs nearly every round. A close call: more rounds (up to 6).");
         ui.Bullet("A run another program slowed down is measured again. A setting the game keeps failing with is dropped, never applied.");
 
         // ---- 4. left out -------------------------------------------------------------------------------------
@@ -68,7 +74,7 @@ public static class ParamsCommand
 
         // ---- 5. the other tests and fixes ----------------------------------------------------------------------
         ui.Heading("Other tests and fixes");
-        Term(ui, "Game settings", "Menu 4: what an in-game setting costs on your PC. You change it in the game, then your old and new " +
+        Term(ui, "Settings test", "Menu 4: what an in-game setting costs on your PC. You change it in the game, then your old and new " +
                                   "settings take turns in the benchmark.");
         Term(ui, "Windows fixes", "Menu 9: the game on the fast GPU of a PC with two, the power plan, Game DVR and more. Each asks " +
                                   "first and can be undone.");

@@ -115,7 +115,11 @@ public static partial class PlayerLogParser
     /// A DLL that an overlay, capture or clip-recording program puts into the game: the program (as the tool's list of
     /// programs to close names it) and what its DLL does there.
     /// </summary>
-    public sealed record Hook(string Dll, string Program, string What)
+    /// <param name="LayerDll">
+    /// The DLL Vulkan loads for it as an implicit layer (see <see cref="VulkanLayer"/>) when that is another one, which then
+    /// loads this: Overwolf's game capture registers ow-graphics-vulkan.dll.
+    /// </param>
+    public sealed record Hook(string Dll, string Program, string What, string? LayerDll = null)
     {
         /// <summary>"OBS Studio (game capture)".</summary>
         public string Text => $"{Program} ({What})";
@@ -125,7 +129,7 @@ public static partial class PlayerLogParser
     public static readonly IReadOnlyList<Hook> KnownHooks = new Hook[]
     {
         new("graphics-hook64.dll", "OBS Studio", "game capture"),
-        new("ow-graphics-hook64.dll", "Overwolf", "game capture"),
+        new("ow-graphics-hook64.dll", "Overwolf", "game capture", "ow-graphics-vulkan.dll"),
         new("ow-graphics-vulkan.dll", "Overwolf", "overlay"),
         new("owclient.dll", "Overwolf", "overlay"),
         new("medal-hook64-v2.dll", "Medal", "clip recording"),

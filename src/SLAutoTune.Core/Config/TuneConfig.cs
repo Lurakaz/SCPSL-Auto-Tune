@@ -180,6 +180,13 @@ public sealed record TuneConfig
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Borderless { get; init; }
 
+    /// <summary>
+    /// Game settings this config sets for speed (<see cref="GameTweaks"/>: animation quality Very low, hotkey icons hidden).
+    /// None: the player's own. Not a boot.config key: written into registry.txt.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public GameTweak Tweaks { get; init; }
+
     public static TuneConfig Stock(GraphicsApi api) => new()
     {
         Api = api,
@@ -227,8 +234,8 @@ public sealed record TuneConfig
     public TuneConfig WithSettings(params KeySetting[] settings) => ExtraParameters.Apply(this, settings);
 
     /// <summary>
-    /// Canonical text form, used for hashing and caching. Unchanged for configs without extras, a screen mode, an affinity
-    /// or high priority.
+    /// Canonical text form, used for hashing and caching. Unchanged for configs without extras, a screen mode, game settings,
+    /// an affinity or high priority.
     /// </summary>
     public string Canonical
     {
@@ -242,6 +249,7 @@ public sealed record TuneConfig
                         $"api={Api.Id()};mode={ThreadingMode};w={Workers};bg={BackgroundWorkers};sync={JobsSync ?? "-"};gfxjobs={GfxJobs};spin={SpinTimeNs};batch={JobBatching}");
             string text = Extras.Length == 0 ? core : core + ";x=" + Extras;
             if (Borderless) text += ";screen=" + BorderlessToken;
+            if (Tweaks != GameTweak.None) text += ";game=" + string.Join("+", GameTweaks.Each(Tweaks).Select(GameTweaks.Token));
             if (AffinityMask != 0) text += ";aff=" + CpuAffinity.Hex(AffinityMask);
             if (HighPriority) text += ";" + GamePriority.Token;
             return string.IsNullOrEmpty(GameSettings) ? text : text + ";gs=" + GameSettings;
@@ -262,7 +270,8 @@ public sealed record TuneConfig
 
     /// <summary>
     /// Short label for progress lines, e.g. "vulkan w5 m6", "dx11 w2 m3 late flip", "vulkan w4 m6 nobatch",
-    /// "dx11 w3 m3 nobatch borderless", "dx11 w5 m3 aff=FFC" (kept on CPUs 2-11) or "dx11 w5 m3 prio=high" (at high priority).
+    /// "dx11 w3 m3 nobatch borderless", "dx12 w5 m3 noicons anim0" (hotkey icons hidden, animation quality Very low),
+    /// "dx11 w5 m3 aff=FFC" (kept on CPUs 2-11) or "dx11 w5 m3 prio=high" (at high priority).
     /// </summary>
     public string ShortName
     {
@@ -283,6 +292,7 @@ public sealed record TuneConfig
             }
             foreach (var t in ExtraTokens.Encode(ExtraSettings)) sb.Append(' ').Append(t);
             if (Borderless) sb.Append(' ').Append(BorderlessToken);
+            foreach (var t in GameTweaks.Each(Tweaks)) sb.Append(' ').Append(GameTweaks.Token(t));
             if (AffinityMask != 0) sb.Append(" aff=").Append(CpuAffinity.Hex(AffinityMask));
             if (HighPriority) sb.Append(' ').Append(GamePriority.Token);
             if (!string.IsNullOrEmpty(GameSettings)) sb.Append(" +").Append(GameVideoSettings.Short(GameSettings));

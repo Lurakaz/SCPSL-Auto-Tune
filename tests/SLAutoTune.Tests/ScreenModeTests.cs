@@ -302,7 +302,7 @@ public static class ScreenModeTests
         {
             var state = new TuneState { SessionId = "sim", Profile = Profile() };
             var o = Opts(TuneMode.Quick, ApiChoice.DX11);
-            T.Throws<OperationCanceledException>(() => new Tuner(o, state, new SimExecutor(Truth(1.10), SimulationTests.Gauss1, 8601) { ThrowAfterRuns = 6 }, new SilentUi(), new NullStore())
+            T.Throws<OperationCanceledException>(() => new Tuner(o, state, new SimExecutor(Truth(1.10), SimulationTests.Gauss1, 8601) { ThrowAfterRuns = 5 }, new SilentUi(), new NullStore())
                 .RunAsync(CancellationToken.None).GetAwaiter().GetResult(), "stopped after the step");
             T.Eq(Tuner.ScreenPhase, state.Comparisons.Single().Phase, "the step was done");
             var back = Json.Deserialize<TuneState>(Json.Serialize(state))!;
@@ -393,7 +393,11 @@ public static class ScreenModeTests
             // Without the step nothing of it shows.
             var (_, plain) = Run(Opts(TuneMode.Quick, ApiChoice.DX11, borderless: false), new SimExecutor(Truth(1.10), SimulationTests.Gauss1, 8702) { ScreenOf = LogScreen, MainThreadPct = 90, GpuPct = 41 });
             string other = ReportBuilder.Text(plain);
-            T.True(!other.Contains("Screen mode", StringComparison.Ordinal), "no row, no note");
+            T.True(TuneSummary.Steps(plain).All(x => x.Step != "Screen mode") && !other.Contains("One round is enough there", StringComparison.Ordinal), "no row, no note");
+            // DirectX 11 waited in every frame and nobody measured borderless: said, with what the wait costs.
+            var hint = MoreFps.Of(plain).Single(m => m.Title == "Screen mode");
+            T.True(hint.Text.Contains("waited 0.", StringComparison.Ordinal) && hint.Text.Contains("if you say yes to borderless full screen", StringComparison.Ordinal), hint.Text);
+            T.True(MoreFps.Of(s).All(m => m.Title != "Screen mode"), "measured: nothing more to say about it");
             T.True(TuneSummary.Headline(plain).Text.Contains("stock boot.config", StringComparison.Ordinal) || plain.Final!.IsStock || plain.FinalVsStockPct == null, "the usual headline");
             T.True(TuneSummary.Bottleneck(plain)!.Value.Text.StartsWith("exclusive full screen: DirectX 11 waited about 0.9 ms in every frame", StringComparison.Ordinal) ||
                    TuneSummary.Bottleneck(plain)!.Value.Text.Contains("waited about", StringComparison.Ordinal), TuneSummary.Bottleneck(plain)!.Value.Text);

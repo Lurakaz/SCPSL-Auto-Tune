@@ -26,12 +26,23 @@ public static class PriorRules
 
         int workers;
         string workersWhy;
-        if (api.IsModern())
+        if (api == GraphicsApi.DX12 && cpu.IsHybrid)
+        {
+            // The main thread, the render thread and 6 workers fill all 8 P-cores; what else the game runs then pushes one of
+            // them aside. On an i7-14700K, 5 workers were faster than 6 in all four rounds of two full tunes (+0.6% on
+            // average, 1% lows +2.7%) and 4 in five of six (+0.7%, +2.4%), while 7 was 0.8% and 8 2.3% slower. On a Ryzen 7 7700,
+            // whose cores are all alike, 4 to 6 measured the same, so the rule for such CPUs stays.
+            workers = Math.Max(MinWorkers, sizing - 3);
+            workersWhy = $"the {sizingText} minus 3 (at least {MinWorkers}) on DirectX 12: the main thread, the render thread and the " +
+                         "workers fit on them with one to spare. On an i7-14700K, 5 were faster than 6 in every round of two tunes " +
+                         "(+0.6%, 1% lows +2.7%), and 7 were slower.";
+        }
+        else if (api.IsModern())
         {
             workers = Math.Max(MinWorkers, sizing - 2);
             workersWhy = $"the {sizingText} minus 2 (at least {MinWorkers}) on {api.DisplayName()}. In the {Evidence.WorkerChecks} worker " +
-                         "comparisons of the tunes users sent in, a count next to the start was faster only on one PC" +
-                         (api == GraphicsApi.Vulkan ? " (on Vulkan the rule also comes from the PC the tool was built on)." : ".");
+                         "comparisons of the tunes users sent in, another count was clearly faster only on two PCs with Intel's P- and E-cores, " +
+                         "which start elsewhere now" + (api == GraphicsApi.Vulkan ? " (on Vulkan the rule also comes from the PC the tool was built on)." : ".");
         }
         else if (cpu.SizingThreads > sizing)
         {
@@ -62,8 +73,8 @@ public static class PriorRules
         reasons.Add($"job-worker-count {workers}: {workersWhy}");
 
         // Mode 6 (split graphics jobs) was the start on DirectX 12 and Vulkan with DDR5-6000 or faster, from the reference
-        // PC (Vulkan: the same average, about 6% better 1% lows). On DirectX 12, mode 3 beat it in both tunes that compared
-        // them since (Ryzen 7 7700, DDR5-6000: +3.4% and +3.1%), and the graphics API step compares each API with its own
+        // PC (Vulkan: the same average, about 6% better 1% lows). On DirectX 12, mode 3 beat it in all four tunes that compared
+        // them since (Ryzen 7 7700, DDR5-6000: 3.0% and 3.4% faster; i7-14700K: 3.8% and 4.5%), and the graphics API step compares each API with its own
         // starting config, so a weaker start there also cost DirectX 12 the comparison. Vulkan keeps the reference PC's
         // rule: the other tune that compared them on Vulkan (Ryzen 7 5800X, DDR4-3600) had mode 6 2.2% slower, as the rule
         // expects without DDR5.
@@ -79,7 +90,7 @@ public static class PriorRules
         {
             mode = 3;
             reasons.Add(api == GraphicsApi.DX12
-                ? "gfx-threading-mode 3 (legacy graphics jobs): on DirectX 12 it beat mode 6 by about 3% in both tunes that compared them. " +
+                ? "gfx-threading-mode 3 (legacy graphics jobs): on DirectX 12 it beat mode 6 by 3-5% in all 4 tunes that compared them. " +
                   "The tune measures mode 6 too."
                 : api == GraphicsApi.Vulkan
                     ? "gfx-threading-mode 3 (legacy graphics jobs): on Vulkan without DDR5-6000 or faster, mode 6 was 2% slower on the " +
@@ -130,30 +141,30 @@ public static class PriorRules
     public static int BatchingFor(GraphicsApi api) => api == GraphicsApi.DX11 ? 0 : 1;
 
     /// <summary>
-    /// What the tunes users sent in showed, quoted where a rule rests on it: 28 finished tunes (1.1 to 1.9) on 17 PCs,
+    /// What the tunes users sent in showed, quoted where a rule rests on it: 29 finished tunes (1.1 to 1.9) on 17 PCs,
     /// Ryzen 5 5600 to Ryzen 9 7900X and Ryzen 7 9800X3D and Intel Core i7-8086K, i7-14700K and i9-13900KS, with NVIDIA RTX 2070
-    /// SUPER to RTX 5070 Ti, AMD Radeon RX 6600 to RX 7900 XTX and RX 9070 XT, and an Intel Arc B580. A 29th tune (Ryzen 5
+    /// SUPER to RTX 5070 Ti, AMD Radeon RX 6600 to RX 7900 XTX and RX 9070 XT, and an Intel Arc B580. A 30th tune (Ryzen 5
     /// 3600, GTX 1660 SUPER) is left out: it was measured with VSync on, which held it at 80 FPS in all but the scene's
     /// heaviest moments.
     /// </summary>
     public static class Evidence
     {
         /// <summary>Finished tunes and the PCs they ran on.</summary>
-        public const int Tunes = 28, Pcs = 17;
+        public const int Tunes = 29, Pcs = 17;
         /// <summary>The tool's slogan (menu, What gets tested, README, GitHub): where its rules come from.</summary>
         public static string Slogan => $"Player-tested: built on {Tunes} tunes from {Pcs} players' PCs";
         /// <summary>Finished tunes in which the result beat Northwood's stock config clearly, and by how much (average FPS).</summary>
-        public const int BeatStock = 24;
+        public const int BeatStock = 25;
         public const string BeatStockRange = "2.0% to 14.6%";
         /// <summary>
         /// Tunes that compared the graphics APIs (and their PCs), and those in which DirectX 11 was the fastest or tied. In the
-        /// other three DirectX 12 won against a DirectX 11 in exclusive full screen (see <see cref="ScreenModes"/>).
+        /// other four DirectX 12 won against a DirectX 11 in exclusive full screen (see <see cref="ScreenModes"/>).
         /// </summary>
-        public const int ApiTunes = 24, ApiPcs = 16, ApiDx11FastestOrTied = 21;
+        public const int ApiTunes = 25, ApiPcs = 16, ApiDx11FastestOrTied = 21;
         /// <summary>Of those, the tunes (and PCs) that ran DirectX 11 in borderless full screen: it was the fastest or tied in every one.</summary>
         public const int BorderlessApiTunes = 20, BorderlessApiPcs = 15;
         /// <summary>
-        /// PCs on which DirectX 11 in exclusive full screen waited in every frame (0.7 to 1.0 ms, 9 to 10% of the frame) while
+        /// PCs on which DirectX 11 in exclusive full screen waited in every frame (0.7 to 1.1 ms, 9 to 12% of the frame) while
         /// DirectX 12 and Vulkan did not. A fourth PC that ran it is not counted: its graphics card was 90% busy, so it can
         /// have waited for that. All four have NVIDIA GPUs.
         /// </summary>
@@ -164,15 +175,25 @@ public static class PriorRules
         /// </summary>
         public const int VulkanNvidiaTunes = 13, VulkanNvidiaWorseLows = 12;
         public const string VulkanNvidiaLowsRange = "1.2-15%";
-        /// <summary>Tunes on AMD Radeon GPUs that tried Vulkan, and those in which it crashed every time it started (in amdvlk64.dll).</summary>
-        public const int VulkanAmdTunes = 7, VulkanAmdCrashed = 4;
+        /// <summary>Tunes on AMD Radeon GPUs that measured Vulkan: slower than DirectX 11 in every one (by <see cref="VulkanAmdRange"/>).</summary>
+        public const int VulkanAmdTunes = 3;
+        public const string VulkanAmdRange = "4-6%";
         /// <summary>
-        /// Tunes that measured DirectX 12 against DirectX 11, and those in which it was slower. It was faster in 3, each time
+        /// Tunes (and PCs) in which the game crashed on Vulkan in a call that went through OBS Studio's capture layer, on AMD
+        /// Radeon and NVIDIA GPUs alike; seven of them never got to measure Vulkan (see
+        /// <see cref="SLAutoTune.Core.Util.VulkanLayer.KeptOut"/>). One other PC could not start the game on Vulkan at all (an RX 6600).
+        /// </summary>
+        public const int VulkanLayerCrashTunes = 8, VulkanLayerCrashPcs = 5;
+        /// <summary>
+        /// Tunes that measured DirectX 12 against DirectX 11, and those in which it was slower. It was faster in 4, each time
         /// against a DirectX 11 in exclusive full screen.
         /// </summary>
-        public const int Dx12VsDx11Tunes = 24, Dx12Slower = 16;
-        /// <summary>Job worker counts measured against the start: only one PC's start was beaten (an i9-13900KS, whose rule changed since).</summary>
-        public const int WorkerChecks = 83;
+        public const int Dx12VsDx11Tunes = 25, Dx12Slower = 16;
+        /// <summary>
+        /// Job worker counts measured against the start: two PCs' starts were beaten, both with Intel's P- and E-cores (an
+        /// i9-13900KS on DirectX 11, an i7-14700K on DirectX 12), and their rules changed since.
+        /// </summary>
+        public const int WorkerChecks = 86;
         /// <summary>
         /// Job batching: off was a little faster on DirectX 11 in the first tunes (7 full comparisons); since then the other
         /// value never won in <see cref="BatchingChecks"/> checks (quick rounds and full comparisons).
@@ -193,14 +214,11 @@ public static class PriorRules
     public static List<string> ProfileWarnings(SystemProfile p)
     {
         var w = new List<string>();
-        if (p.Ram.IsDdr5 && p.Ram.ConfiguredSpeed > 0 && p.Ram.ConfiguredSpeed <= 4800)
+        if (p.Ram.BelowRated is int rated)
         {
-            w.Add($"RAM runs at DDR5-{p.Ram.ConfiguredSpeed}. That usually means EXPO/XMP is off or memory training failed and the board loaded defaults. " +
-                  "This game's frame rate depends on memory speed: enable EXPO/XMP in the BIOS.");
-        }
-        else if (p.Ram.PartNumberSpeed > 0 && p.Ram.ConfiguredSpeed > 0 && p.Ram.ConfiguredSpeed < p.Ram.PartNumberSpeed - 100)
-        {
-            w.Add($"RAM runs at {p.Ram.ConfiguredSpeed} MT/s but the part number suggests {p.Ram.PartNumberSpeed}. Check EXPO/XMP in the BIOS.");
+            w.Add($"RAM runs at {p.Ram.Type}-{p.Ram.ConfiguredSpeed}" + (rated > 0 ? $", but its sticks are made for {rated}: EXPO/XMP is off, or the board fell back to its defaults. "
+                      : ". That usually means EXPO/XMP is off, or the board fell back to its defaults. ") +
+                  $"This game's frame rate depends on memory speed: enable EXPO/XMP in the BIOS{(rated > 0 ? "" : " if your sticks have it")}.");
         }
         if (p.Cpu.IsMultiCcd)
         {

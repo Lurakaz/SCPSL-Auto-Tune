@@ -1,4 +1,5 @@
 using SLAutoTune.Core.Config;
+using SLAutoTune.Core.Report;
 using SLAutoTune.Core.Search;
 using SLAutoTune.Core.Util;
 
@@ -213,7 +214,7 @@ public static class FailureTests
             Run(Opts(TuneMode.Quick, GraphicsApi.DX11), state, exec);
             T.True(closedOn > 0 && state.Finished, "it happened, and the tune finished");
             var w3 = state.Comparisons.First(c => c.Phase == "workers").Candidates.Single(c => c.Config.Workers == 3);
-            T.True(w3.FailReason == null && w3.Rounds.Count >= 2, "3 workers measured, not dropped");
+            T.True(w3.FailReason == null && w3.Rounds.Count >= 1, "3 workers measured, not dropped");
             var failed = state.Runs.Single(r => r.CrashHooks != null);
             T.True(!failed.Counted && failed.Hooks!.SequenceEqual(Hooks), "the failed run is kept with its hooks, not counted");
         });
@@ -273,6 +274,53 @@ public static class FailureTests
             var mixed = new RunOutcome { CrashHooks = hooks, CrashLayers = new() { "OBS Studio (game capture)" } };
             T.True(!mixed.CrashOnlyInLayers && FailureText.Hooks(mixed, crashed: true).EndsWith("close them or turn them off for SCP:SL)", StringComparison.Ordinal),
                 "one hook is not a layer: closing may help");
+
+            // Overwolf's own manifests: its capture layer is another DLL than the hook in the crash, which it loads; its overlay is a layer too.
+            const string overwolf = "{ \"file_format_version\": \"1.1.2\", \"layer\": { \"name\": \"VK_LAYER_OW_OBS_HOOK\", \"library_path\": \".\\\\ow-graphics-vulkan.dll\", " +
+                                    "\"disable_environment\": { \"DISABLE_VULKAN_OW_OBS_CAPTURE\": \"1\" } } }";
+            const string overlay = "{ \"file_format_version\": \"1.1.2\", \"layer\": { \"name\": \"VK_LAYER_OW_OVERLAY\", \"library_path\": \"..\\\\owclient.dll\", " +
+                                   "\"disable_environment\": { \"DISABLE_VULKAN_OW_OVERLAY_LAYER\": \"1\" } } }";
+            var real = VulkanLayer.Parse(obs).Concat(VulkanLayer.Parse(overwolf)).Concat(VulkanLayer.Parse(overlay)).ToList();
+            T.Eq("DISABLE_VULKAN_OBS_CAPTURE=1,DISABLE_VULKAN_OW_OBS_CAPTURE=1", string.Join(",", VulkanLayer.Match(hooks, real).Select(m => m.Layer.Off)), "the hook in the crash is found through its layer");
+
+            // What a run on Vulkan starts the game without: capture and overlay layers that are always on and name a variable. Not
+            // the graphics driver's own layers, not Steam's overlay, not ReShade, and not one without a variable.
+            VulkanLayer L(string name, string dll, string? off, bool on = true) => new(name, dll, off, off == null ? null : "1", on);
+            var installed = real.Concat(VulkanLayer.Parse(steam)).Concat(new[]
+            {
+                L("VK_LAYER_OBS_HOOK", "graphics-hook64.dll", "DISABLE_VULKAN_OBS_CAPTURE"), L("VK_LAYER_NV_optimus", "nvoglv64.dll", "DISABLE_LAYER_NV_OPTIMUS_1"),
+                L("VK_LAYER_AMD_switchable_graphics", "amdvlk64.dll", "DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1"), L("VK_LAYER_reshade", "ReShade64.dll", "DISABLE_VK_LAYER_reshade_1"),
+                L("VK_LAYER_CFX", "cfx_osd_vklayer.dll", null), L("VK_LAYER_MEDAL", "medal-hook64-v2.dll", "DISABLE_MEDAL", on: false),
+            }).ToList();
+            T.Eq("OBS Studio DISABLE_VULKAN_OBS_CAPTURE=1|Overwolf DISABLE_VULKAN_OW_OBS_CAPTURE=1|Overwolf DISABLE_VULKAN_OW_OVERLAY_LAYER=1",
+                string.Join("|", VulkanLayer.KeptOut(installed).Select(k => k.Program + " " + k.Layer.Off)), "what is kept out, every variable once");
+        });
+
+        T.Run("Vulkan without capture layers: said in the report, with what playing on it needs when it is the result", () =>
+        {
+            var vk = new TuneConfig { Api = GraphicsApi.Vulkan, Workers = 4 };
+            RunRecord R(int i, TuneConfig c, bool layers) => new()
+            {
+                Index = i, Counted = true, Valid = true, Config = c, ConfigHash = c.Hash,
+                LayersKeptOut = layers ? new() { "OBS Studio", "Overwolf" } : null, LayersKeptOutBy = layers ? new() { "DISABLE_VULKAN_OBS_CAPTURE=1", "DISABLE_VULKAN_OW_OBS_CAPTURE=1" } : null,
+            };
+            var s = new TuneState { Kind = "tune", Profile = ProfileTests.Ryzen7600X(), GameApi = GraphicsApi.DX11, Finished = true, Final = vk with { Api = GraphicsApi.DX11 } };
+            s.Runs.Add(R(1, s.Final, false));
+            T.True(TuneSummary.VulkanLayers(s) == null, "no Vulkan run with layers: nothing to say");
+            s.Runs.Add(R(2, vk, true));
+            const string measured = "the Vulkan runs left out the capture layers of OBS Studio and Overwolf: they load into every Vulkan game, also with the program closed, and on 5 users' " +
+                                    "PCs SCP:SL crashed in a call that went through such a layer";
+            T.Eq(measured, TuneSummary.VulkanLayers(s), "another result: only how it was measured");
+            s.Final = vk;
+            T.Eq(measured + ". To play on Vulkan, keep them out too: set the environment variables DISABLE_VULKAN_OBS_CAPTURE=1 and DISABLE_VULKAN_OW_OBS_CAPTURE=1 (Windows: \"Edit " +
+                 "environment variables for your account\"), then restart Steam", TuneSummary.VulkanLayers(s), "Vulkan won: what it needs");
+            s.AppliedChanges.Add("Windows account: OBS Studio and Overwolf's capture layers off for Vulkan games (DISABLE_VULKAN_OBS_CAPTURE=1, DISABLE_VULKAN_OW_OBS_CAPTURE=1)");
+            T.Eq(measured, TuneSummary.VulkanLayers(s), "the tool turned them off: nothing left to do");
+            s.AppliedChanges.Clear();
+            s.GameApi = GraphicsApi.Vulkan;
+            T.Eq(measured, TuneSummary.VulkanLayers(s), "a game that ran on Vulkan already runs with them");
+            T.True(ReportBuilder.Html(s).Contains("left out the capture layers", StringComparison.Ordinal) && ReportBuilder.Text(s).Contains("Vulkan   The Vulkan runs left out", StringComparison.Ordinal),
+                "in both reports");
         });
 
         T.Section("join failures in words");

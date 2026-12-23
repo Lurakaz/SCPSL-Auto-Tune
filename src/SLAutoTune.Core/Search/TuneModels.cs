@@ -81,6 +81,11 @@ public sealed record TuneOptions
     /// faster on this PC: DirectX 11 is measured in both (<see cref="ScreenModes"/>), and goes on in the faster one.
     /// </summary>
     public bool TryBorderless { get; init; }
+    /// <summary>
+    /// The game settings the player agreed to measure and to change if that is faster (<see cref="GameTweaks"/>); only ones
+    /// that are not that way already.
+    /// </summary>
+    public GameTweak TryTweaks { get; init; }
 }
 
 /// <summary>What the tuner asks the executor to do for one run.</summary>
@@ -248,6 +253,12 @@ public sealed class RunOutcome
     /// <summary>The variables that turn <see cref="CrashLayers"/> off ("DISABLE_VULKAN_OBS_CAPTURE=1"); null when none is known.</summary>
     public List<string>? LayersOff { get; set; }
     /// <summary>
+    /// On Vulkan: the programs whose always-on capture and overlay layers this run started the game without ("OBS Studio"; see
+    /// <see cref="SLAutoTune.Core.Util.VulkanLayer.KeptOut"/>), and the variables that did it. Null when there were none.
+    /// </summary>
+    public List<string>? LayersKeptOut { get; set; }
+    public List<string>? LayersKeptOutBy { get; set; }
+    /// <summary>
     /// The programs behind <see cref="Hooks"/> were closed after this run (the user agreed): the next try runs without
     /// them, so the tuner tries once more without holding the failure against the settings.
     /// </summary>
@@ -329,6 +340,9 @@ public sealed class RunRecord
     public List<string>? Hooks { get; set; }
     /// <summary>See <see cref="RunOutcome.CrashHooks"/> (null in older sessions).</summary>
     public List<string>? CrashHooks { get; set; }
+    /// <summary>See <see cref="RunOutcome.LayersKeptOut"/> (null in older sessions).</summary>
+    public List<string>? LayersKeptOut { get; set; }
+    public List<string>? LayersKeptOutBy { get; set; }
     /// <summary>See <see cref="RunOutcome.Frozen"/> (false in older sessions).</summary>
     public bool Frozen { get; set; }
     /// <summary>See <see cref="RunOutcome.CapFps"/> (null in older sessions, which did not look for a partial limit).</summary>
@@ -361,7 +375,24 @@ public sealed class CandidateResult
     /// </summary>
     public double? MarginAvgPct { get; set; }
     public double? MarginLow1Pct { get; set; }
+    /// <summary>
+    /// Slower in a one-round quick check, and not just by chance: by as much as a gain must have to count, and by more than the
+    /// round's own margin. Settings without any effect come out 1.5% slower in one quick round in nine at 1% noise.
+    /// </summary>
+    [JsonIgnore]
+    public bool SlowerInQuickRound => FailReason == null && Rounds.Count > 0 && Rounds[0].DAvgPct <= -Math.Max(DecisionOptions.LeastGainPct, MarginAvgPct ?? 0);
+    /// <summary>
+    /// In the final check: the tuned config against your settings over these rounds and the ones earlier steps measured of the
+    /// same two, when that is what decided (see Tuner.WithEarlierRounds). Null otherwise.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public PooledRounds? WithEarlier { get; set; }
 }
+
+/// <summary>A difference over the rounds of several comparisons of the same two settings, with its 95% margins (percent).</summary>
+/// <param name="Rounds">All rounds.</param>
+/// <param name="Earlier">Those from the steps before.</param>
+public sealed record PooledRounds(int Rounds, int Earlier, double AvgPct, double MarginAvgPct, double Low1Pct, double MarginLow1Pct);
 
 public sealed class ComparisonRecord
 {
@@ -409,6 +440,9 @@ public sealed class TuneState
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool TryBorderless { get; set; }
+    /// <summary>The game settings the player agreed to (see <see cref="TuneOptions.TryTweaks"/>), kept for a resumed session.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public GameTweak TryTweaks { get; set; }
     /// <summary>Run-to-run noise measured over the session (percent per run; null in older sessions or before any comparison).</summary>
     public double? NoiseAvgPct { get; set; }
     public double? NoiseLow1Pct { get; set; }

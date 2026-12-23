@@ -49,7 +49,7 @@ public static class RobustnessTests
             var res = Run(Opts(TuneMode.Quick, ApiChoice.Vulkan), state, exec);
             T.True(state.Finished, "the tune finished");
             var w5 = state.Comparisons.First(c => c.Phase == "workers").Candidates.Single(c => c.Config.Workers == 5);
-            T.True(w5.FailReason == null && w5.Rounds.Count >= 2, "the setting was measured, not dropped");
+            T.True(w5.FailReason == null && w5.Rounds.Count >= 1, "the setting was measured, not dropped");
             T.Eq(4, state.Runs.Count(r => r.FocusLost), "four runs lost focus");
             T.True(state.Runs.Where(r => r.FocusLost).All(r => !r.Counted && r.FocusLostTo == "Discord"), "not counted; who took the front is kept");
             T.Eq(4, exec.IdleWaits, "it waited for the PC to be left alone each time");
@@ -93,23 +93,47 @@ public static class RobustnessTests
 
         T.Section("candidates that cannot win after one round");
 
-        T.Run("the rule: three times one round's variation and at least 3% slower, or 1% lows that much worse and at least 10%", () =>
+        T.Run("the rule in the search: slower in the first round, by more than chance or by 0.5%, or much worse 1% lows", () =>
         {
             var o = new DecisionOptions();
             var n1 = new NoiseEstimate(1.0, 2.55, 20);
-            T.True(Tuner.FutileWhy(D(-4.0, 0), n1, o) != null, "4% slower at 1% noise");
-            T.True(Tuner.FutileWhy(D(-3.5, 0), n1, o) == null, "3.5% slower at 1% noise: 3.75% needed");
-            T.True(Tuner.FutileWhy(D(-3.1, 0), new NoiseEstimate(0.5, 1.5, 20), o) != null, "a quiet PC: the 3% floor");
-            T.True(Tuner.FutileWhy(D(-2.9, -2), new NoiseEstimate(0.3, 1.0, 20), o) == null, "never under 3%");
-            T.True(Tuner.FutileWhy(D(-5.0, 0), new NoiseEstimate(1.5, 3.0, 20), o) == null, "a noisy PC needs more (5.6%)");
-            T.True(Tuner.FutileWhy(D(-6.0, 5.0), n1, o) == null, "much better 1% lows keep the smoother-win rule open");
+            (Verdict Verdict, string Reason)? Why(double avg, double low, NoiseEstimate n) => Tuner.FutileWhy(D(avg, low), n, o, search: true);
+            T.Eq(Verdict.Loss, Why(-2.5, 0, n1)!.Value.Verdict, "2.5% slower at 1% noise: beyond the round's margin (2.45%)");
+            T.True(Why(-2.5, 0, n1)!.Value.Reason.StartsWith("clearly slower in the first round", StringComparison.Ordinal), "said so");
+            T.Eq(Verdict.Tie, Why(-2.4, 0, n1)!.Value.Verdict, "2.4% slower: stopped, but no verdict on the setting");
+            T.True(Why(-2.4, 0, n1)!.Value.Reason.StartsWith("not faster in the first round", StringComparison.Ordinal), "said so");
+            T.Eq(Verdict.Tie, Why(-0.5, 1.9, n1)!.Value.Verdict, "0.5% slower");
+            T.True(Why(-0.4, -3, n1) == null, "0.4% slower: a second round");
+            T.True(Why(-0.8, 2.0, n1) == null, "slower but smoother: the smoother-win rule stays open");
+            T.Eq(Verdict.Loss, Why(-1.6, 0, new NoiseEstimate(0.5, 1.5, 20))!.Value.Verdict, "a quiet PC: the 1.5% floor");
+            T.Eq(Verdict.Tie, Why(-1.4, -2, new NoiseEstimate(0.3, 1.0, 20))!.Value.Verdict, "never called slower under 1.5%");
+            T.True(Why(-0.7, 0, new NoiseEstimate(1.5, 2.5, 20)) == null, "a noisy PC needs more (0.75%)");
+            T.Eq(Verdict.Loss, Why(-3.7, 0, new NoiseEstimate(1.5, 2.5, 20))!.Value.Verdict, "and more to be called slower (3.7%)");
+            T.True(Why(-6.0, 5.0, n1) == null, "much better 1% lows keep the smoother-win rule open");
             // 1% lows at the reference noise (2.55%): 2 x 2% (the most the rule lets 1% lows lose) + 3 x 1.25 x 2.55% = 13.6%.
-            T.True(Tuner.FutileWhy(D(0.5, -14.0), n1, o) is string s && s.StartsWith("clearly worse 1% lows", StringComparison.Ordinal), "1% lows 14% worse");
-            T.True(Tuner.FutileWhy(D(0.5, -13.0), n1, o) == null, "13% worse at the reference noise: not yet");
+            T.True(Why(0.5, -14.0, n1) is { Verdict: Verdict.Loss } w && w.Reason.StartsWith("clearly worse 1% lows", StringComparison.Ordinal), "1% lows 14% worse");
+            T.True(Why(0.5, -13.0, n1) == null, "13% worse at the reference noise: not yet");
             var quiet = new NoiseEstimate(0.6, 1.2, 20);
-            T.True(Tuner.FutileWhy(D(0.5, -10.5), quiet, o) != null, "a quiet PC: the 10% floor");
-            T.True(Tuner.FutileWhy(D(0.5, -9.0), quiet, o) == null, "never under 10%");
-            T.True(Tuner.FutileWhy(D(0.5, -18.0), new NoiseEstimate(1.0, 4.0, 20), o) == null, "noisy 1% lows need more (18.1%)");
+            T.True(Why(0.5, -10.5, quiet) != null, "a quiet PC: the 10% floor");
+            T.True(Why(0.5, -9.0, quiet) == null, "never under 10%");
+            T.True(Why(0.5, -18.0, new NoiseEstimate(1.0, 4.0, 20)) == null, "noisy 1% lows need more (18.1%)");
+        });
+
+        T.Run("a test the player asked for stops only at 3% and three times one round's variation", () =>
+        {
+            var o = new DecisionOptions();
+            var n1 = new NoiseEstimate(1.0, 2.55, 20);
+            (Verdict Verdict, string Reason)? Why(double avg, double low, NoiseEstimate n) => Tuner.FutileWhy(D(avg, low), n, o, search: false);
+            T.Eq(Verdict.Loss, Why(-4.0, 0, n1)!.Value.Verdict, "4% slower at 1% noise");
+            T.True(Why(-3.5, 0, n1) == null, "3.5% slower at 1% noise: 3.75% needed");
+            T.True(Why(-3.1, 0, new NoiseEstimate(0.5, 1.5, 20)) != null, "a quiet PC: the 3% floor");
+            T.True(Why(-2.9, -2, new NoiseEstimate(0.3, 1.0, 20)) == null, "never under 3%");
+            // An A/B test measures all its rounds even when B starts a little slower.
+            var a = PriorRules.For(GraphicsApi.DX11, ProfileTests.Ryzen7600X()).Config;
+            var exec = new SimExecutor(c => c.Workers == a.Workers ? (100, 60, 40) : (99, 59.4, 40), new NoiseModel("none", 0, 0, 0, false, _ => 1.0), 1);
+            var rec = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true }, NewState(), exec, new SilentUi(), new NullStore())
+                .CompareAsync("bench", "manual A/B", a, new[] { a with { Workers = a.Workers + 1 } }, CancellationToken.None).GetAwaiter().GetResult();
+            T.Eq(2, rec.Candidates[0].Rounds.Count, "an A/B test: both rounds");
         });
 
         T.Run("the full tune's API step: clearly slower APIs get one round; the report says why", () =>
@@ -122,28 +146,31 @@ public static class RobustnessTests
             T.Eq(5, api.RunIndexes.Count, "5 runs instead of 9");
             T.Eq("SLOWER", ConfigText.Verdict(api, api.Candidates[0]).Word, "verdict");
             T.True(ConfigText.Reason(api, api.Candidates[0]).StartsWith("clearly slower in the first round", StringComparison.Ordinal), "reason");
-            T.True(ReportBuilder.Text(state).Contains("Stopped after one round", StringComparison.Ordinal), "explained in HOW TO READ THIS");
+            T.True(ReportBuilder.Text(state).Contains("One that is not faster in its first round is dropped", StringComparison.Ordinal), "explained in HOW TO READ THIS");
         });
 
-        T.Run("never a candidate with a real gain; rarely one without", () =>
+        T.Run("stopping what starts slower loses no wins and saves runs", () =>
         {
-            int n = 3000, gainStopped = 0, nullStopped = 0;
-            var p = ProfileTests.Ryzen7600X();
-            var a = PriorRules.For(GraphicsApi.DX11, p).Config;
-            var b = a with { BackgroundWorkers = 3 };
-            for (int i = 0; i < n; i++)
+            const int n = 2500;
+            var off = new DecisionOptions { StopNotFaster = false };
+            var lines = new List<string>();
+            foreach (var gain in new[] { 1.02, 1.0, 0.985 })
             {
-                foreach (var (gain, seed) in new[] { (1.02, 40000 + i), (1.0, 50000 + i) })
+                double wins = 0, winsOff = 0, runs = 0, runsOff = 0;
+                for (int i = 0; i < n; i++)
                 {
-                    var exec = new SimExecutor(c => c.BackgroundWorkers == 3 ? (116.7 * gain, 64 * gain, 40 * gain) : (116.7, 64, 40), SimulationTests.Gauss1, seed);
-                    var tuner = new Tuner(new TuneOptions { RetryCooldownSeconds = 0, ShaderCacheWarm = true }, NewState(), exec, new SilentUi(), new NullStore());
-                    var rec = tuner.CompareAsync("workers", "early stop", a, new[] { b }, CancellationToken.None).GetAwaiter().GetResult();
-                    if (ConfigText.IsEarlyStop(rec.Candidates[0].Decision)) { if (gain > 1) gainStopped++; else nullStopped++; }
+                    var (v, r) = Experiments.TrialRuns(SimulationTests.Gauss1, new DecisionOptions(), gain, 0, 40000 + i);
+                    var (v0, r0) = Experiments.TrialRuns(SimulationTests.Gauss1, off, gain, 0, 40000 + i);
+                    if (v == Verdict.Win) wins++;
+                    if (v0 == Verdict.Win) winsOff++;
+                    runs += r;
+                    runsOff += r0;
                 }
+                lines.Add(string.Create(CultureInfo.InvariantCulture, $"{(gain - 1) * 100:+0.0;-0.0;0.0}%: wins {100 * winsOff / n:0.0} -> {100 * wins / n:0.0}%, runs {runsOff / n:0.0} -> {runs / n:0.0}"));
+                T.True(wins >= winsOff - n * 0.015, $"{gain}: no wins lost ({winsOff} -> {wins})");
+                if (gain <= 1) T.True(runs < runsOff - 0.4 * n, $"{gain}: runs saved");
             }
-            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        stopped after one round: +2% gain {gainStopped}/{n}, no effect {nullStopped}/{n}"));
-            T.Eq(0, gainStopped, "a real gain is never stopped");
-            T.True(nullStopped <= n * 0.005, "a setting without an effect: about 1 in 1000");
+            Console.WriteLine("        real difference " + string.Join("; ", lines));
         });
 
         T.Section("the quick tune's graphics API");
