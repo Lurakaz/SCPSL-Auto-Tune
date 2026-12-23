@@ -189,5 +189,3 @@ Tests: `dotnet run --project tests\SLAutoTune.Tests -c Release`.
 ## Credits
 
 Lunar · sudarik007
-
-Vibecoded with Claude.
