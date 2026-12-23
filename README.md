@@ -11,6 +11,8 @@
 
 > ✅ **Player-tested:** built on 28 tunes from 17 players' PCs. Every starting point and every rule comes from them.
 
+> 🤖 **SCPSL Auto-Tune is vibecoded:** its code was written with AI (Claude).
+
 The game reads a hidden settings file, `boot.config`, that decides how it uses your CPU. The best settings differ from
 PC to PC, so the tool measures them: it plays the same short benchmark match again and again with different settings
 and keeps only what is clearly faster. It does the same with the graphics API and, if you agree, with borderless full screen.
@@ -187,3 +189,5 @@ Tests: `dotnet run --project tests\SLAutoTune.Tests -c Release`.
 ## Credits
 
 Lunar · sudarik007
+
+Vibecoded with Claude.
