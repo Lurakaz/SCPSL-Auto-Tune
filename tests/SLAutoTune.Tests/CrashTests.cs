@@ -121,6 +121,17 @@ public static class CrashTests
             T.Eq("", CrashParsing.Details(null, null), "nothing known");
         });
 
+        T.Run("a report opens in the default browser, whatever .html files open with", () =>
+        {
+            const string page = @"C:\My results\2026-12-24 #1\report.html", address = "file:///C:/My%20results/2026-12-24%20%231/report.html";
+            string? Line(string? template) => BrowserCommand.For(template, page)?.CommandLine;
+            T.Eq($"\"C:\\Apps\\Helium\\helium.exe\" --single-argument {address}", Line("\"C:\\Apps\\Helium\\helium.exe\" --single-argument %1"), "Chromium");
+            T.Eq($"\"C:\\Firefox\\firefox.exe\" -osint -url \"{address}\"", Line("\"C:\\Firefox\\firefox.exe\" -osint -url \"%1\""), "Firefox");
+            T.Eq($"\"C:\\Program Files\\b.exe\" {address}", Line("C:\\Program Files\\b.exe"), "no quotes, no %1");
+            T.True(Line(null) == null && Line("") == null && Line("\"C:\\broken") == null && Line("ms-settings:") == null, "no program: null");
+            T.Eq("file://pc/share/report.html", BrowserCommand.AddressOf(@"\\pc\share\report.html"), "a network folder");
+        });
+
         T.Run("the report sums up the crashes by cause, most frequent first", () =>
         {
             var state = new TuneState { SessionId = "s", Profile = ProfileTests.Ryzen7600X() };

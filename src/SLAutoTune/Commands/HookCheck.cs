@@ -1,6 +1,6 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using SLAutoTune.Game;
+using SLAutoTune.Platform;
 using SLAutoTune.UI;
 using static SLAutoTune.UI.ConsoleUi;
 
@@ -31,7 +31,7 @@ public static class HookCheck
         new("Special K", new[] { "SKIF" }, "it injects into games"),
         new("FPS Monitor", new[] { "FPSMonitor" }, "its overlay hooks into the game"),
         new("Lossless Scaling", new[] { "LosslessScaling" }, "it captures and scales the game's frames"),
-        new("Discord", new[] { "Discord" }, "its in-game overlay hooks into the game when it is on", CloseByDefault: false),
+        new("Discord", new[] { "Discord", "DiscordPTB", "DiscordCanary" }, "its in-game overlay hooks into the game when it is on", CloseByDefault: false),
     };
 
     /// <summary>Overlays that cannot simply be closed: named, with what to do.</summary>
@@ -48,19 +48,7 @@ public static class HookCheck
     public static List<HookProgram> Running()
         => Known.Where(p => p.Processes.Any(IsRunning)).ToList();
 
-    private static bool IsRunning(string process)
-    {
-        try
-        {
-            var procs = Process.GetProcessesByName(process);
-            foreach (var p in procs) p.Dispose();
-            return procs.Length > 0;
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
+    private static bool IsRunning(string process) => ProgramCloser.IsRunning(process);
 
     /// <summary>What a program does to the game; RivaTuner's frame limit with its number when one is set.</summary>
     private static string What(HookProgram p)
@@ -140,7 +128,7 @@ public static class HookCheck
         }
         // Some come back on their own (MSI Afterburner starts RivaTuner again, for one).
         Thread.Sleep(1500);
-        foreach (var p in asked.Where(p => closed.Contains(p.Name) && p.Processes.Any(IsRunning)).ToList())
+        foreach (var p in asked.Where(p => closed.Contains(p.Name) && p.Processes.Any(IsRunning) && !Close(p)).ToList())
         {
             closed.Remove(p.Name);
             ui.Warn($"{p.Name} started again by itself" + (p.Name.StartsWith("RivaTuner", StringComparison.Ordinal)
@@ -199,43 +187,11 @@ public static class HookCheck
         return any;
     }
 
-    /// <summary>Asks each process of <paramref name="p"/> to close (its window), then ends what is left.</summary>
-    private static bool Close(HookProgram p)
-    {
-        var procs = p.Processes.SelectMany(n =>
-        {
-            try { return Process.GetProcessesByName(n); }
-            catch (InvalidOperationException) { return Array.Empty<Process>(); }
-        }).ToList();
-        try
-        {
-            foreach (var proc in procs)
-            {
-                try { if (proc.MainWindowHandle != IntPtr.Zero) proc.CloseMainWindow(); }
-                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { }
-            }
-            var until = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-            foreach (var proc in procs)
-            {
-                try
-                {
-                    var left = until - DateTime.UtcNow;
-                    if (left > TimeSpan.Zero && proc.WaitForExit(left)) continue;
-                    if (!proc.HasExited)
-                    {
-                        proc.Kill(entireProcessTree: true);
-                        proc.WaitForExit(5000);
-                    }
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException) { }
-            }
-            return !p.Processes.Any(IsRunning);
-        }
-        finally
-        {
-            foreach (var proc in procs) proc.Dispose();
-        }
-    }
+    /// <summary>
+    /// Closes <paramref name="p"/>: asked politely first (OBS Studio may still have a recording to save), ended when it stays.
+    /// Discord is ended right away: closing its window only hides it in the tray.
+    /// </summary>
+    private static bool Close(HookProgram p) => ProgramCloser.Close(p.Processes, p.Name == "Discord" ? TimeSpan.Zero : TimeSpan.FromSeconds(5));
 
     private static string Join(IEnumerable<string> names)
     {
